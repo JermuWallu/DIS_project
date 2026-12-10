@@ -1,6 +1,6 @@
 # Task list: WOAH Part 2 MVP
 
-See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Sun 20 Dec 2026, 23:55.**
+Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Sun 20 Dec 2026, 23:55.**
 
 **Definition of done (every task):**
 - every function has a `///` doc comment stating its inputs and outputs
@@ -20,21 +20,22 @@ See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Su
   - [x] writes on the followers are rejected
 - [ ] **Task 2: Full topology**
   - [ ] global primary + sync standby + `global-replica-eu`/`-na` (logical, `profile_pub`)
-  - [ ] realm clusters for Ironhollow (EU), Stonebrook and Redcliff (NA)
-  - [ ] all 16 DB containers healthy; 2 active logical slots; no `account_login` on the regional replicas
+  - [ ] realm clusters for Ironhollow (EU) and Stonebrook (NA)
+  - [ ] all 13 DB containers healthy; 2 active logical slots; no `account_login` on the regional replicas
 - [ ] **Task 3: Schemas** (`sql/global.sql`, `sql/global_profile.sql`, `sql/realm.sql`)
-  - [ ] every Part 1 Table 2 entity is in the DB that Table 3 assigns it to, and only there
+  - [ ] every Part 1 Table 2 entity is in the DB that Table 3 assigns it to, and only there; plus `chat_message` in each realm DB (SPEC Assumption 8)
   - [ ] unique email and nickname; `CHECK gold >= 0`; `realm_id` pinned per realm DB; FKs inside each DB
   - [ ] each subscriber's schema is applied before its subscription
 - [ ] **Task 4: Workspace + `common` + `patch_static` + `seed`**
-  - [ ] counts: ≥ 2,000 accounts, ≥ 5,000 characters, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 400 entities, ≥ 20,000 activity rows, 3 moderators, 2 admins
+  - [ ] counts: ≥ 2,000 accounts, ≥ 5,000 characters, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 400 entities, ≥ 20,000 activity rows, ≥ 2,000 chat messages, 3 moderators, 2 admins
   - [ ] Part 1 names: AriaStormvale (Aria, Bramblewick @ Silverpine), Kelvorn, Lunafae, Grimtusk, Nightquill, Ser Brannoc
   - [ ] fragments are disjoint; static data is identical in every realm DB; `total_xp` = sum of skill XP
   - [ ] the seed waits for `sync_state = sync`; `--reset` makes it re-runnable
 - [ ] **Checkpoint A:** review the data layer together
 
 ## Phase 2: Player slices
-- [ ] **Task 5: Login (Fig 1).** account-service `/login` + client Login screen
+- [ ] **Task 5: Sign-up + login (Fig 1).** account-service `/register` + `/login`; client Login screen with a sign-up form
+  - [ ] sign-up: one transaction, role `player`, audited; duplicate → 409, invalid → 400; new account on both regional replicas and able to log in
   - [ ] good login / bad password / banned account; login attempt audited; tampered JWT rejected
 - [ ] **Task 6: Region/realm select (Fig 2).** game servers for EU and NA
   - [ ] realms + my characters (realm primary); friends + leaderboard (regional replica); DB labels in the UI
@@ -43,18 +44,22 @@ See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Su
 - [ ] **Task 7: Play.** train, trade, leaderboard push, `demo_trades`
   - [ ] gold conserved over 200 concurrent trades; `--unordered` shows ≥ 1 deadlock retried, `--ordered` shows 0
   - [ ] a trade that would make gold negative is rejected; the leaderboard updates on the replica
+- [ ] **Task 7b: Realm chat.** `chat_message` per realm DB; post + poll endpoints; chat panel on the realm screen
+  - [ ] a Silverpine message reaches a second Silverpine client within ~5 s and never shows on Ironhollow
+  - [ ] empty or over-200-character body → 400; someone else's character → 403
 - [ ] **Checkpoint B:** player flow end-to-end, reviewed together
 
 ## Phase 3: Staff slices
 - [ ] **Task 8: Moderator console (Fig 3)**
-  - [ ] search; masked email; characters and activity read from the realm async replica
-  - [ ] warn/mute/kick → status + audit row; a player gets 403
+  - [ ] search; masked email; characters, activity and chat read from the realm async replica
+  - [ ] a muted account gets 403 when posting to chat
+  - [ ] warn/mute/kick → status + audit row; a player gets 403; moderator → moderator/admin gets 403; kicked tokens rejected
 - [ ] **Task 9: Admin console (Fig 4)**
-  - [ ] world-entity spawn/edit/delete; ban; change role
+  - [ ] world-entity spawn/edit/delete; ban; change role; admin can mute a moderator; nobody can act on an admin or on themselves
   - [ ] account deletion with 2PC; an injected failure leaves every DB unchanged and `pg_prepared_xacts` empty
 - [ ] **Task 10: Cluster status + failover**
   - [ ] the panel shows role, `sync_state` and lag; `fail_realm.sh silverpine` → promotion → play continues within ~10 s
-  - [ ] gold total unchanged; other realms and regions unaffected; repeatable after `reset_realm.sh`
+  - [ ] gold total unchanged; realm chat works again; other realms and regions unaffected; repeatable after `reset_realm.sh`
 - [ ] **Checkpoint C:** all four screens, reviewed together
 
 ## Phase 4: Delivery
@@ -63,6 +68,6 @@ See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Su
   - [ ] `scripts/deploy.sh` brings the stack up; the egui client on your PC works against the LXC IP
   - [ ] scalability demo: stop and start `game-server-na` while EU keeps serving
 - [ ] **Task 12: Docs + demo**
-  - [ ] `orphan_check`; README (setup, logins, architecture, traceability, limitations, references)
+  - [ ] `orphan_check`; README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
   - [ ] `docs/demo_script.md`; you record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle
