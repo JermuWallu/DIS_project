@@ -26,12 +26,12 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
   - [x] every Part 1 Table 2 entity is in the DB that Table 3 assigns it to, and only there; plus `chat_message` in each realm DB (SPEC Assumption 8)
   - [x] unique email and nickname; `CHECK gold >= 0`; `realm_id` pinned per realm DB; FKs inside each DB
   - [x] each subscriber's schema is applied before its subscription
-- [ ] **Task 4: Workspace + `common` + `patch_static` + `seed`**
-  - [ ] counts: ≥ 2,000 accounts, ≥ 5,000 characters, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 400 entities, ≥ 20,000 activity rows, ≥ 2,000 chat messages, 3 moderators, 2 admins
-  - [ ] Part 1 names: AriaStormvale (Aria, Bramblewick @ Silverpine), Kelvorn, Lunafae, Grimtusk, Nightquill, Ser Brannoc
-  - [ ] fragments are disjoint; static data is identical in every realm DB; `total_xp` = sum of skill XP
-  - [ ] the seed waits for `sync_state = sync`; `--reset` makes it re-runnable
-- [ ] **Checkpoint A:** review the data layer together
+- [x] **Task 4: Workspace + `common` + `patch_static` + `seed`**. Tests: `cargo test --workspace`, `cargo test -p tools --test seed -- --ignored`; docs: `scripts/check_docs.sh`
+  - [x] counts: ≥ 2,000 accounts, ≥ 5,000 characters, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 400 entities, ≥ 20,000 activity rows, ≥ 2,000 chat messages, 3 moderators, 2 admins
+  - [x] Part 1 names: AriaStormvale (Aria, Bramblewick @ Silverpine), Kelvorn, Lunafae, Grimtusk, Nightquill, Ser Brannoc
+  - [x] fragments are disjoint; static data is identical in every realm DB; `total_xp` = sum of skill XP
+  - [x] the seed waits for `sync_state = sync`; `--reset` makes it re-runnable
+- [ ] **Checkpoint A:** review the data layer together (skipped in `/build auto`; summarised at the end)
 
 ## Phase 2: Player slices
 - [ ] **Task 5: Sign-up + login (Fig 1).** account-service `/register` + `/login`; client Login screen with a sign-up form

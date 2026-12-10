@@ -1,0 +1,130 @@
+//! `patch_static`: copies the static game data to every realm database (a "game patch").
+//!
+//! Static data (regions, realms, skills, entity templates) is fully replicated: every realm DB
+//! holds an identical copy (Part 1 Table 3–4). This tool upserts it on each realm primary, in one
+//! transaction per realm, and then compares checksums over all realm primaries.
+//!
+//! Usage: `cargo run -p tools --bin patch_static`
+//! Output: one log line per realm and a final checksum; exit code 1 if the copies differ.
+
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use common::db::{connect, static_checksum, wait_for_sync_standby};
+use common::static_data::{ENTITY_TEMPLATES, SKILLS};
+use common::topology::Topology;
+use sqlx::PgPool;
+use tracing::info;
+
+/// Upserts all static rows on one realm primary inside a single transaction.
+///
+/// **Inputs:** `pool` – realm primary; `topo` – source of the region and realm rows.
+/// **Output:** `Ok(())` once committed (the sync standby has it too).
+/// **Errors:** any database error; the transaction is rolled back.
+async fn patch_realm(pool: &PgPool, topo: &Topology) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+
+    let (ids, names): (Vec<String>, Vec<String>) = topo
+        .regions
+        .iter()
+        .map(|r| (r.id.clone(), r.name.clone()))
+        .unzip();
+    sqlx::query(
+        "INSERT INTO region (region_id, name) SELECT * FROM UNNEST($1::text[], $2::text[])
+         ON CONFLICT (region_id) DO UPDATE SET name = EXCLUDED.name",
+    )
+    .bind(&ids)
+    .bind(&names)
+    .execute(&mut *tx)
+    .await?;
+
+    let realms: Vec<_> = topo.realms().collect();
+    sqlx::query(
+        "INSERT INTO realm (realm_id, region_id, name, kind)
+         SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[])
+         ON CONFLICT (realm_id) DO UPDATE
+            SET region_id = EXCLUDED.region_id, name = EXCLUDED.name, kind = EXCLUDED.kind",
+    )
+    .bind(realms.iter().map(|(_, r)| r.id.clone()).collect::<Vec<_>>())
+    .bind(
+        realms
+            .iter()
+            .map(|(reg, _)| reg.id.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        realms
+            .iter()
+            .map(|(_, r)| r.name.clone())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        realms
+            .iter()
+            .map(|(_, r)| r.kind.clone())
+            .collect::<Vec<_>>(),
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO skill (skill_id, name) SELECT * FROM UNNEST($1::smallint[], $2::text[])
+         ON CONFLICT (skill_id) DO UPDATE SET name = EXCLUDED.name",
+    )
+    .bind(SKILLS.iter().map(|s| s.id).collect::<Vec<_>>())
+    .bind(SKILLS.iter().map(|s| s.name).collect::<Vec<_>>())
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO entity_template (template_id, name, kind, base_level)
+         SELECT * FROM UNNEST($1::int[], $2::text[], $3::text[], $4::int[])
+         ON CONFLICT (template_id) DO UPDATE
+            SET name = EXCLUDED.name, kind = EXCLUDED.kind, base_level = EXCLUDED.base_level",
+    )
+    .bind(ENTITY_TEMPLATES.iter().map(|t| t.id).collect::<Vec<_>>())
+    .bind(ENTITY_TEMPLATES.iter().map(|t| t.name).collect::<Vec<_>>())
+    .bind(ENTITY_TEMPLATES.iter().map(|t| t.kind).collect::<Vec<_>>())
+    .bind(
+        ENTITY_TEMPLATES
+            .iter()
+            .map(|t| t.base_level)
+            .collect::<Vec<_>>(),
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Entry point: patches every realm, then verifies that all copies are identical.
+///
+/// **Inputs:** `topology.toml` and the DB environment (see `common::topology`).
+/// **Output:** exit code 0 when every realm has the same static data.
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tools::init_logging();
+    let topo = Topology::load_default()?;
+
+    let mut sums = Vec::new();
+    for (_, realm) in topo.realms() {
+        let pool = connect(&realm.primary, 2)
+            .await
+            .with_context(|| format!("connect {}", realm.primary.service))?;
+        wait_for_sync_standby(&pool, Duration::from_secs(60))
+            .await
+            .with_context(|| format!("{} has no synchronous standby", realm.id))?;
+        patch_realm(&pool, &topo)
+            .await
+            .with_context(|| format!("patch {}", realm.id))?;
+        let sum = static_checksum(&pool).await?;
+        info!(realm = %realm.id, checksum = %sum, "static data patched");
+        sums.push(sum);
+    }
+    if sums.windows(2).any(|w| w[0] != w[1]) {
+        bail!("static data differs between realms: {sums:?}");
+    }
+    info!(checksum = %sums[0], realms = sums.len(), "all realms hold identical static data");
+    Ok(())
+}

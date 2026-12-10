@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/common", "crates/tools"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+common = { path = "crates/common" }
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "chrono", "macros"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+argon2 = "0.6"

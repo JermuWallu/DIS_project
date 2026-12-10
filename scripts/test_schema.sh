@@ -1,7 +1,7 @@
 #!/bin/bash
 # Acceptance test for Task 3: schemas and integrity constraints (Part 1 Table 2–3, §4.1).
 #
-# Input:  none. Expects the compose stack up from fresh volumes (init scripts applied).
+# Input:  none. Expects the compose stack up (empty or seeded).
 # Output: PASS/FAIL lines on stdout; exit code 0 only if every check passes.
 #
 # Checks:
@@ -79,24 +79,27 @@ expect_error "account_login needs an account_profile" global-primary global \
 # --- 3. realm constraints -------------------------------------------------------------
 for r in "${REALMS[@]}"; do
 	other=$([ "$r" = silverpine ] && echo ironhollow || echo silverpine)
-	STATIC="INSERT INTO region VALUES ('eu', 'Europe'), ('na', 'North America');
-	        INSERT INTO realm (realm_id, region_id, name, kind) VALUES ('$r', 'eu', 'R', 'normal'), ('$other', 'eu', 'O', 'normal');
-	        INSERT INTO skill VALUES (1, 'Mining')"
-	CHAR="$STATIC; INSERT INTO character (character_id, account_id, name, gold) VALUES (1, 1, 'Probe', 10)"
+	# Works on an empty or a seeded DB: static rows may already exist, and the probe
+	# character uses an id and name the seed never generates.
+	STATIC="INSERT INTO region VALUES ('eu', 'Europe'), ('na', 'North America') ON CONFLICT DO NOTHING;
+	        INSERT INTO realm (realm_id, region_id, name, kind) VALUES ('$r', 'eu', 'R', 'normal'), ('$other', 'eu', 'O', 'normal') ON CONFLICT DO NOTHING;
+	        INSERT INTO skill VALUES (1, 'Swordsmanship') ON CONFLICT DO NOTHING"
+	P=900000001
+	CHAR="$STATIC; INSERT INTO character (character_id, account_id, name, gold) VALUES ($P, 1, 'Probe_x', 10)"
 	expect_ok "$r: a valid character + skill + chat message is accepted" "$r-primary" "$r" \
-		"$CHAR; INSERT INTO character_skill VALUES (1, 1, 5, 400); INSERT INTO chat_message (character_id, account_id, body) VALUES (1, 1, 'hi')"
+		"$CHAR; INSERT INTO character_skill VALUES ($P, 1, 5, 400); INSERT INTO chat_message (character_id, account_id, body) VALUES ($P, 1, 'hi')"
 	expect_error "$r: gold can't go negative" "$r-primary" "$r" \
-		"$CHAR; UPDATE character SET gold = -1 WHERE character_id = 1" "character_gold_check"
+		"$CHAR; UPDATE character SET gold = -1 WHERE character_id = $P" "character_gold_check"
 	expect_error "$r: realm_id is pinned to $r" "$r-primary" "$r" \
-		"$STATIC; INSERT INTO character (account_id, realm_id, name, gold) VALUES (1, '$other', 'Probe', 0)" "character_realm_id_check"
+		"$STATIC; INSERT INTO character (account_id, realm_id, name, gold) VALUES (1, '$other', 'Probe_y', 0)" "character_realm_id_check"
 	expect_error "$r: character_skill needs a character (FK)" "$r-primary" "$r" \
 		"$STATIC; INSERT INTO character_skill VALUES (424242, 1, 1, 0)" "character_skill_character_id_fkey"
 	expect_error "$r: skill level is 1..99" "$r-primary" "$r" \
-		"$CHAR; INSERT INTO character_skill VALUES (1, 1, 120, 0)" "character_skill_level_check"
+		"$CHAR; INSERT INTO character_skill VALUES ($P, 1, 120, 0)" "character_skill_level_check"
 	expect_error "$r: chat body is 1..200 characters" "$r-primary" "$r" \
-		"$CHAR; INSERT INTO chat_message (character_id, account_id, body) VALUES (1, 1, '   ')" "chat_message_body_check"
+		"$CHAR; INSERT INTO chat_message (character_id, account_id, body) VALUES ($P, 1, '   ')" "chat_message_body_check"
 	expect_error "$r: character name is unique per realm" "$r-primary" "$r" \
-		"$CHAR; INSERT INTO character (account_id, name, gold) VALUES (2, 'Probe', 0)" "character_realm_id_name_key"
+		"$CHAR; INSERT INTO character (character_id, account_id, name, gold) VALUES ($P + 1, 2, 'Probe_x', 0)" "character_realm_id_name_key"
 done
 
 # --- 4. subscriptions finished their initial copy ---------------------------------------

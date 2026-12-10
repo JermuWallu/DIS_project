@@ -1,0 +1,45 @@
+# WOAH topology: which database node holds what, shared by every service and tool.
+#
+# Each node lists its compose service name (used inside the Docker network, port 5432) and the
+# host port it is published on (used by tools and tests running on the host).
+# See crates/common/src/topology.rs for how a connection URL is built from this.
+
+[global]
+primary = { service = "global-primary", port = 5401, db = "global" }
+standby = { service = "global-standby", port = 5402, db = "global" }
+
+[[region]]
+id = "eu"
+name = "Europe"
+game_server_port = 8081
+replica = { service = "global-replica-eu", port = 5403, db = "global" }
+
+[[region.realm]]
+id = "silverpine"
+name = "Silverpine"
+kind = "normal"
+primary = { service = "silverpine-primary", port = 5511, db = "silverpine" }
+standby = { service = "silverpine-standby", port = 5512, db = "silverpine" }
+replica = { service = "silverpine-replica", port = 5513, db = "silverpine" }
+
+[[region.realm]]
+id = "ironhollow"
+name = "Ironhollow"
+kind = "pvp"
+primary = { service = "ironhollow-primary", port = 5521, db = "ironhollow" }
+standby = { service = "ironhollow-standby", port = 5522, db = "ironhollow" }
+replica = { service = "ironhollow-replica", port = 5523, db = "ironhollow" }
+
+[[region]]
+id = "na"
+name = "North America"
+game_server_port = 8082
+replica = { service = "global-replica-na", port = 5404, db = "global" }
+
+[[region.realm]]
+id = "stonebrook"
+name = "Stonebrook"
+kind = "normal"
+primary = { service = "stonebrook-primary", port = 5531, db = "stonebrook" }
+standby = { service = "stonebrook-standby", port = 5532, db = "stonebrook" }
+replica = { service = "stonebrook-replica", port = 5533, db = "stonebrook" }
