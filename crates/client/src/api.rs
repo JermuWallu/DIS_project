@@ -2,7 +2,8 @@
 //! (see `crate::task`), never from the UI thread.
 
 use common::api::{
-    AccountInfo, ErrorBody, LoginRequest, LoginResponse, RegionInfo, RegisterRequest,
+    AccountInfo, CharacterInfo, CreateCharacterRequest, ErrorBody, FriendInfo, Leaderboard,
+    LoginRequest, LoginResponse, RealmStatus, RegionInfo, RegisterRequest, Sourced,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -151,5 +152,52 @@ impl Api {
     /// The account service URL. **Inputs:** `self`. **Output:** the URL.
     pub fn account_url(&self) -> &str {
         &self.account_url
+    }
+
+    /// Realms of a region with status (`GET /realms` on its game server).
+    ///
+    /// **Inputs:** `game` – game-server base URL. **Output:** the realms. **Errors:** see [`Api::send`].
+    pub fn realms(&self, game: &str) -> Result<Vec<RealmStatus>, String> {
+        self.get(&format!("{game}/realms"))
+    }
+
+    /// The caller's characters on a realm.
+    ///
+    /// **Inputs:** `game`, `realm`. **Output:** characters with source node. **Errors:** see [`Api::send`].
+    pub fn characters(
+        &self,
+        game: &str,
+        realm: &str,
+    ) -> Result<Sourced<Vec<CharacterInfo>>, String> {
+        self.get(&format!("{game}/realms/{realm}/characters"))
+    }
+
+    /// Creates a character on a realm.
+    ///
+    /// **Inputs:** `game`, `realm`, `name`. **Output:** the new character. **Errors:** 400/409 messages.
+    pub fn create_character(
+        &self,
+        game: &str,
+        realm: &str,
+        name: &str,
+    ) -> Result<Sourced<CharacterInfo>, String> {
+        self.post(
+            &format!("{game}/realms/{realm}/characters"),
+            &CreateCharacterRequest { name: name.into() },
+        )
+    }
+
+    /// The caller's friends (regional replica of the global DB).
+    ///
+    /// **Inputs:** `game`. **Output:** friends with source node. **Errors:** see [`Api::send`].
+    pub fn friends(&self, game: &str) -> Result<Sourced<Vec<FriendInfo>>, String> {
+        self.get(&format!("{game}/friends"))
+    }
+
+    /// The global leaderboard (regional replica of the global DB).
+    ///
+    /// **Inputs:** `game`, `limit`. **Output:** top rows + own row. **Errors:** see [`Api::send`].
+    pub fn leaderboard(&self, game: &str, limit: u32) -> Result<Sourced<Leaderboard>, String> {
+        self.get(&format!("{game}/leaderboard?limit={limit}"))
     }
 }

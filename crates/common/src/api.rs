@@ -58,3 +58,84 @@ pub struct RegionInfo {
 pub struct ErrorBody {
     pub error: String,
 }
+
+/// Any game-server response together with the database node it was read from, so the client
+/// can label every panel with its source (as the Part 1 mock-ups do).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sourced<T> {
+    /// Node name, e.g. `silverpine-primary` or `global-replica-eu`.
+    pub source: String,
+    pub data: T,
+}
+
+/// A realm in the realm list of the region/realm screen (Fig 2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RealmStatus {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    /// `online`, `failover` (running on its promoted standby) or `down`.
+    pub status: String,
+    /// Number of characters on the realm.
+    pub population: i64,
+    /// The caller's characters on the realm.
+    pub your_characters: i64,
+    /// Node currently serving as the realm's primary.
+    pub primary_node: String,
+}
+
+/// One skill of a character.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillLevel {
+    pub skill_id: i16,
+    pub name: String,
+    pub level: i16,
+    pub xp: i64,
+}
+
+/// A character with its skills.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharacterInfo {
+    pub character_id: i64,
+    pub realm_id: String,
+    pub name: String,
+    pub gold: i64,
+    pub total_xp: i64,
+    pub total_level: i64,
+    pub guild: Option<String>,
+    pub skills: Vec<SkillLevel>,
+}
+
+/// `POST /realms/{realm}/characters` body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCharacterRequest {
+    pub name: String,
+}
+
+/// A friend in the friends panel (Fig 2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FriendInfo {
+    pub account_id: i64,
+    pub nickname: String,
+    pub status: String,
+    /// Realms of this region where the friend has characters (read from each realm DB).
+    pub realms: Vec<String>,
+}
+
+/// One row of the global leaderboard.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LeaderboardRow {
+    pub rank: i64,
+    pub account_id: i64,
+    pub nickname: String,
+    pub total_xp: i64,
+    /// Region where the account has most XP.
+    pub region: String,
+}
+
+/// The global leaderboard: the top rows and the caller's own row.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Leaderboard {
+    pub top: Vec<LeaderboardRow>,
+    pub me: Option<LeaderboardRow>,
+}

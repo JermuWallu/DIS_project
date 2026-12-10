@@ -37,10 +37,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 - [x] **Task 5: Sign-up + login (Fig 1).** account-service `/register` + `/login`; client Login screen with a sign-up form. Tests: `cargo test -p account-service -p client -- --ignored`
   - [x] sign-up: one transaction, role `player`, audited; duplicate → 409, invalid → 400; new account on both regional replicas and able to log in
   - [x] good login / bad password / banned account; login attempt audited; tampered JWT rejected
-- [ ] **Task 6: Region/realm select (Fig 2).** game servers for EU and NA
-  - [ ] realms + my characters (realm primary); friends + leaderboard (regional replica); DB labels in the UI
-  - [ ] create character + 10 skills in one transaction; `account_id` checked against the global DB
-  - [ ] a character on Silverpine is not visible on Ironhollow
+- [x] **Task 6: Region/realm select (Fig 2).** game servers for EU and NA. Tests: `cargo test -p game-server --test realms -- --ignored`; services run in Compose (`docker/rust.Dockerfile`)
+  - [x] realms + my characters (realm primary); friends + leaderboard (regional replica); DB labels in the UI
+  - [x] create character + 10 skills in one transaction; `account_id` checked against the global DB
+  - [x] a character on Silverpine is not visible on Ironhollow
 - [ ] **Task 7: Play.** train, trade, leaderboard push, `demo_trades`
   - [ ] gold conserved over 200 concurrent trades; `--unordered` shows ≥ 1 deadlock retried, `--ordered` shows 0
   - [ ] a trade that would make gold negative is rejected; the leaderboard updates on the replica

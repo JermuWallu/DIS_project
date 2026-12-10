@@ -12,6 +12,8 @@
 #   <realm>-replica     asynchronous physical read replica: moderator queries and backups
 #   Realms: silverpine, ironhollow (EU); stonebrook (NA).
 #
+# Services: account-service (global layer, :8080), game-server-eu (:8081), game-server-na (:8082).
+#
 # Every database runs on this one host; they are still separate PostgreSQL clusters.
 # Host ports: 5401–5404 global, 55<n>1–55<n>3 for realm n (SPEC Assumption 7).
 
@@ -66,6 +68,19 @@ x-init-primary: &init_primary ./docker/postgres/init-primary.sh:/docker-entrypoi
 x-follower-entry: &follower_entry ./docker/postgres/follower-entrypoint.sh:/follower-entrypoint.sh:ro
 x-init-realm: &init_realm ./docker/postgres/init-realm.sh:/docker-entrypoint-initdb.d/10-init-realm.sh:ro
 x-sql: &sql ./sql:/sql:ro
+
+# Shared settings of the Rust services (account service and the two game servers).
+x-rust-service: &rust_service
+  image: woah-rust:latest
+  build:
+    context: .
+    dockerfile: docker/rust.Dockerfile
+  restart: unless-stopped
+  environment:
+    POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
+    WOAH_JWT_SECRET: ${WOAH_JWT_SECRET:-woah-dev-jwt-secret}
+    LEADERBOARD_INTERVAL: ${LEADERBOARD_INTERVAL:-60}
+    RUST_LOG: ${RUST_LOG:-info}
 
 services:
   # ---------------------------------------------------------------- global layer
@@ -258,6 +273,50 @@ services:
     ports: ["5533:5432"]
     depends_on:
       stonebrook-primary: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- Rust services
+  account-service:
+    <<: *rust_service
+    command: ["account-service"]
+    ports: ["8080:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      global-primary: { condition: service_healthy }
+      global-standby: { condition: service_healthy }
+
+  game-server-eu:
+    <<: *rust_service
+    command: ["game-server", "--region", "eu"]
+    ports: ["8081:8081"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      global-replica-eu: { condition: service_healthy }
+      silverpine-primary: { condition: service_healthy }
+      silverpine-standby: { condition: service_healthy }
+      ironhollow-primary: { condition: service_healthy }
+      ironhollow-standby: { condition: service_healthy }
+
+  game-server-na:
+    <<: *rust_service
+    command: ["game-server", "--region", "na"]
+    ports: ["8082:8082"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8082/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      global-replica-na: { condition: service_healthy }
+      stonebrook-primary: { condition: service_healthy }
+      stonebrook-standby: { condition: service_healthy }
 
 volumes:
   global-primary:

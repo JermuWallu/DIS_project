@@ -5,13 +5,13 @@ use eframe::egui;
 
 use crate::api::Api;
 use crate::screens::login::{LoginOutcome, LoginScreen};
+use crate::screens::realm_select::{RealmOutcome, RealmSelectScreen};
 use crate::theme;
 
 /// The screen currently shown.
 enum Screen {
     Login(LoginScreen),
-    /// Logged in; later tasks replace this with region/realm select and the staff consoles.
-    Home,
+    RealmSelect(Box<RealmSelectScreen>),
 }
 
 /// The eframe application.
@@ -35,11 +35,11 @@ impl WoahApp {
         }
     }
 
-    /// Draws the top bar with the logged-in account and a log-out button.
+    /// Draws the top bar with navigation, the logged-in account and a log-out button.
     ///
-    /// **Inputs:** `ui`. **Output:** `true` if the user clicked "Log out".
-    fn top_bar(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut logout = false;
+    /// **Inputs:** `ui`. **Output:** the navigation the user asked for, if any.
+    fn top_bar(&mut self, ui: &mut egui::Ui) -> Option<Nav> {
+        let mut nav = None;
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
@@ -48,15 +48,27 @@ impl WoahApp {
                         .strong(),
                 );
                 if let Some(acc) = &self.account {
+                    ui.separator();
+                    if ui.button("Realms").clicked() {
+                        nav = Some(Nav::Realms);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        logout = ui.button("Log out").clicked();
+                        if ui.button("Log out").clicked() {
+                            nav = Some(Nav::Logout);
+                        }
                         ui.label(format!("{} · {}", acc.nickname, acc.role.as_str()));
                     });
                 }
             });
         });
-        logout
+        nav
     }
+}
+
+/// Navigation requested from the top bar.
+enum Nav {
+    Realms,
+    Logout,
 }
 
 impl eframe::App for WoahApp {
@@ -64,29 +76,41 @@ impl eframe::App for WoahApp {
     ///
     /// **Inputs:** `ui` – root UI; `_frame` – eframe frame. **Output:** none.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.top_bar(ui) {
-            self.api.logout();
-            self.account = None;
-            self.screen = Screen::Login(LoginScreen::new(Some((false, "Logged out.".into()))));
+        let ctx = ui.ctx().clone();
+        match self.top_bar(ui) {
+            Some(Nav::Logout) => {
+                self.api.logout();
+                self.account = None;
+                self.screen = Screen::Login(LoginScreen::new(Some((false, "Logged out.".into()))));
+            }
+            Some(Nav::Realms) => {
+                self.screen = Screen::RealmSelect(Box::new(RealmSelectScreen::new(&ctx, &self.api)))
+            }
+            None => {}
         }
-        egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
-            Screen::Login(login) => {
-                if let LoginOutcome::LoggedIn(api, acc) = login.show(ui, &self.api) {
-                    self.api = api;
-                    self.account = Some(acc);
-                    self.screen = Screen::Home;
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| match &mut self.screen {
+                Screen::Login(login) => {
+                    if let LoginOutcome::LoggedIn(api, acc) = login.show(ui, &self.api) {
+                        self.api = api;
+                        self.account = Some(acc);
+                        self.screen =
+                            Screen::RealmSelect(Box::new(RealmSelectScreen::new(&ctx, &self.api)));
+                    }
                 }
-            }
-            Screen::Home => {
-                if let Some(acc) = &self.account {
-                    ui.label(theme::title(&format!("Welcome, {}", acc.nickname)));
-                    ui.label(format!(
-                        "Role: {} · status: {}",
-                        acc.role.as_str(),
-                        acc.status
-                    ));
+                Screen::RealmSelect(rs) => {
+                    if let RealmOutcome::Enter(e) = rs.show(ui, &self.api) {
+                        tracing_stub(&e.realm_id, &e.character.name);
+                    }
                 }
-            }
+            });
         });
     }
+}
+
+/// Placeholder until the play screen exists (Task 7).
+///
+/// **Inputs:** `realm`, `name`. **Output:** none.
+fn tracing_stub(realm: &str, name: &str) {
+    eprintln!("enter world: {name} on {realm}");
 }
