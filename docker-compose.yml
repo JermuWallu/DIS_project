@@ -64,6 +64,7 @@ x-follower: &follower
 
 x-init-primary: &init_primary ./docker/postgres/init-primary.sh:/docker-entrypoint-initdb.d/00-init-primary.sh:ro
 x-follower-entry: &follower_entry ./docker/postgres/follower-entrypoint.sh:/follower-entrypoint.sh:ro
+x-init-realm: &init_realm ./docker/postgres/init-realm.sh:/docker-entrypoint-initdb.d/10-init-realm.sh:ro
 x-sql: &sql ./sql:/sql:ro
 
 services:
@@ -138,6 +139,7 @@ services:
     volumes:
       - silverpine-primary:/var/lib/postgresql/data
       - *init_primary
+      - *init_realm
       - *sql
     ports: ["5511:5432"]
 
@@ -181,6 +183,7 @@ services:
     volumes:
       - ironhollow-primary:/var/lib/postgresql/data
       - *init_primary
+      - *init_realm
       - *sql
     ports: ["5521:5432"]
 
@@ -224,6 +227,7 @@ services:
     volumes:
       - stonebrook-primary:/var/lib/postgresql/data
       - *init_primary
+      - *init_realm
       - *sql
     ports: ["5531:5432"]
 

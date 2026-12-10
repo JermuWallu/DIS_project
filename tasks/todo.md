@@ -22,10 +22,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
   - [x] global primary + sync standby + `global-replica-eu`/`-na` (logical, `profile_pub`)
   - [x] realm clusters for Ironhollow (EU) and Stonebrook (NA)
   - [x] all 13 DB containers healthy; 2 active logical slots; no `account_login` on the regional replicas
-- [ ] **Task 3: Schemas** (`sql/global.sql`, `sql/global_profile.sql`, `sql/realm.sql`)
-  - [ ] every Part 1 Table 2 entity is in the DB that Table 3 assigns it to, and only there; plus `chat_message` in each realm DB (SPEC Assumption 8)
-  - [ ] unique email and nickname; `CHECK gold >= 0`; `realm_id` pinned per realm DB; FKs inside each DB
-  - [ ] each subscriber's schema is applied before its subscription
+- [x] **Task 3: Schemas** (`sql/global.sql`, `sql/global_profile.sql`, `sql/realm.sql`). Test: `scripts/test_schema.sh`; all infra: `scripts/test_infra.sh`
+  - [x] every Part 1 Table 2 entity is in the DB that Table 3 assigns it to, and only there; plus `chat_message` in each realm DB (SPEC Assumption 8)
+  - [x] unique email and nickname; `CHECK gold >= 0`; `realm_id` pinned per realm DB; FKs inside each DB
+  - [x] each subscriber's schema is applied before its subscription
 - [ ] **Task 4: Workspace + `common` + `patch_static` + `seed`**
   - [ ] counts: ≥ 2,000 accounts, ≥ 5,000 characters, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 400 entities, ≥ 20,000 activity rows, ≥ 2,000 chat messages, 3 moderators, 2 admins
   - [ ] Part 1 names: AriaStormvale (Aria, Bramblewick @ Silverpine), Kelvorn, Lunafae, Grimtusk, Nightquill, Ser Brannoc
