@@ -2,10 +2,10 @@
 
 Source spec: SPEC.md
 
-Spec sources: `DIS_project_part1_FINAL.pdf` + Moodle "Instructions for Part 2" (both condensed in `SPEC.md`). Task checklist: `tasks/todo.md`.
+Spec sources: `Part-1/DIS_project_part1_FINAL.pdf` + Moodle "Instructions for Part 2" (both condensed in `SPEC.md`). Task checklist: `tasks/todo.md`.
 
 ## Context
-Part 2 of CT80A0000 is a working prototype of the Part 1 design (`DIS_project_part1_FINAL.pdf`).
+Part 2 of CT80A0000 is a working prototype of the Part 1 design (`Part-1/DIS_project_part1_FINAL.pdf`).
 - **Due Sun 20 Dec 2026, 23:55.** Submit a link to the code plus a video of up to 10 minutes.
 - Grading puts more weight on the backend.
 - Moodle requires:
@@ -25,7 +25,7 @@ Part 2 of CT80A0000 is a working prototype of the Part 1 design (`DIS_project_pa
 - **rustup installed locally** for development
 
 **Current state:**
-- The repo has the Part 1 PDFs, mock-up PNGs and `DIS_project_conversation_export.md`.
+- The Part 1 PDFs and mock-up PNGs are in `Part-1/`.
 - `tasks/plan.md` and `tasks/todo.md` are uncommitted drafts of the *old* Python plan. They will be **rewritten in place** with this plan; it's the same work, re-planned.
 - Docker 29.10 and Compose 5.8 are installed and the daemon is running, and you're in the `docker` group. This VS Code session predates the group change, so it gets "permission denied" on the socket. Restart VS Code (or log out and back in) to fix it.
 

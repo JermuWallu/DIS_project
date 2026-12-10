@@ -18,10 +18,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
   - [x] `scripts/check_replication.sh` shows the standby as `sync` and the replica as `async`
   - [x] a commit on the primary blocks while the standby is stopped, and completes when it's back
   - [x] writes on the followers are rejected
-- [ ] **Task 2: Full topology**
-  - [ ] global primary + sync standby + `global-replica-eu`/`-na` (logical, `profile_pub`)
-  - [ ] realm clusters for Ironhollow (EU) and Stonebrook (NA)
-  - [ ] all 13 DB containers healthy; 2 active logical slots; no `account_login` on the regional replicas
+- [x] **Task 2: Full topology**. Test: `scripts/test_topology.sh`
+  - [x] global primary + sync standby + `global-replica-eu`/`-na` (logical, `profile_pub`)
+  - [x] realm clusters for Ironhollow (EU) and Stonebrook (NA)
+  - [x] all 13 DB containers healthy; 2 active logical slots; no `account_login` on the regional replicas
 - [ ] **Task 3: Schemas** (`sql/global.sql`, `sql/global_profile.sql`, `sql/realm.sql`)
   - [ ] every Part 1 Table 2 entity is in the DB that Table 3 assigns it to, and only there; plus `chat_message` in each realm DB (SPEC Assumption 8)
   - [ ] unique email and nickname; `CHECK gold >= 0`; `realm_id` pinned per realm DB; FKs inside each DB

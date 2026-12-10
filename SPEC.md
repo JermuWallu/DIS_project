@@ -1,7 +1,7 @@
 # Spec: World of Amazing Heroes (WOAH), Part 2 prototype (V1)
 
 Status: proposed
-Sources: `DIS_project_part1_FINAL.pdf` (the Part 1 design; chapter and table numbers below refer to it) and the Moodle "Instructions for Part 2" (condensed into M1–M7 below).
+Sources: `Part-1/DIS_project_part1_FINAL.pdf` (the Part 1 design; chapter and table numbers below refer to it) and the Moodle "Instructions for Part 2" (condensed into M1–M7 below).
 Plan and tasks: `tasks/plan.md`, `tasks/todo.md`.
 
 ## Objective
@@ -161,7 +161,7 @@ docs/demo_script.md        script for the video
 README.md                  setup, logins, architecture → containers, Part 1 traceability, limitations
 ```
 
-Part 1 artefacts (PDFs, `*.png`, `DIS_project_conversation_export.md`) stay at the root and are not changed.
+Part 1 artefacts (the PDFs and mock-up PNGs) live in `Part-1/` and are not changed.
 
 ## Data Design (from Part 1 Tables 2–4)
 
@@ -231,7 +231,7 @@ pub async fn trade_gold(pool: &PgPool, from: i64, to: i64, amount: i64) -> Resul
 
 **Never**
 - Change repo visibility or invite collaborators. That's Jere's call.
-- Modify the Part 1 PDFs, mock-ups or conversation export.
+- Modify the Part 1 PDFs or mock-ups in `Part-1/`.
 - Commit real secrets. Only documented dev defaults are allowed.
 - Force-push, or rewrite pushed history.
 - Weaken a test or a constraint (for example `CHECK gold >= 0`) to make something pass.
