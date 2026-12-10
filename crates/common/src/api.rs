@@ -235,3 +235,58 @@ pub struct RealmModView {
     pub activity: Vec<ActivityRow>,
     pub chat: Vec<ChatMessage>,
 }
+
+/// `PUT /admin/accounts/{id}/role` body. Only `player` and `moderator` can be granted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleChangeRequest {
+    pub role: String,
+}
+
+/// Result of an account deletion (two-phase commit over the global DB and every realm).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteAccountResult {
+    pub account_id: i64,
+    /// The prepared-transaction id used on every participant.
+    pub transaction: String,
+    /// Database nodes that took part (global primary first).
+    pub participants: Vec<String>,
+    pub characters_deleted: i64,
+    /// Participants whose `COMMIT PREPARED` failed after the decision; recovery finishes them.
+    pub pending: Vec<String>,
+}
+
+/// A world entity on a realm (Fig 4 "Active world entities").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorldEntity {
+    pub entity_id: i64,
+    pub template_id: i32,
+    /// Template name, e.g. "Ashen Drake".
+    pub name: String,
+    /// `monster`, `npc`, `resource` or `object`.
+    pub kind: String,
+    pub zone: String,
+    pub level: i32,
+    pub spawned_by: Option<i64>,
+    /// Nickname of the admin who spawned it, or `system`.
+    pub spawned_by_name: String,
+    /// Last change, `YYYY-MM-DD HH:MM:SS` UTC.
+    pub updated: String,
+}
+
+/// `POST /admin/realms/{realm}/entities` body. `level` defaults to the template's base level.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpawnEntityRequest {
+    pub template_id: i32,
+    pub zone: String,
+    #[serde(default)]
+    pub level: Option<i32>,
+}
+
+/// `PATCH /admin/realms/{realm}/entities/{id}` body: fields to change.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EditEntityRequest {
+    #[serde(default)]
+    pub zone: Option<String>,
+    #[serde(default)]
+    pub level: Option<i32>,
+}

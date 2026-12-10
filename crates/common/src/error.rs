@@ -83,15 +83,20 @@ pub fn constraint(e: &sqlx::Error) -> Option<String> {
 }
 
 impl IntoResponse for AppError {
-    /// Turns the error into a JSON response; 5xx details are logged, not sent to the client.
+    /// Turns the error into a JSON response. Database driver details of 5xx errors are logged,
+    /// not sent; `Unavailable` messages are written by the services and are sent as they are.
     ///
     /// **Inputs:** `self`. **Output:** the HTTP response.
     fn into_response(self) -> Response {
         let status = self.status();
         let message = if status.is_server_error() {
             tracing::error!(error = %self, "request failed");
-            match status {
-                StatusCode::SERVICE_UNAVAILABLE => "database temporarily unavailable".to_string(),
+            match self {
+                // Written by the services themselves (no driver text): safe and useful to show.
+                AppError::Unavailable(msg) => msg,
+                _ if status == StatusCode::SERVICE_UNAVAILABLE => {
+                    "database temporarily unavailable".to_string()
+                }
                 _ => "internal error".to_string(),
             }
         } else {

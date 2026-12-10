@@ -6,6 +6,7 @@
 //! - `POST /realms/{realm}/characters/{id}/train`, `POST /realms/{realm}/trade` – play (S2)
 //! - `GET|POST /realms/{realm}/chat` – realm chat (SPEC Assumption 8)
 //! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
+//! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //!
 //! Background job: the leaderboard push ([`leaderboard`]).
@@ -17,9 +18,10 @@ pub mod play;
 pub mod realms;
 pub mod social;
 pub mod state;
+pub mod world;
 
 use axum::Router;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 
 pub use state::{AppState, Options};
 
@@ -41,6 +43,14 @@ pub fn app(state: AppState) -> Router {
             get(chat::read_chat).post(chat::post_chat),
         )
         .route("/mod/accounts/{id}/realms", get(moderation::account_realms))
+        .route(
+            "/admin/realms/{realm}/entities",
+            get(world::list).post(world::spawn),
+        )
+        .route(
+            "/admin/realms/{realm}/entities/{id}",
+            patch(world::edit).delete(world::remove),
+        )
         .route("/friends", get(social::friends))
         .route("/leaderboard", get(social::leaderboard))
         .with_state(state)

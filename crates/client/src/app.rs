@@ -5,6 +5,7 @@ use common::auth::Role;
 use eframe::egui;
 
 use crate::api::Api;
+use crate::screens::admin::AdminScreen;
 use crate::screens::login::{LoginOutcome, LoginScreen};
 use crate::screens::moderator::ModeratorScreen;
 use crate::screens::play::PlayScreen;
@@ -17,6 +18,7 @@ enum Screen {
     RealmSelect(Box<RealmSelectScreen>),
     Play(Box<PlayScreen>),
     Moderator(Box<ModeratorScreen>),
+    Admin(Box<AdminScreen>),
 }
 
 /// The eframe application.
@@ -61,6 +63,9 @@ impl WoahApp {
                     {
                         nav = Some(Nav::Moderator);
                     }
+                    if acc.role >= Role::Admin && ui.button("🌍 World editor").clicked() {
+                        nav = Some(Nav::Admin);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Log out").clicked() {
                             nav = Some(Nav::Logout);
@@ -78,6 +83,7 @@ impl WoahApp {
 enum Nav {
     Realms,
     Moderator,
+    Admin,
     Logout,
 }
 
@@ -106,6 +112,9 @@ impl eframe::App for WoahApp {
                     )));
                 }
             }
+            Some(Nav::Admin) => {
+                self.screen = Screen::Admin(Box::new(AdminScreen::new(&ctx, &self.api)));
+            }
             None => {}
         }
         egui::CentralPanel::default().show(ui, |ui| {
@@ -125,6 +134,7 @@ impl eframe::App for WoahApp {
                 }
                 Screen::Play(play) => play.show(ui, &self.api),
                 Screen::Moderator(m) => m.show(ui, &self.api),
+                Screen::Admin(a) => a.show(ui, &self.api),
             });
         });
     }

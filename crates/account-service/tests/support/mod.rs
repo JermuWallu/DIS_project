@@ -28,10 +28,18 @@ pub struct Harness {
 /// **Inputs:** none (topology and DB environment as for the real service).
 /// **Output:** a [`Harness`] whose `base` URL points at the running service.
 pub async fn start() -> Harness {
+    start_with(false).await
+}
+
+/// Starts the service; `test_hooks` enables failure injection (e.g. `?fail_prepare=`).
+///
+/// **Inputs:** `test_hooks`. **Output:** a [`Harness`].
+pub async fn start_with(test_hooks: bool) -> Harness {
     let topo = Topology::load_default().unwrap();
     let global = connect(&topo.global.primary, 4).await.unwrap();
     let jwt = JwtKeys::from_env();
-    let state = AppState::new(global.clone(), jwt.clone(), topo.clone());
+    let mut state = AppState::new(global.clone(), jwt.clone(), topo.clone());
+    state.test_hooks = test_hooks;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app(state)).await.unwrap() });
@@ -148,5 +156,48 @@ impl Harness {
             .unwrap();
         let token = self.jwt.encode(&Claims::new(id, &nick, role)).unwrap();
         (id, nick, token)
+    }
+
+    /// A pool on a realm's primary.
+    ///
+    /// **Inputs:** `realm` id. **Output:** the pool.
+    pub async fn realm_db(&self, realm: &str) -> PgPool {
+        connect(&self.topo.realm(realm).unwrap().1.primary, 2)
+            .await
+            .unwrap()
+    }
+
+    /// Gives an account a character on a realm, written straight to the realm primary (the
+    /// account service has no character endpoint). Includes skills and a chat message so the
+    /// derived fragments are covered too.
+    ///
+    /// **Inputs:** `realm`, `account`. **Output:** the character id.
+    pub async fn realm_character(&self, realm: &str, account: i64) -> i64 {
+        let db = self.realm_db(realm).await;
+        let name = unique_nick("C").chars().take(20).collect::<String>();
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO character (account_id, name) VALUES ($1, $2) RETURNING character_id",
+        )
+        .bind(account)
+        .bind(&name)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO character_skill (character_id, skill_id) SELECT $1, skill_id FROM skill",
+        )
+        .bind(id)
+        .execute(&db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO chat_message (character_id, account_id, body) VALUES ($1, $2, 'hello')",
+        )
+        .bind(id)
+        .bind(account)
+        .execute(&db)
+        .await
+        .unwrap();
+        id
     }
 }

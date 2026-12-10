@@ -4,7 +4,9 @@
 //! - Characters, activity log and chat: each realm's async replica (game server of the region).
 //! - Actions: warn, mute/unmute, kick on the global primary; every action is audited.
 
-use common::api::{ActivityRow, CharacterInfo, ModAccount, RealmModView, RegionInfo, Sourced};
+use common::api::{
+    ActivityRow, CharacterInfo, DeleteAccountResult, ModAccount, RealmModView, RegionInfo, Sourced,
+};
 use common::auth::{Role, can_act_on};
 use eframe::egui::{self, RichText};
 
@@ -31,6 +33,9 @@ pub struct ModeratorScreen {
     t_search: Option<Task<Sourced<Vec<ModAccount>>>>,
     t_realms: Option<Task<Vec<RealmModView>>>,
     t_action: Option<Task<Sourced<ModAccount>>>,
+    /// Admin only: the delete button is armed by ticking this first.
+    confirm_delete: bool,
+    t_delete: Option<Task<Sourced<DeleteAccountResult>>>,
 }
 
 impl ModeratorScreen {
@@ -57,6 +62,8 @@ impl ModeratorScreen {
             t_search: None,
             t_realms: None,
             t_action: None,
+            confirm_delete: false,
+            t_delete: None,
         }
     }
 
@@ -118,6 +125,32 @@ impl ModeratorScreen {
                 }
                 Err(e) => self.message = Some((true, e)),
             }
+        }
+        if let Some(r) = take(&mut self.t_delete) {
+            match r {
+                Ok(d) => {
+                    let pending = if d.data.pending.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (cleanup pending on {})", d.data.pending.join(", "))
+                    };
+                    self.message = Some((
+                        false,
+                        format!(
+                            "Account {} deleted with 2PC {} on {} ({} characters){pending}",
+                            d.data.account_id,
+                            d.data.transaction,
+                            d.data.participants.join(", "),
+                            d.data.characters_deleted
+                        ),
+                    ));
+                    self.account = None;
+                    self.realms.clear();
+                    self.results = None;
+                }
+                Err(e) => self.message = Some((true, e)),
+            }
+            self.confirm_delete = false;
         }
         if let Some(r) = take(&mut self.t_action) {
             match r {
@@ -474,6 +507,71 @@ impl ModeratorScreen {
                     ui.label(RichText::new(note).small());
                 });
             });
+            if self.me_role == Role::Admin {
+                ui.add_space(4.0);
+                self.admin_row(ui, ctx, api, acc, allowed);
+            }
+        });
+    }
+
+    /// Admin-only actions: ban/unban, role change, and account deletion with 2PC.
+    ///
+    /// **Inputs:** `ui`, `ctx`, `api`, `acc`; `allowed` – role rule result. **Output:** none.
+    fn admin_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        api: &Api,
+        acc: &ModAccount,
+        allowed: bool,
+    ) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Admin actions:").color(theme::RED));
+            let busy = self.t_action.is_some() || self.t_delete.is_some();
+            let (a, id, reason) = (api.clone(), acc.account_id, self.reason.clone());
+            let ban = if acc.status == "banned" {
+                ("Unban", "unban")
+            } else {
+                ("⛔ Ban", "ban")
+            };
+            if ui
+                .add_enabled(allowed && !busy, egui::Button::new(ban.0))
+                .clicked()
+            {
+                let action = ban.1;
+                self.t_action = Some(Task::spawn(ctx, move || {
+                    a.admin_action(id, action, &reason)
+                }));
+            }
+            let role = if acc.role == "moderator" {
+                ("Make player", "player")
+            } else {
+                ("Make moderator", "moderator")
+            };
+            if ui
+                .add_enabled(allowed && !busy, egui::Button::new(role.0))
+                .clicked()
+            {
+                let (a, new_role) = (api.clone(), role.1);
+                self.t_action = Some(Task::spawn(ctx, move || a.set_role(id, new_role)));
+            }
+            ui.separator();
+            ui.checkbox(
+                &mut self.confirm_delete,
+                "I really want to delete this account",
+            );
+            let delete =
+                egui::Button::new(RichText::new("🗑 Delete account (2PC)").color(theme::RED));
+            if ui
+                .add_enabled(allowed && !busy && self.confirm_delete, delete)
+                .clicked()
+            {
+                let a = api.clone();
+                self.t_delete = Some(Task::spawn(ctx, move || a.delete_account(id)));
+            }
+            if self.t_delete.is_some() {
+                ui.spinner();
+            }
         });
     }
 }

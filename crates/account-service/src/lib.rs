@@ -8,14 +8,17 @@
 //! - `GET /regions` – regions, realms and game-server ports for the client
 //! - `GET /mod/accounts?nick=`, `POST /mod/accounts/{id}/{action}` – moderator lookup and
 //!   warn/mute/unmute/kick (S3, Fig 3; see [`moderation`])
+//! - `POST /admin/accounts/{id}/ban|unban`, `PUT /admin/accounts/{id}/role`,
+//!   `DELETE /admin/accounts/{id}` – admin actions; deletion uses two-phase commit ([`delete`])
 
+pub mod delete;
 pub mod moderation;
 
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use common::api::{
     AccountInfo, LoginRequest, LoginResponse, RealmInfo, RegionInfo, RegisterRequest,
@@ -34,18 +37,21 @@ pub struct AppState {
     pub global: PgPool,
     pub jwt: JwtKeys,
     pub topo: Arc<Topology>,
+    /// Failure injection for tests (`WOAH_TEST_HOOKS=1`), e.g. `?fail_prepare=` on deletion.
+    pub test_hooks: bool,
 }
 
 impl AppState {
     /// Bundles the service state.
     ///
-    /// **Inputs:** `global` – global primary pool; `jwt` – signing keys; `topo` – topology.
-    /// **Output:** the state.
+    /// **Inputs:** `global` – global primary pool; `jwt` – signing keys; `topo` – topology;
+    /// environment `WOAH_TEST_HOOKS`. **Output:** the state.
     pub fn new(global: PgPool, jwt: JwtKeys, topo: Topology) -> AppState {
         AppState {
             global,
             jwt,
             topo: Arc::new(topo),
+            test_hooks: std::env::var("WOAH_TEST_HOOKS").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -73,6 +79,9 @@ pub fn app(state: AppState) -> Router {
         .route("/regions", get(regions))
         .route("/mod/accounts", get(moderation::search))
         .route("/mod/accounts/{id}/{action}", post(moderation::act))
+        .route("/admin/accounts/{id}", delete(delete::delete))
+        .route("/admin/accounts/{id}/role", put(moderation::change_role))
+        .route("/admin/accounts/{id}/{action}", post(moderation::act))
         .with_state(state)
 }
 

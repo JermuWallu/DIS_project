@@ -2,10 +2,11 @@
 //! (see `crate::task`), never from the UI thread.
 
 use common::api::{
-    AccountInfo, CharacterInfo, ChatMessage, CreateCharacterRequest, ErrorBody, FriendInfo,
-    Leaderboard, LoginRequest, LoginResponse, ModAccount, PostChatRequest, RealmModView,
-    RealmStatus, RegionInfo, RegisterRequest, Sourced, StaffActionRequest, TradeRequest,
-    TradeResult, TrainRequest,
+    AccountInfo, CharacterInfo, ChatMessage, CreateCharacterRequest, DeleteAccountResult,
+    EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest, LoginResponse, ModAccount,
+    PostChatRequest, RealmModView, RealmStatus, RegionInfo, RegisterRequest, RoleChangeRequest,
+    Sourced, SpawnEntityRequest, StaffActionRequest, TradeRequest, TradeResult, TrainRequest,
+    WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -69,7 +70,10 @@ impl Api {
             .send()
             .map_err(|e| format!("cannot reach server: {e}"))?;
         let status = resp.status();
-        if status.is_success() {
+        if status == reqwest::StatusCode::NO_CONTENT {
+            // No body (e.g. a deletion): decode `null`, which fits `()`.
+            serde_json::from_str("null").map_err(|e| format!("bad response: {e}"))
+        } else if status.is_success() {
             resp.json::<T>().map_err(|e| format!("bad response: {e}"))
         } else {
             let msg = resp
@@ -308,5 +312,83 @@ impl Api {
     /// **Inputs:** `game` – region's game server; `id`. **Output:** one view per realm.
     pub fn mod_realms(&self, game: &str, id: i64) -> Result<Vec<RealmModView>, String> {
         self.get(&format!("{game}/mod/accounts/{id}/realms"))
+    }
+
+    /// An admin-only account action (`ban`, `unban`) or any moderator action under `/admin`.
+    ///
+    /// **Inputs:** `id`, `action`, `reason`. **Output:** the account after the change.
+    pub fn admin_action(
+        &self,
+        id: i64,
+        action: &str,
+        reason: &str,
+    ) -> Result<Sourced<ModAccount>, String> {
+        let body = StaffActionRequest {
+            reason: Some(reason.to_string()),
+        };
+        self.post(
+            &format!("{}/admin/accounts/{id}/{action}", self.account_url),
+            &body,
+        )
+    }
+
+    /// Changes an account's role (`player` or `moderator`).
+    ///
+    /// **Inputs:** `id`, `role`. **Output:** the account after the change.
+    pub fn set_role(&self, id: i64, role: &str) -> Result<Sourced<ModAccount>, String> {
+        let body = RoleChangeRequest {
+            role: role.to_string(),
+        };
+        self.send(
+            self.http
+                .put(format!("{}/admin/accounts/{id}/role", self.account_url))
+                .json(&body),
+        )
+    }
+
+    /// Deletes an account everywhere with two-phase commit.
+    ///
+    /// **Inputs:** `id`. **Output:** the participants and the result.
+    pub fn delete_account(&self, id: i64) -> Result<Sourced<DeleteAccountResult>, String> {
+        self.delete(&format!("{}/admin/accounts/{id}", self.account_url))
+    }
+
+    /// World entities of a realm (realm primary).
+    ///
+    /// **Inputs:** `game`, `realm`. **Output:** the entities.
+    pub fn entities(&self, game: &str, realm: &str) -> Result<Sourced<Vec<WorldEntity>>, String> {
+        self.get(&format!("{game}/admin/realms/{realm}/entities"))
+    }
+
+    /// Spawns a world entity.
+    ///
+    /// **Inputs:** `game`, `realm`, `req`. **Output:** the new entity.
+    pub fn spawn_entity(
+        &self,
+        game: &str,
+        realm: &str,
+        req: &SpawnEntityRequest,
+    ) -> Result<Sourced<WorldEntity>, String> {
+        self.post(&format!("{game}/admin/realms/{realm}/entities"), req)
+    }
+
+    /// Edits a world entity.
+    ///
+    /// **Inputs:** `game`, `realm`, `id`, `req`. **Output:** the entity after the change.
+    pub fn edit_entity(
+        &self,
+        game: &str,
+        realm: &str,
+        id: i64,
+        req: &EditEntityRequest,
+    ) -> Result<Sourced<WorldEntity>, String> {
+        self.patch(&format!("{game}/admin/realms/{realm}/entities/{id}"), req)
+    }
+
+    /// Deletes a world entity.
+    ///
+    /// **Inputs:** `game`, `realm`, `id`. **Output:** none.
+    pub fn delete_entity(&self, game: &str, realm: &str, id: i64) -> Result<(), String> {
+        self.delete(&format!("{game}/admin/realms/{realm}/entities/{id}"))
     }
 }
