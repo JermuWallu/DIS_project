@@ -11,13 +11,13 @@ See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Su
 ## Phase 0: Prerequisites (you)
 - [x] Install rustup and the stable toolchain (cargo 1.100.1)
 - [x] Install Docker and enable the daemon; add yourself to the `docker` group
-- [ ] **Restart VS Code** (or log out and back in) so this session gets the `docker` group. It still gets "permission denied" until then.
+- [x] **Restart VS Code** (or log out and back in) so this session gets the `docker` group
 
 ## Phase 1: Data layer
-- [ ] **Task 1: Silverpine cluster** (primary + sync standby + async replica)
-  - [ ] `scripts/check_replication.sh` shows the standby as `sync` and the replica as `async`
-  - [ ] a commit on the primary blocks while the standby is stopped, and completes when it's back
-  - [ ] writes on the followers are rejected
+- [x] **Task 1: Silverpine cluster** (primary + sync standby + async replica). Test: `scripts/test_replication.sh`
+  - [x] `scripts/check_replication.sh` shows the standby as `sync` and the replica as `async`
+  - [x] a commit on the primary blocks while the standby is stopped, and completes when it's back
+  - [x] writes on the followers are rejected
 - [ ] **Task 2: Full topology**
   - [ ] global primary + sync standby + `global-replica-eu`/`-na` (logical, `profile_pub`)
   - [ ] realm clusters for Ironhollow (EU), Stonebrook and Redcliff (NA)
