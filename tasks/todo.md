@@ -44,10 +44,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 - [x] **Task 7: Play.** train, trade, leaderboard push, `demo_trades`
   - [x] gold conserved over 200 concurrent trades; `--unordered` shows ≥ 1 deadlock retried, `--ordered` shows 0
   - [x] a trade that would make gold negative is rejected; the leaderboard updates on the replica
-- [ ] **Task 7b: Realm chat.** `chat_message` per realm DB; post + poll endpoints; chat panel on the realm screen
-  - [ ] a Silverpine message reaches a second Silverpine client within ~5 s and never shows on Ironhollow
-  - [ ] empty or over-200-character body → 400; someone else's character → 403
-- [ ] **Checkpoint B:** player flow end-to-end, reviewed together
+- [x] **Task 7b: Realm chat.** `chat_message` per realm DB; post + poll endpoints; chat panel on the in-world screen (needs a character to speak as); muted → 403
+  - [x] a Silverpine message reaches a second Silverpine client within ~5 s and never shows on Ironhollow
+  - [x] empty or over-200-character body → 400; someone else's character → 403
+- [ ] **Checkpoint B:** player flow end-to-end, reviewed together (skipped in `/build auto`; summarised at the end)
 
 ## Phase 3: Staff slices
 - [ ] **Task 8: Moderator console (Fig 3)**

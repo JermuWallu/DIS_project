@@ -2,9 +2,9 @@
 //! (see `crate::task`), never from the UI thread.
 
 use common::api::{
-    AccountInfo, CharacterInfo, CreateCharacterRequest, ErrorBody, FriendInfo, Leaderboard,
-    LoginRequest, LoginResponse, RealmStatus, RegionInfo, RegisterRequest, Sourced, TradeRequest,
-    TradeResult, TrainRequest,
+    AccountInfo, CharacterInfo, ChatMessage, CreateCharacterRequest, ErrorBody, FriendInfo,
+    Leaderboard, LoginRequest, LoginResponse, PostChatRequest, RealmStatus, RegionInfo,
+    RegisterRequest, Sourced, TradeRequest, TradeResult, TrainRequest,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -238,5 +238,36 @@ impl Api {
             amount,
         };
         self.post(&format!("{game}/realms/{realm}/trade"), &body)
+    }
+
+    /// Realm chat messages after `after` (`GET …/chat?after=`).
+    ///
+    /// **Inputs:** `game`, `realm`, `after` – last message id seen (0 = latest messages).
+    /// **Output:** messages, oldest first. **Errors:** see [`Api::send`].
+    pub fn read_chat(
+        &self,
+        game: &str,
+        realm: &str,
+        after: i64,
+    ) -> Result<Sourced<Vec<ChatMessage>>, String> {
+        self.get(&format!("{game}/realms/{realm}/chat?after={after}"))
+    }
+
+    /// Posts a chat message as one of the caller's characters.
+    ///
+    /// **Inputs:** `game`, `realm`, `character_id`, `body`.
+    /// **Output:** the stored message. **Errors:** 400 length, 403 muted.
+    pub fn post_chat(
+        &self,
+        game: &str,
+        realm: &str,
+        character_id: i64,
+        body: &str,
+    ) -> Result<Sourced<ChatMessage>, String> {
+        let req = PostChatRequest {
+            character_id,
+            body: body.to_string(),
+        };
+        self.post(&format!("{game}/realms/{realm}/chat"), &req)
     }
 }

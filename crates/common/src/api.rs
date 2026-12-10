@@ -169,3 +169,21 @@ pub struct TradeResult {
     /// How many attempts it took (> 1 after a deadlock or lock timeout was retried).
     pub attempts: u32,
 }
+
+/// One realm chat message (SPEC Assumption 8).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub message_id: i64,
+    pub character_id: i64,
+    pub character_name: String,
+    pub body: String,
+    /// Time sent, `HH:MM:SS` UTC.
+    pub time: String,
+}
+
+/// `POST /realms/{realm}/chat` body: speak as one of your characters on that realm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostChatRequest {
+    pub character_id: i64,
+    pub body: String,
+}

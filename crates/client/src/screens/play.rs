@@ -1,7 +1,10 @@
-//! In-world screen (SPEC S2): the character sheet with *train* buttons, and a gold *trade* form.
+//! In-world screen (SPEC S2): the character sheet with *train* buttons, a gold *trade* form and
+//! the realm chat (polled every 2 s).
 //! Every write goes to the realm primary; the badge shows which node answered.
 
-use common::api::{CharacterInfo, Sourced, TradeResult};
+use std::time::{Duration, Instant};
+
+use common::api::{CharacterInfo, ChatMessage, Sourced, TradeResult};
 use common::game::{MAX_LEVEL, xp_for_level};
 use eframe::egui::{self, RichText};
 
@@ -21,7 +24,18 @@ pub struct PlayScreen {
     t_train: Option<Task<Sourced<CharacterInfo>>>,
     t_trade: Option<Task<Sourced<TradeResult>>>,
     t_reload: Option<Task<Sourced<Vec<CharacterInfo>>>>,
+    chat: Vec<ChatMessage>,
+    chat_source: String,
+    chat_input: String,
+    last_chat_poll: Option<Instant>,
+    t_chat_read: Option<Task<Sourced<Vec<ChatMessage>>>>,
+    t_chat_post: Option<Task<Sourced<ChatMessage>>>,
 }
+
+/// How often the chat is polled.
+const CHAT_POLL: Duration = Duration::from_secs(2);
+/// Messages kept on screen.
+const CHAT_KEEP: usize = 100;
 
 impl PlayScreen {
     /// Creates the screen for the character that entered the world.
@@ -37,6 +51,12 @@ impl PlayScreen {
             t_train: None,
             t_trade: None,
             t_reload: None,
+            chat: Vec::new(),
+            chat_source: String::new(),
+            chat_input: String::new(),
+            last_chat_poll: None,
+            t_chat_read: None,
+            t_chat_post: None,
         }
     }
 
@@ -79,6 +99,36 @@ impl PlayScreen {
                 Err(e) => self.message = Some((true, e)),
             }
         }
+        if let Some(r) = take(&mut self.t_chat_read) {
+            match r {
+                Ok(msgs) => {
+                    self.chat_source = msgs.source;
+                    self.add_messages(msgs.data);
+                }
+                Err(e) => self.chat_source = format!("chat unavailable: {e}"),
+            }
+        }
+        if let Some(r) = take(&mut self.t_chat_post) {
+            match r {
+                Ok(m) => {
+                    self.chat_input.clear();
+                    self.add_messages(vec![m.data]);
+                }
+                Err(e) => self.message = Some((true, e)),
+            }
+        }
+        let due = self.last_chat_poll.is_none_or(|t| t.elapsed() >= CHAT_POLL);
+        if due && self.t_chat_read.is_none() {
+            self.last_chat_poll = Some(Instant::now());
+            let after = self.chat.last().map_or(0, |m| m.message_id);
+            let (a, game, realm) = (
+                api.clone(),
+                self.world.game.clone(),
+                self.world.realm_id.clone(),
+            );
+            self.t_chat_read = Some(Task::spawn(ctx, move || a.read_chat(&game, &realm, after)));
+        }
+        ctx.request_repaint_after(CHAT_POLL);
         if let Some(Ok(list)) = take(&mut self.t_reload)
             && let Some(c) = list
                 .data
@@ -88,6 +138,74 @@ impl PlayScreen {
             self.world.character = c;
             self.source = list.source;
         }
+    }
+
+    /// Appends new chat messages (skipping ones already shown) and trims old ones.
+    ///
+    /// **Inputs:** `msgs` – oldest first. **Output:** none.
+    fn add_messages(&mut self, msgs: Vec<ChatMessage>) {
+        let last = self.chat.last().map_or(0, |m| m.message_id);
+        self.chat
+            .extend(msgs.into_iter().filter(|m| m.message_id > last));
+        if self.chat.len() > CHAT_KEEP {
+            self.chat.drain(..self.chat.len() - CHAT_KEEP);
+        }
+    }
+
+    /// Draws the realm chat panel.
+    ///
+    /// **Inputs:** `ui`, `ctx`, `api`. **Output:** none.
+    fn chat_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, api: &Api) {
+        ui.horizontal(|ui| {
+            ui.label(theme::section(&format!(
+                "💬 {} chat",
+                self.world.realm_name
+            )));
+            if !self.chat_source.is_empty() {
+                theme::db_badge(ui, &self.chat_source);
+            }
+        });
+        ui.label(RichText::new("Only players on this realm see these messages.").small());
+        egui::ScrollArea::vertical()
+            .id_salt("chat")
+            .max_height(220.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for m in &self.chat {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&m.time).small().weak());
+                        let me = m.character_id == self.world.character.character_id;
+                        let color = if me { theme::GOLD } else { theme::BADGE };
+                        ui.label(RichText::new(&m.character_name).color(color).strong());
+                        ui.label(&m.body);
+                    });
+                }
+            });
+        ui.horizontal(|ui| {
+            let input = ui.add(
+                egui::TextEdit::singleline(&mut self.chat_input)
+                    .hint_text("Say something (max 200 characters)")
+                    .char_limit(200)
+                    .desired_width(320.0),
+            );
+            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let busy = self.t_chat_post.is_some();
+            if (ui.add_enabled(!busy, egui::Button::new("Send")).clicked() || enter)
+                && !busy
+                && !self.chat_input.trim().is_empty()
+            {
+                let (a, game, realm) = (
+                    api.clone(),
+                    self.world.game.clone(),
+                    self.world.realm_id.clone(),
+                );
+                let (id, body) = (self.world.character.character_id, self.chat_input.clone());
+                self.t_chat_post = Some(Task::spawn(ctx, move || {
+                    a.post_chat(&game, &realm, id, &body)
+                }));
+                input.request_focus();
+            }
+        });
     }
 
     /// Re-reads the character from the realm primary.
@@ -223,5 +341,7 @@ impl PlayScreen {
                 }
             });
         });
+        ui.add_space(8.0);
+        theme::card(ui, |ui| self.chat_panel(ui, &ctx, api));
     }
 }
