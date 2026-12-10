@@ -3,14 +3,19 @@
 //! Endpoints so far:
 //! - `GET /realms` – realms of this region with status (Fig 2)
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
+//! - `POST /realms/{realm}/characters/{id}/train`, `POST /realms/{realm}/trade` – play (S2)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
+//!
+//! Background job: the leaderboard push ([`leaderboard`]).
 
+pub mod leaderboard;
+pub mod play;
 pub mod realms;
 pub mod social;
 pub mod state;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{get, post};
 
 pub use state::{AppState, Options};
 
@@ -25,6 +30,8 @@ pub fn app(state: AppState) -> Router {
             "/realms/{realm}/characters",
             get(realms::my_characters).post(realms::create_character),
         )
+        .route("/realms/{realm}/characters/{id}/train", post(play::train))
+        .route("/realms/{realm}/trade", post(play::trade))
         .route("/friends", get(social::friends))
         .route("/leaderboard", get(social::leaderboard))
         .with_state(state)
@@ -35,10 +42,12 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// Starts the background jobs of a game server (none yet; the leaderboard push and the
-/// failover monitor are added with their tasks).
+/// Starts the background jobs of a game server: the leaderboard push (Part 1 Table 4).
 ///
-/// **Inputs:** `state`. **Output:** none; jobs run as tokio tasks.
+/// **Inputs:** `state`. **Output:** none; jobs run as tokio tasks (skipped when
+/// `opts.background_jobs` is false, as in tests).
 pub fn spawn_background_jobs(state: &AppState) {
-    let _ = state.opts.background_jobs;
+    if state.opts.background_jobs {
+        tokio::spawn(leaderboard::run(state.clone()));
+    }
 }

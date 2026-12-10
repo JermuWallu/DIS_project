@@ -41,9 +41,9 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
   - [x] realms + my characters (realm primary); friends + leaderboard (regional replica); DB labels in the UI
   - [x] create character + 10 skills in one transaction; `account_id` checked against the global DB
   - [x] a character on Silverpine is not visible on Ironhollow
-- [ ] **Task 7: Play.** train, trade, leaderboard push, `demo_trades`
-  - [ ] gold conserved over 200 concurrent trades; `--unordered` shows ≥ 1 deadlock retried, `--ordered` shows 0
-  - [ ] a trade that would make gold negative is rejected; the leaderboard updates on the replica
+- [x] **Task 7: Play.** train, trade, leaderboard push, `demo_trades`
+  - [x] gold conserved over 200 concurrent trades; `--unordered` shows ≥ 1 deadlock retried, `--ordered` shows 0
+  - [x] a trade that would make gold negative is rejected; the leaderboard updates on the replica
 - [ ] **Task 7b: Realm chat.** `chat_message` per realm DB; post + poll endpoints; chat panel on the realm screen
   - [ ] a Silverpine message reaches a second Silverpine client within ~5 s and never shows on Ironhollow
   - [ ] empty or over-200-character body → 400; someone else's character → 403

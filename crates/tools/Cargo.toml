@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 common.workspace = true
+game-server = { path = "../game-server" }
 anyhow.workspace = true
 clap.workspace = true
 rand.workspace = true

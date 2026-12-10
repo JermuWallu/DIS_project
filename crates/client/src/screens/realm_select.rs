@@ -40,6 +40,8 @@ pub struct EnterWorld {
     pub region: RegionInfo,
     pub realm_id: String,
     pub realm_name: String,
+    /// Node currently acting as the realm's primary.
+    pub realm_primary: String,
     pub character: CharacterInfo,
 }
 
@@ -317,17 +319,15 @@ impl RealmSelectScreen {
                 if ui.add_enabled(chosen.is_some(), egui::Button::new(RichText::new("Enter World ▶").strong())).clicked()
                     && let (Some(ch), Some(game), Some(realm)) = (chosen, self.game(api), self.realm.clone())
                 {
-                    let realm_name = self
-                        .realms
-                        .iter()
-                        .find(|r| r.id == realm)
-                        .map(|r| r.name.clone())
-                        .unwrap_or_else(|| realm.clone());
+                    let info = self.realms.iter().find(|r| r.id == realm);
+                    let realm_name = info.map(|r| r.name.clone()).unwrap_or_else(|| realm.clone());
+                    let realm_primary = info.map(|r| r.primary_node.clone()).unwrap_or_default();
                     outcome = RealmOutcome::Enter(Box::new(EnterWorld {
                         game,
                         region: self.regions[self.region].clone(),
                         realm_id: realm,
                         realm_name,
+                        realm_primary,
                         character: ch,
                     }));
                 }

@@ -3,7 +3,8 @@
 
 use common::api::{
     AccountInfo, CharacterInfo, CreateCharacterRequest, ErrorBody, FriendInfo, Leaderboard,
-    LoginRequest, LoginResponse, RealmStatus, RegionInfo, RegisterRequest, Sourced,
+    LoginRequest, LoginResponse, RealmStatus, RegionInfo, RegisterRequest, Sourced, TradeRequest,
+    TradeResult, TrainRequest,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -199,5 +200,43 @@ impl Api {
     /// **Inputs:** `game`, `limit`. **Output:** top rows + own row. **Errors:** see [`Api::send`].
     pub fn leaderboard(&self, game: &str, limit: u32) -> Result<Sourced<Leaderboard>, String> {
         self.get(&format!("{game}/leaderboard?limit={limit}"))
+    }
+
+    /// Trains one skill of a character (`POST …/characters/{id}/train`).
+    ///
+    /// **Inputs:** `game`, `realm`, `character_id`, `skill_id`.
+    /// **Output:** the updated character. **Errors:** see [`Api::send`].
+    pub fn train(
+        &self,
+        game: &str,
+        realm: &str,
+        character_id: i64,
+        skill_id: i16,
+    ) -> Result<Sourced<CharacterInfo>, String> {
+        self.post(
+            &format!("{game}/realms/{realm}/characters/{character_id}/train"),
+            &TrainRequest { skill_id },
+        )
+    }
+
+    /// Sends gold to another character on the same realm, by name (`POST …/trade`).
+    ///
+    /// **Inputs:** `game`, `realm`, `from` – own character id; `to_name`; `amount`.
+    /// **Output:** balances after the trade. **Errors:** 403/404/422 messages.
+    pub fn trade(
+        &self,
+        game: &str,
+        realm: &str,
+        from: i64,
+        to_name: &str,
+        amount: i64,
+    ) -> Result<Sourced<TradeResult>, String> {
+        let body = TradeRequest {
+            from_character_id: from,
+            to_character_id: None,
+            to_name: Some(to_name.to_string()),
+            amount,
+        };
+        self.post(&format!("{game}/realms/{realm}/trade"), &body)
     }
 }

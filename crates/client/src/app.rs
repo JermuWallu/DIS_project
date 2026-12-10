@@ -5,6 +5,7 @@ use eframe::egui;
 
 use crate::api::Api;
 use crate::screens::login::{LoginOutcome, LoginScreen};
+use crate::screens::play::PlayScreen;
 use crate::screens::realm_select::{RealmOutcome, RealmSelectScreen};
 use crate::theme;
 
@@ -12,6 +13,7 @@ use crate::theme;
 enum Screen {
     Login(LoginScreen),
     RealmSelect(Box<RealmSelectScreen>),
+    Play(Box<PlayScreen>),
 }
 
 /// The eframe application.
@@ -100,17 +102,11 @@ impl eframe::App for WoahApp {
                 }
                 Screen::RealmSelect(rs) => {
                     if let RealmOutcome::Enter(e) = rs.show(ui, &self.api) {
-                        tracing_stub(&e.realm_id, &e.character.name);
+                        self.screen = Screen::Play(Box::new(PlayScreen::new(*e)));
                     }
                 }
+                Screen::Play(play) => play.show(ui, &self.api),
             });
         });
     }
-}
-
-/// Placeholder until the play screen exists (Task 7).
-///
-/// **Inputs:** `realm`, `name`. **Output:** none.
-fn tracing_stub(realm: &str, name: &str) {
-    eprintln!("enter world: {name} on {realm}");
 }

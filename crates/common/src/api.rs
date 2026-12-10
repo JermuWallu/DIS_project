@@ -139,3 +139,33 @@ pub struct Leaderboard {
     pub top: Vec<LeaderboardRow>,
     pub me: Option<LeaderboardRow>,
 }
+
+/// `POST /realms/{realm}/characters/{id}/train` body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrainRequest {
+    pub skill_id: i16,
+}
+
+/// `POST /realms/{realm}/trade` body: send gold from one of your characters to another
+/// character on the same realm, given by id or by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeRequest {
+    pub from_character_id: i64,
+    #[serde(default)]
+    pub to_character_id: Option<i64>,
+    #[serde(default)]
+    pub to_name: Option<String>,
+    pub amount: i64,
+}
+
+/// Result of a committed trade.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TradeResult {
+    pub from_character_id: i64,
+    pub to_character_id: i64,
+    pub amount: i64,
+    pub from_gold: i64,
+    pub to_gold: i64,
+    /// How many attempts it took (> 1 after a deadlock or lock timeout was retried).
+    pub attempts: u32,
+}
