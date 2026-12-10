@@ -5,7 +5,8 @@
 # Output: the output of each step; exit code 0 only if every step passes.
 #
 # Order matters: the DB integration tests run on freshly seeded data, and the infra scripts run
-# last because they stop standbys, which would make concurrent DB tests hang on commit.
+# late because they stop standbys, which would make concurrent DB tests hang on commit. The
+# failover test is last: it kills and rebuilds a realm cluster.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,6 +16,8 @@ scripts/check_docs.sh
 cargo test --workspace -q
 cargo run -q -p tools --bin patch_static
 cargo run -q -p tools --bin seed -- --reset
-cargo test --workspace -q -- --ignored
+cargo test --workspace -q -- --ignored --skip failover
 scripts/test_infra.sh
+# Kills and rebuilds the Silverpine cluster twice, so it runs alone, after everything else.
+cargo test -q -p game-server --test failover -- --ignored
 echo "ALL TESTS PASSED"

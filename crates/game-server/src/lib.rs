@@ -7,11 +7,13 @@
 //! - `GET|POST /realms/{realm}/chat` – realm chat (SPEC Assumption 8)
 //! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
 //! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
+//! - `GET /admin/cluster` – node roles, sync state and lag (Fig 4)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //!
-//! Background job: the leaderboard push ([`leaderboard`]).
+//! Background jobs: the leaderboard push ([`leaderboard`]) and the failover monitor ([`failover`]).
 
 pub mod chat;
+pub mod failover;
 pub mod leaderboard;
 pub mod moderation;
 pub mod play;
@@ -51,6 +53,7 @@ pub fn app(state: AppState) -> Router {
             "/admin/realms/{realm}/entities/{id}",
             patch(world::edit).delete(world::remove),
         )
+        .route("/admin/cluster", get(failover::cluster))
         .route("/friends", get(social::friends))
         .route("/leaderboard", get(social::leaderboard))
         .with_state(state)
@@ -61,12 +64,14 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// Starts the background jobs of a game server: the leaderboard push (Part 1 Table 4).
+/// Starts the background jobs of a game server: the leaderboard push (Part 1 Table 4) and the
+/// realm failover monitor (§3.4).
 ///
 /// **Inputs:** `state`. **Output:** none; jobs run as tokio tasks (skipped when
 /// `opts.background_jobs` is false, as in tests).
 pub fn spawn_background_jobs(state: &AppState) {
     if state.opts.background_jobs {
         tokio::spawn(leaderboard::run(state.clone()));
+        tokio::spawn(failover::run(state.clone()));
     }
 }

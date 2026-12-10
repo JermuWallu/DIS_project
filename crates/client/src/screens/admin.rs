@@ -1,8 +1,12 @@
 //! Admin world editor (Part 1 Fig 4, SPEC S4): spawn, edit and delete world entities on the
-//! selected realm. Every change is written to that realm's primary and audited there.
+//! selected realm. Every change is written to that realm's primary and audited there. Below it,
+//! the database cluster status of the region (refreshed every 3 s).
+
+use std::time::{Duration, Instant};
 
 use common::api::{
-    EditEntityRequest, RealmStatus, RegionInfo, Sourced, SpawnEntityRequest, WorldEntity,
+    ClusterGroup, EditEntityRequest, RealmStatus, RegionInfo, Sourced, SpawnEntityRequest,
+    WorldEntity,
 };
 use common::static_data::{ENTITY_TEMPLATES, ZONES};
 use eframe::egui::{self, RichText};
@@ -30,7 +34,14 @@ pub struct AdminScreen {
     t_realms: Option<Task<Vec<RealmStatus>>>,
     t_list: Option<Task<Sourced<Vec<WorldEntity>>>>,
     t_change: Option<Task<String>>,
+    cluster: Vec<ClusterGroup>,
+    cluster_error: Option<String>,
+    last_cluster: Option<Instant>,
+    t_cluster: Option<Task<Vec<ClusterGroup>>>,
 }
+
+/// How often the cluster status refreshes.
+const CLUSTER_POLL: Duration = Duration::from_secs(3);
 
 impl AdminScreen {
     /// Creates the editor and loads the regions.
@@ -53,6 +64,10 @@ impl AdminScreen {
             t_realms: None,
             t_list: None,
             t_change: None,
+            cluster: Vec::new(),
+            cluster_error: None,
+            last_cluster: None,
+            t_cluster: None,
         }
     }
 
@@ -114,6 +129,27 @@ impl AdminScreen {
                 Err(e) => self.message = Some((true, e)),
             }
         }
+        if let Some(r) = take(&mut self.t_cluster) {
+            match r {
+                Ok(c) => {
+                    self.cluster = c;
+                    self.cluster_error = None;
+                }
+                Err(e) => self.cluster_error = Some(e),
+            }
+        }
+        let due = self
+            .last_cluster
+            .is_none_or(|t| t.elapsed() >= CLUSTER_POLL);
+        if due
+            && self.t_cluster.is_none()
+            && let Some(region) = self.regions.get(self.region)
+        {
+            self.last_cluster = Some(Instant::now());
+            let (a, game) = (api.clone(), api.game_url(region));
+            self.t_cluster = Some(Task::spawn(ctx, move || a.cluster(&game)));
+        }
+        ctx.request_repaint_after(CLUSTER_POLL);
         if let Some(r) = take(&mut self.t_change) {
             match r {
                 Ok(msg) => {
@@ -190,6 +226,59 @@ impl AdminScreen {
         ui.columns(2, |cols| {
             self.spawn_card(&mut cols[0], &ctx, api);
             self.entities_card(&mut cols[1], &ctx, api);
+        });
+        ui.add_space(8.0);
+        self.cluster_card(ui);
+    }
+
+    /// The "Database cluster status" strip: one card per group with each node's role and lag.
+    ///
+    /// **Inputs:** `ui`. **Output:** none.
+    fn cluster_card(&self, ui: &mut egui::Ui) {
+        theme::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(theme::section("🗄 Database cluster status"));
+                ui.label(
+                    RichText::new("refreshes every 3 s · try scripts/fail_realm.sh silverpine")
+                        .small(),
+                );
+            });
+            if let Some(e) = &self.cluster_error {
+                ui.colored_label(theme::RED, e);
+            }
+            ui.horizontal_wrapped(|ui| {
+                for g in &self.cluster {
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(250.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&g.name).strong());
+                            let color = match g.status.as_str() {
+                                "healthy" => theme::GREEN,
+                                "failover" => theme::AMBER,
+                                _ => theme::RED,
+                            };
+                            ui.label(RichText::new(&g.status).color(color).strong());
+                        });
+                        for n in &g.nodes {
+                            let color = if n.up {
+                                egui::Color32::LIGHT_GRAY
+                            } else {
+                                theme::RED
+                            };
+                            let repl = match (&n.sync_state, n.lag_ms) {
+                                (Some(s), Some(ms)) => format!(" · {s} · lag {ms} ms"),
+                                _ if !n.up => " · DOWN".to_string(),
+                                _ => String::new(),
+                            };
+                            ui.label(
+                                RichText::new(format!("{} — {}{repl}", n.service, n.role))
+                                    .small()
+                                    .color(color),
+                            );
+                        }
+                    });
+                }
+            });
         });
     }
 

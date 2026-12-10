@@ -57,10 +57,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 - [x] **Task 9: Admin console (Fig 4)** Tests: `cargo test -p account-service --test admin -- --ignored`, `cargo test -p game-server --test admin -- --ignored`. Role change grants only player/moderator (assumption)
   - [x] world-entity spawn/edit/delete; ban; change role; admin can mute a moderator; nobody can act on an admin or on themselves
   - [x] account deletion with 2PC; an injected failure leaves every DB unchanged and `pg_prepared_xacts` empty
-- [ ] **Task 10: Cluster status + failover**
-  - [ ] the panel shows role, `sync_state` and lag; `fail_realm.sh silverpine` → promotion → play continues within ~10 s
-  - [ ] gold total unchanged; realm chat works again; other realms and regions unaffected; repeatable after `reset_realm.sh`
-- [ ] **Checkpoint C:** all four screens, reviewed together
+- [x] **Task 10: Cluster status + failover** Test: `cargo test -p game-server --test failover -- --ignored` (disruptive; last step of `test_all.sh`). Measured: trading resumes ~3.3 s after the kill
+  - [x] the panel shows role, `sync_state` and lag; `fail_realm.sh silverpine` → promotion → play continues within ~10 s
+  - [x] gold total unchanged; realm chat works again; other realms and regions unaffected; repeatable after `reset_realm.sh`
+- [ ] **Checkpoint C:** all four screens, reviewed together (skipped in `/build auto`; summarised at the end)
 
 ## Phase 4: Delivery
 - [ ] **Task 11: Deploy to a Proxmox LXC** (confirm the `pct create` command with you first)

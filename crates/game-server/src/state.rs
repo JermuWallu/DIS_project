@@ -7,7 +7,7 @@
 //! - the global primary only for the leaderboard push and for accounts created moments ago.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -60,12 +60,16 @@ pub struct PrimaryNode {
 pub struct RealmHandle {
     pub realm: Realm,
     primary: RwLock<PrimaryNode>,
+    /// The configured primary, to switch back to after `reset_realm.sh`.
+    original: PrimaryNode,
     /// Pool on the synchronous standby (the failover target).
     pub standby: PgPool,
     /// Pool on the asynchronous replica (moderator reads, Part 1 Table 4).
     pub replica: PgPool,
     /// Set once the standby has been promoted.
     failed_over: AtomicBool,
+    /// Consecutive failed health checks of the current primary.
+    pub failures: AtomicU32,
 }
 
 impl RealmHandle {
@@ -86,6 +90,22 @@ impl RealmHandle {
         };
         *self.primary.write().expect("primary lock") = node;
         self.failed_over.store(true, Ordering::SeqCst);
+    }
+
+    /// Makes the configured primary the realm's primary again (after the realm was rebuilt).
+    ///
+    /// **Inputs:** `self`. **Output:** none.
+    pub fn switch_to_original(&self) {
+        *self.primary.write().expect("primary lock") = self.original.clone();
+        self.failed_over.store(false, Ordering::SeqCst);
+        self.failures.store(0, Ordering::SeqCst);
+    }
+
+    /// The configured primary (whether or not it is currently used).
+    ///
+    /// **Inputs:** `self`. **Output:** the node.
+    pub fn original(&self) -> &PrimaryNode {
+        &self.original
     }
 
     /// Whether the realm runs on its promoted standby.
@@ -131,11 +151,14 @@ impl AppState {
             .clone();
         let mut realms = BTreeMap::new();
         for realm in &region.realms {
+            let original = PrimaryNode {
+                pool: connect_lazy(&realm.primary, 20)?,
+                name: realm.primary.service.clone(),
+            };
             let handle = RealmHandle {
-                primary: RwLock::new(PrimaryNode {
-                    pool: connect_lazy(&realm.primary, 20)?,
-                    name: realm.primary.service.clone(),
-                }),
+                primary: RwLock::new(original.clone()),
+                original,
+                failures: AtomicU32::new(0),
                 standby: connect_lazy(&realm.standby, 20)?,
                 replica: connect_lazy(&realm.replica, 5)?,
                 failed_over: AtomicBool::new(false),

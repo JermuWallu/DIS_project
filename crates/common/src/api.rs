@@ -290,3 +290,29 @@ pub struct EditEntityRequest {
     #[serde(default)]
     pub level: Option<i32>,
 }
+
+/// Health and replication state of one database node (Fig 4 "Database cluster status").
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NodeStatus {
+    pub service: String,
+    /// `primary`, `standby`, `replica`, `subscriber`, `failed primary` (the configured primary,
+    /// down), or `stale primary` (an old primary running again after a failover).
+    pub role: String,
+    pub up: bool,
+    /// From the current primary's `pg_stat_replication`: `sync`, `async`, … (followers only).
+    pub sync_state: Option<String>,
+    /// Replay lag in milliseconds (followers only).
+    pub lag_ms: Option<i64>,
+    /// WAL bytes not yet replayed (followers only).
+    pub lag_bytes: Option<i64>,
+}
+
+/// One replicated group: the global DB or one realm.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClusterGroup {
+    /// `global` or a realm id.
+    pub name: String,
+    /// `healthy`, `failover` (running on the promoted standby) or `down`.
+    pub status: String,
+    pub nodes: Vec<NodeStatus>,
+}

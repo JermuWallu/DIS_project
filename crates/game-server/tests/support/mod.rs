@@ -51,6 +51,7 @@ pub async fn start_with(region: &str, opts: Options) -> Harness {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let router = app(state.clone());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    game_server::spawn_background_jobs(&state);
     Harness {
         base,
         http: Client::new(),

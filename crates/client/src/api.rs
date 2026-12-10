@@ -2,11 +2,11 @@
 //! (see `crate::task`), never from the UI thread.
 
 use common::api::{
-    AccountInfo, CharacterInfo, ChatMessage, CreateCharacterRequest, DeleteAccountResult,
-    EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest, LoginResponse, ModAccount,
-    PostChatRequest, RealmModView, RealmStatus, RegionInfo, RegisterRequest, RoleChangeRequest,
-    Sourced, SpawnEntityRequest, StaffActionRequest, TradeRequest, TradeResult, TrainRequest,
-    WorldEntity,
+    AccountInfo, CharacterInfo, ChatMessage, ClusterGroup, CreateCharacterRequest,
+    DeleteAccountResult, EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest,
+    LoginResponse, ModAccount, PostChatRequest, RealmModView, RealmStatus, RegionInfo,
+    RegisterRequest, RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest,
+    TradeRequest, TradeResult, TrainRequest, WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -390,5 +390,12 @@ impl Api {
     /// **Inputs:** `game`, `realm`, `id`. **Output:** none.
     pub fn delete_entity(&self, game: &str, realm: &str, id: i64) -> Result<(), String> {
         self.delete(&format!("{game}/admin/realms/{realm}/entities/{id}"))
+    }
+
+    /// Cluster status of the global DB and a region's realms (`GET /admin/cluster`).
+    ///
+    /// **Inputs:** `game` – region's game server. **Output:** one group per cluster.
+    pub fn cluster(&self, game: &str) -> Result<Vec<ClusterGroup>, String> {
+        self.get(&format!("{game}/admin/cluster"))
     }
 }
