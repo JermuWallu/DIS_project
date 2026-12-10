@@ -1,0 +1,267 @@
+//! Global account service (Part 1 §3.1 global layer, §4.2 authentication).
+//!
+//! Talks only to the global primary: it is the one place `account_login` (email, password hash)
+//! lives. Endpoints:
+//! - `POST /register` – sign-up (S1)
+//! - `POST /login` – checks the Argon2 hash, returns a JWT (S1, Fig 1)
+//! - `GET /me` – the caller's profile
+//! - `GET /regions` – regions, realms and game-server ports for the client
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use common::api::{
+    AccountInfo, LoginRequest, LoginResponse, RealmInfo, RegionInfo, RegisterRequest,
+};
+use common::auth::{Claims, JwtKeys, Role, mask_email, validate_signup};
+use common::error::{AppError, constraint};
+use common::extract::{AuthState, AuthUser};
+use common::password::{hash_password, verify_password};
+use common::topology::Topology;
+use sqlx::PgPool;
+
+/// Shared state of the account service.
+#[derive(Clone)]
+pub struct AppState {
+    /// Pool on the global primary.
+    pub global: PgPool,
+    pub jwt: JwtKeys,
+    pub topo: Arc<Topology>,
+}
+
+impl AppState {
+    /// Bundles the service state.
+    ///
+    /// **Inputs:** `global` – global primary pool; `jwt` – signing keys; `topo` – topology.
+    /// **Output:** the state.
+    pub fn new(global: PgPool, jwt: JwtKeys, topo: Topology) -> AppState {
+        AppState {
+            global,
+            jwt,
+            topo: Arc::new(topo),
+        }
+    }
+}
+
+impl AuthState for AppState {
+    /// The JWT keys. **Inputs:** `self`. **Output:** the keys.
+    fn jwt(&self) -> &JwtKeys {
+        &self.jwt
+    }
+    /// Profiles are read from the global primary. **Inputs:** `self`. **Output:** one pool.
+    fn profile_pools(&self) -> Vec<PgPool> {
+        vec![self.global.clone()]
+    }
+}
+
+/// Builds the router with every endpoint.
+///
+/// **Inputs:** `state`. **Output:** the axum [`Router`], ready to serve.
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/register", post(register))
+        .route("/login", post(login))
+        .route("/me", get(me))
+        .route("/regions", get(regions))
+        .with_state(state)
+}
+
+/// Liveness check. **Inputs:** none. **Output:** `"ok"`.
+async fn health() -> &'static str {
+    "ok"
+}
+
+/// Writes an audit row on the global primary (Part 1 §4.1). Failures are logged, not returned,
+/// so auditing never hides the real result of a request.
+///
+/// **Inputs:** `pool`; `actor` / `target` – account ids (either may be unknown); `action`; `detail`.
+/// **Output:** none.
+pub async fn audit(
+    pool: &PgPool,
+    actor: Option<i64>,
+    action: &str,
+    target: Option<i64>,
+    detail: &str,
+) {
+    let r = sqlx::query(
+        "INSERT INTO audit_log (actor_id, action, target_id, detail) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(target)
+    .bind(detail)
+    .execute(pool)
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(error = %e, action, "audit write failed");
+    }
+}
+
+/// `POST /register`: creates an account (both vertical fragments) in one transaction.
+///
+/// **Inputs:** JSON [`RegisterRequest`].
+/// **Output:** 201 with the new [`AccountInfo`] (role `player`).
+/// **Errors:** 400 invalid input; 409 duplicate email or nickname.
+async fn register(
+    State(st): State<AppState>,
+    Json(req): Json<RegisterRequest>,
+) -> Result<(StatusCode, Json<AccountInfo>), AppError> {
+    let email = req.email.trim().to_lowercase();
+    let nickname = req.nickname.trim().to_string();
+    validate_signup(&email, &nickname, &req.password).map_err(AppError::BadRequest)?;
+    let password = req.password.clone();
+    let hash = tokio::task::spawn_blocking(move || hash_password(&password))
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?
+        .map_err(AppError::BadRequest)?;
+
+    let mut tx = st.global.begin().await?;
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO account_profile (nickname) VALUES ($1) RETURNING account_id",
+    )
+    .bind(&nickname)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(duplicate_to_conflict)?;
+    sqlx::query("INSERT INTO account_login (account_id, email, password_hash) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(&email)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(duplicate_to_conflict)?;
+    sqlx::query(
+        "INSERT INTO audit_log (actor_id, action, target_id, detail) VALUES ($1, 'signup', $1, $2)",
+    )
+    .bind(id)
+    .bind(mask_email(&email))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    tracing::info!(account_id = id, %nickname, "account created");
+    Ok((
+        StatusCode::CREATED,
+        Json(AccountInfo {
+            account_id: id,
+            nickname,
+            role: Role::Player,
+            status: "active".into(),
+        }),
+    ))
+}
+
+/// Maps unique violations on email or nickname to 409 Conflict.
+///
+/// **Inputs:** `e` – the database error. **Output:** the matching [`AppError`].
+fn duplicate_to_conflict(e: sqlx::Error) -> AppError {
+    match constraint(&e).as_deref() {
+        Some("account_login_email_key") => AppError::Conflict("email is already registered".into()),
+        Some("account_profile_nickname_key") => AppError::Conflict("nickname is taken".into()),
+        _ => AppError::Db(e),
+    }
+}
+
+/// `POST /login`: verifies email and password against the global primary and issues a JWT.
+/// Every attempt is audited (`login`, `login_failed`, `login_banned`).
+///
+/// **Inputs:** JSON [`LoginRequest`].
+/// **Output:** 200 with a [`LoginResponse`] (token + profile).
+/// **Errors:** 401 unknown email or wrong password (same message for both); 403 banned account.
+async fn login(
+    State(st): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> Result<Json<LoginResponse>, AppError> {
+    let email = req.email.trim().to_lowercase();
+    let row = sqlx::query_as::<_, (i64, String, String, String, String)>(
+        "SELECT p.account_id, p.nickname, p.role, p.status, l.password_hash
+           FROM account_login l JOIN account_profile p USING (account_id)
+          WHERE l.email = $1",
+    )
+    .bind(&email)
+    .fetch_optional(&st.global)
+    .await?;
+    let invalid = || AppError::Unauthorized("invalid email or password".into());
+
+    let Some((id, nickname, role, status, hash)) = row else {
+        audit(
+            &st.global,
+            None,
+            "login_failed",
+            None,
+            &format!("unknown email {}", mask_email(&email)),
+        )
+        .await;
+        return Err(invalid());
+    };
+    let password = req.password.clone();
+    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &hash))
+        .await
+        .unwrap_or(false);
+    if !ok {
+        audit(&st.global, None, "login_failed", Some(id), "wrong password").await;
+        return Err(invalid());
+    }
+    if status == "banned" {
+        audit(&st.global, Some(id), "login_banned", Some(id), "").await;
+        return Err(AppError::Forbidden("account is banned".into()));
+    }
+    let role = Role::parse(&role).ok_or_else(|| AppError::Forbidden("unknown role".into()))?;
+    let token = st
+        .jwt
+        .encode(&Claims::new(id, &nickname, role))
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    audit(&st.global, Some(id), "login", Some(id), "").await;
+    Ok(Json(LoginResponse {
+        token,
+        account: AccountInfo {
+            account_id: id,
+            nickname,
+            role,
+            status,
+        },
+    }))
+}
+
+/// `GET /me`: the caller's current profile.
+///
+/// **Inputs:** bearer token. **Output:** [`AccountInfo`]. **Errors:** 401 / 403 from [`AuthUser`].
+async fn me(user: AuthUser) -> Json<AccountInfo> {
+    Json(AccountInfo {
+        account_id: user.account_id,
+        nickname: user.nickname,
+        role: user.role,
+        status: user.status,
+    })
+}
+
+/// `GET /regions`: regions and realms for the region/realm selection screen (Fig 2).
+/// Database node details stay server-side.
+///
+/// **Inputs:** none. **Output:** the list of [`RegionInfo`].
+async fn regions(State(st): State<AppState>) -> Json<Vec<RegionInfo>> {
+    Json(
+        st.topo
+            .regions
+            .iter()
+            .map(|r| RegionInfo {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                game_server_port: r.game_server_port,
+                realms: r
+                    .realms
+                    .iter()
+                    .map(|realm| RealmInfo {
+                        id: realm.id.clone(),
+                        name: realm.name.clone(),
+                        kind: realm.kind.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    )
+}

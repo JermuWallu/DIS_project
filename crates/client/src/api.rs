@@ -1,0 +1,155 @@
+//! Blocking HTTP client for the WOAH services. The UI calls these from worker threads
+//! (see `crate::task`), never from the UI thread.
+
+use common::api::{
+    AccountInfo, ErrorBody, LoginRequest, LoginResponse, RegionInfo, RegisterRequest,
+};
+use reqwest::blocking::{Client, RequestBuilder};
+use serde::de::DeserializeOwned;
+
+/// Connection to the account service plus the session token after login.
+#[derive(Clone)]
+pub struct Api {
+    http: Client,
+    account_url: String,
+    token: Option<String>,
+}
+
+impl Api {
+    /// Creates a client for an account service.
+    ///
+    /// **Inputs:** `account_url` – e.g. `http://192.168.1.50:8080`. **Output:** the client.
+    pub fn new(account_url: &str) -> Api {
+        let http = Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .expect("HTTP client");
+        Api {
+            http,
+            account_url: account_url.trim_end_matches('/').to_string(),
+            token: None,
+        }
+    }
+
+    /// The session token, if logged in. **Inputs:** `self`. **Output:** the token.
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    /// Forgets the session token (log out). **Inputs:** `self`. **Output:** none.
+    pub fn logout(&mut self) {
+        self.token = None;
+    }
+
+    /// The base URL of a region's game server: same host as the account service, the region's port.
+    ///
+    /// **Inputs:** `region`. **Output:** e.g. `http://192.168.1.50:8081`.
+    pub fn game_url(&self, region: &RegionInfo) -> String {
+        let host = self
+            .account_url
+            .rsplit_once(':')
+            .map(|(h, _)| h)
+            .unwrap_or(&self.account_url);
+        format!("{host}:{}", region.game_server_port)
+    }
+
+    /// Adds the bearer token (if any) and sends a request, decoding JSON or the error body.
+    ///
+    /// **Inputs:** `req` – a prepared request. **Output:** the decoded body.
+    /// **Errors:** the server's `{"error"}` message prefixed with the status, or a network error.
+    pub fn send<T: DeserializeOwned>(&self, req: RequestBuilder) -> Result<T, String> {
+        let req = match &self.token {
+            Some(t) => req.bearer_auth(t),
+            None => req,
+        };
+        let resp = req
+            .send()
+            .map_err(|e| format!("cannot reach server: {e}"))?;
+        let status = resp.status();
+        if status.is_success() {
+            resp.json::<T>().map_err(|e| format!("bad response: {e}"))
+        } else {
+            let msg = resp
+                .json::<ErrorBody>()
+                .map(|b| b.error)
+                .unwrap_or_else(|_| "no details".into());
+            Err(format!("{} – {msg}", status.as_u16()))
+        }
+    }
+
+    /// GETs a JSON resource from any WOAH service.
+    ///
+    /// **Inputs:** `url` – absolute URL. **Output:** decoded body. **Errors:** see [`Api::send`].
+    pub fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+        self.send(self.http.get(url))
+    }
+
+    /// POSTs JSON to any WOAH service.
+    ///
+    /// **Inputs:** `url`; `body` – serialisable request. **Output:** decoded response.
+    /// **Errors:** see [`Api::send`].
+    pub fn post<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &B,
+    ) -> Result<T, String> {
+        self.send(self.http.post(url).json(body))
+    }
+
+    /// PATCHes JSON to any WOAH service. **Inputs/Output/Errors:** as [`Api::post`].
+    pub fn patch<B: serde::Serialize, T: DeserializeOwned>(
+        &self,
+        url: &str,
+        body: &B,
+    ) -> Result<T, String> {
+        self.send(self.http.patch(url).json(body))
+    }
+
+    /// DELETEs a resource. **Inputs:** `url`. **Output:** decoded response. **Errors:** see [`Api::send`].
+    pub fn delete<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+        self.send(self.http.delete(url))
+    }
+
+    /// Creates an account (`POST /register`).
+    ///
+    /// **Inputs:** `email`, `nickname`, `password`. **Output:** the new account.
+    /// **Errors:** e.g. `409 – nickname is taken`, `400 – …`.
+    pub fn register(
+        &self,
+        email: &str,
+        nickname: &str,
+        password: &str,
+    ) -> Result<AccountInfo, String> {
+        let body = RegisterRequest {
+            email: email.into(),
+            nickname: nickname.into(),
+            password: password.into(),
+        };
+        self.post(&format!("{}/register", self.account_url), &body)
+    }
+
+    /// Logs in (`POST /login`) and keeps the token for later requests.
+    ///
+    /// **Inputs:** `email`, `password`. **Output:** the account. **Errors:** 401 / 403 messages.
+    pub fn login(&mut self, email: &str, password: &str) -> Result<AccountInfo, String> {
+        let body = LoginRequest {
+            email: email.into(),
+            password: password.into(),
+        };
+        let r: LoginResponse = self.post(&format!("{}/login", self.account_url), &body)?;
+        self.token = Some(r.token);
+        Ok(r.account)
+    }
+
+    /// Lists regions and realms (`GET /regions`).
+    ///
+    /// **Inputs:** none. **Output:** the regions. **Errors:** see [`Api::send`].
+    pub fn regions(&self) -> Result<Vec<RegionInfo>, String> {
+        self.get(&format!("{}/regions", self.account_url))
+    }
+
+    /// The account service URL. **Inputs:** `self`. **Output:** the URL.
+    pub fn account_url(&self) -> &str {
+        &self.account_url
+    }
+}

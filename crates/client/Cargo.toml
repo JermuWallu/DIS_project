@@ -1,0 +1,20 @@
+[package]
+name = "client"
+description = "WOAH desktop client (egui): login, region/realm select, moderator and admin consoles."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+common.workspace = true
+clap.workspace = true
+eframe.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+account-service = { path = "../account-service" }
+axum.workspace = true
+sqlx.workspace = true
+tokio.workspace = true

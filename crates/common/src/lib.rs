@@ -5,8 +5,16 @@
 //! - [`game`]: XP curve and training rules
 //! - [`db`]: connection pools, sync-standby wait, static-data checksum
 //! - [`password`]: Argon2 password hashing
+//! - [`auth`]: roles, the strictly-higher rule, JWT, email masking, sign-up validation
+//! - [`extract`]: the `AuthUser` axum extractor
+//! - [`error`]: `AppError`, the HTTP error type of every service
+//! - [`api`]: JSON request/response bodies shared with the client
 
+pub mod api;
+pub mod auth;
 pub mod db;
+pub mod error;
+pub mod extract;
 pub mod game;
 pub mod password;
 pub mod static_data;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/common", "crates/tools"]
+members = ["crates/common", "crates/tools", "crates/account-service", "crates/client"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,11 @@ publish = false
 [workspace.dependencies]
 common = { path = "crates/common" }
 anyhow = "1"
+axum = "0.8"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking"] }
+serde_json = "1"
+eframe = "0.38"
 clap = { version = "4", features = ["derive", "env"] }
 rand = "0.10"
 serde = { version = "1", features = ["derive"] }
