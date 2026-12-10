@@ -6,6 +6,10 @@
 //! wait for a standby that no longer exists), and sends all realm traffic there. Because the
 //! standby was synchronous, every committed transaction is already on it: no data is lost.
 //!
+//! A standby that is found already promoted always wins over the configured primary: an old
+//! primary that is started again (e.g. by `docker compose up`) is writable but on the old timeline,
+//! missing every write since the failover.
+//!
 //! When the realm has been rebuilt (`scripts/reset_realm.sh`: the configured primary is writable
 //! again and the standby follows it), the monitor switches back to the configured primary.
 //!
@@ -99,6 +103,13 @@ pub async fn check_realm(h: &RealmHandle) {
             h.switch_to_original();
             tracing::info!(realm = %h.realm.id, "realm rebuilt; back on the configured primary");
         }
+        return;
+    }
+    // A standby that is not in recovery was promoted (by us before a restart, or by another
+    // server): it has the newest data, even if the old primary is running again.
+    if probe(&h.standby).await == Some(false) {
+        tracing::warn!(realm = %h.realm.id, "standby is already promoted; using it");
+        fail_over(h).await;
         return;
     }
     if probe(&h.primary().pool).await == Some(false) {

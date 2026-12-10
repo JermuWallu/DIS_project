@@ -65,14 +65,16 @@ async fn open(node: &Node) -> Result<PgConnection, AppError> {
     Ok(conn)
 }
 
-/// Connects to the node that currently accepts writes for a realm: its primary, or its standby
-/// once that has been promoted (Task 10 failover).
+/// Connects to the node that currently accepts writes for a realm: its standby once that has been
+/// promoted (Task 10 failover), otherwise its primary.
 ///
 /// **Inputs:** `primary`, `standby` – the realm's nodes.
 /// **Output:** `(node name, connection)`. **Errors:** 503 if neither node is writable.
 async fn open_writable(primary: &Node, standby: &Node) -> Result<(String, PgConnection), AppError> {
     let mut last = String::new();
-    for node in [primary, standby] {
+    // The standby first: if it is writable it was promoted and has the newest data, even when
+    // the old primary is running again on its old timeline.
+    for node in [standby, primary] {
         match open(node).await {
             Ok(mut conn) => {
                 let in_recovery: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")

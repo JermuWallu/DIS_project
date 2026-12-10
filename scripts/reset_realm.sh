@@ -1,7 +1,7 @@
 #!/bin/bash
 # Rebuilds a realm's cluster (primary, synchronous standby, asynchronous replica) after a
 # failover, keeping its data:
-#   1. dump the realm's data from whichever node is writable (the promoted standby);
+#   1. dump the realm's data from the promoted standby (or the primary if there was no failover);
 #   2. remove the three containers and their volumes;
 #   3. start a fresh primary (schema + replication setup from the init scripts) and restore the
 #      data into it, committing locally because no standby exists yet;
@@ -22,8 +22,10 @@ writable() {
 		-c "SELECT NOT pg_is_in_recovery()" 2>/dev/null | grep -qx t
 }
 
+# The standby first: if it accepts writes it was promoted and holds the newest data, even when
+# the old primary has been started again on its old timeline.
 src=""
-for n in "$p" "$s"; do
+for n in "$s" "$p"; do
 	if writable "$n"; then src="$n"; break; fi
 done
 [ -n "$src" ] || { echo "no writable node for ${realm}" >&2; exit 1; }

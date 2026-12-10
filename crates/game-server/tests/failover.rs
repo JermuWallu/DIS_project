@@ -16,15 +16,21 @@ use reqwest::StatusCode;
 use serde_json::json;
 use support::{start, start_with, unique};
 
-/// Runs a script from `scripts/` and fails the test if it fails.
+/// Runs a script from `scripts/`; on failure the test fails with the script's output.
 ///
 /// **Inputs:** `name`, `arg`. **Output:** none.
 fn script(name: &str, arg: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts")
         .join(name);
-    let status = Command::new(path).arg(arg).status().unwrap();
-    assert!(status.success(), "{name} {arg} failed");
+    let out = Command::new(path).arg(arg).output().unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    println!("{text}");
+    assert!(out.status.success(), "{name} {arg} failed:\n{text}");
 }
 
 /// Kill the primary → the standby is promoted → play (trade, chat) continues within ~10 s with
@@ -38,7 +44,7 @@ async fn failover_keeps_the_realm_playable() {
         health_interval: Duration::from_secs(1),
         ..Options::default()
     };
-    let h = start_with("eu", opts).await;
+    let h = start_with("eu", opts.clone()).await;
     let na = start("na").await;
     let (_, token) = h.account(Role::Player).await;
     let a = h.character("silverpine", &token).await;
@@ -128,6 +134,32 @@ async fn failover_keeps_the_realm_playable() {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(body[0]["status"], "online", "the NA region is unaffected");
 
+        if round == 2 {
+            // The old primary comes back (e.g. `docker compose up -d`): writable, but on the old
+            // timeline without the writes made since the failover. Nothing may trust it.
+            let started = Command::new("docker")
+                .args(["compose", "start", "silverpine-primary"])
+                .status()
+                .unwrap();
+            assert!(started.success());
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            assert_eq!(
+                handle.primary().name,
+                "silverpine-standby",
+                "running server stays on the standby"
+            );
+            // A game server started now must also pick the promoted standby.
+            let fresh = start_with("eu", opts.clone()).await;
+            let fresh_handle = fresh.state.realm("silverpine").unwrap();
+            let started = Instant::now();
+            while fresh_handle.primary().name != "silverpine-standby" {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "fresh server stuck on the stale primary"
+                );
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
         script("reset_realm.sh", "silverpine");
         let started = Instant::now();
         while handle.is_failed_over() {
@@ -142,6 +174,15 @@ async fn failover_keeps_the_realm_playable() {
             realm_gold().await,
             before,
             "round {round}: data survived the rebuild"
+        );
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_message WHERE body = $1")
+            .bind(&text)
+            .fetch_one(&handle.primary().pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            kept, 1,
+            "round {round}: writes made after the failover survived the rebuild"
         );
         let (s, _) = h
             .post("/realms/silverpine/trade", &token, trade.clone())
