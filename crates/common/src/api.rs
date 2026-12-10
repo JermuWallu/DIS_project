@@ -187,3 +187,51 @@ pub struct PostChatRequest {
     pub character_id: i64,
     pub body: String,
 }
+
+/// An account as staff see it (Fig 3 "Account" card). The email is always masked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModAccount {
+    pub account_id: i64,
+    pub nickname: String,
+    pub email_masked: String,
+    pub role: String,
+    pub status: String,
+    pub warning_count: i32,
+    /// `YYYY-MM-DD`.
+    pub created: String,
+    /// Last kick, `YYYY-MM-DD HH:MM:SS` UTC.
+    pub kicked_at: Option<String>,
+    pub friends: i64,
+}
+
+/// Body of a staff action (`POST /mod/accounts/{id}/{action}`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StaffActionRequest {
+    /// Free text stored in the audit log.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// One activity-log row (moderator view).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivityRow {
+    /// `YYYY-MM-DD HH:MM:SS` UTC.
+    pub time: String,
+    pub character_name: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+/// What a moderator sees of one account on one realm, read from the realm's async replica.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RealmModView {
+    pub realm_id: String,
+    pub realm_name: String,
+    /// Node the data came from (the realm replica).
+    pub source: String,
+    /// Set if the replica could not be read; the lists are then empty.
+    pub error: Option<String>,
+    pub characters: Vec<CharacterInfo>,
+    pub activity: Vec<ActivityRow>,
+    pub chat: Vec<ChatMessage>,
+}

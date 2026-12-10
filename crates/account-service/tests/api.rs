@@ -6,112 +6,13 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use account_service::{AppState, app};
+mod support;
+
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
-use common::topology::Topology;
-use reqwest::{Client, StatusCode};
-use serde_json::{Value, json};
-use sqlx::PgPool;
-
-/// A running account service plus handles the tests need.
-struct Harness {
-    base: String,
-    http: Client,
-    global: PgPool,
-    topo: Topology,
-    jwt: JwtKeys,
-}
-
-/// Starts the service on 127.0.0.1 with a random port.
-///
-/// **Inputs:** none (topology and DB environment as for the real service).
-/// **Output:** a [`Harness`] whose `base` URL points at the running service.
-async fn start() -> Harness {
-    let topo = Topology::load_default().unwrap();
-    let global = connect(&topo.global.primary, 4).await.unwrap();
-    let jwt = JwtKeys::from_env();
-    let state = AppState::new(global.clone(), jwt.clone(), topo.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app(state)).await.unwrap() });
-    Harness {
-        base,
-        http: Client::new(),
-        global,
-        topo,
-        jwt,
-    }
-}
-
-/// Makes a nickname that no other test run uses (letters and digits, ≤ 16 characters).
-///
-/// **Inputs:** `prefix` – 1–3 letters. **Output:** e.g. `su1a2b3c4d5e6`.
-fn unique_nick(prefix: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    format!("{prefix}{:x}", nanos % 0xfff_ffff_ffff)
-}
-
-impl Harness {
-    /// POSTs JSON and returns the status and the JSON body (Null if none).
-    ///
-    /// **Inputs:** `path`, `body`. **Output:** `(status, json)`.
-    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        let r = self
-            .http
-            .post(format!("{}{path}", self.base))
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        let status = r.status();
-        (status, r.json().await.unwrap_or(Value::Null))
-    }
-
-    /// GETs a path with an optional bearer token.
-    ///
-    /// **Inputs:** `path`, `token`. **Output:** `(status, json)`.
-    async fn get(&self, path: &str, token: Option<&str>) -> (StatusCode, Value) {
-        let mut req = self.http.get(format!("{}{path}", self.base));
-        if let Some(t) = token {
-            req = req.bearer_auth(t);
-        }
-        let r = req.send().await.unwrap();
-        let status = r.status();
-        (status, r.json().await.unwrap_or(Value::Null))
-    }
-
-    /// Signs up a fresh account and returns `(nickname, email, account_id)`.
-    ///
-    /// **Inputs:** none. **Output:** the new account's identifiers.
-    async fn signup(&self) -> (String, String, i64) {
-        let nick = unique_nick("su");
-        let email = format!("{nick}@example.test");
-        let (status, body) = self
-            .post(
-                "/register",
-                json!({"email": email, "nickname": nick, "password": "correct horse"}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        (nick, email, body["account_id"].as_i64().unwrap())
-    }
-
-    /// Counts audit rows for a target account and action.
-    ///
-    /// **Inputs:** `target` – account id; `action` – audit action name. **Output:** the count.
-    async fn audits(&self, target: i64, action: &str) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE target_id = $1 AND action = $2")
-            .bind(target)
-            .bind(action)
-            .fetch_one(&self.global)
-            .await
-            .unwrap()
-    }
-}
+use reqwest::StatusCode;
+use serde_json::json;
+use support::{start, unique_nick};
 
 /// Sign-up creates both fragments in the global DB, is audited, and the new account can log in.
 #[tokio::test]

@@ -5,12 +5,14 @@
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
 //! - `POST /realms/{realm}/characters/{id}/train`, `POST /realms/{realm}/trade` – play (S2)
 //! - `GET|POST /realms/{realm}/chat` – realm chat (SPEC Assumption 8)
+//! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //!
 //! Background job: the leaderboard push ([`leaderboard`]).
 
 pub mod chat;
 pub mod leaderboard;
+pub mod moderation;
 pub mod play;
 pub mod realms;
 pub mod social;
@@ -38,6 +40,7 @@ pub fn app(state: AppState) -> Router {
             "/realms/{realm}/chat",
             get(chat::read_chat).post(chat::post_chat),
         )
+        .route("/mod/accounts/{id}/realms", get(moderation::account_realms))
         .route("/friends", get(social::friends))
         .route("/leaderboard", get(social::leaderboard))
         .with_state(state)

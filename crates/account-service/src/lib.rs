@@ -6,6 +6,10 @@
 //! - `POST /login` – checks the Argon2 hash, returns a JWT (S1, Fig 1)
 //! - `GET /me` – the caller's profile
 //! - `GET /regions` – regions, realms and game-server ports for the client
+//! - `GET /mod/accounts?nick=`, `POST /mod/accounts/{id}/{action}` – moderator lookup and
+//!   warn/mute/unmute/kick (S3, Fig 3; see [`moderation`])
+
+pub mod moderation;
 
 use std::sync::Arc;
 
@@ -67,6 +71,8 @@ pub fn app(state: AppState) -> Router {
         .route("/login", post(login))
         .route("/me", get(me))
         .route("/regions", get(regions))
+        .route("/mod/accounts", get(moderation::search))
+        .route("/mod/accounts/{id}/{action}", post(moderation::act))
         .with_state(state)
 }
 

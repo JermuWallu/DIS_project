@@ -72,9 +72,8 @@ x-sql: &sql ./sql:/sql:ro
 # Shared settings of the Rust services (account service and the two game servers).
 x-rust-service: &rust_service
   image: woah-rust:latest
-  build:
-    context: .
-    dockerfile: docker/rust.Dockerfile
+  # Built once (by account-service); the game servers reuse the same image.
+  pull_policy: never
   restart: unless-stopped
   environment:
     POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
@@ -277,6 +276,9 @@ services:
   # ---------------------------------------------------------------- Rust services
   account-service:
     <<: *rust_service
+    build:
+      context: .
+      dockerfile: docker/rust.Dockerfile
     command: ["account-service"]
     ports: ["8080:8080"]
     healthcheck:

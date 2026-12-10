@@ -1,10 +1,12 @@
 //! The client application: holds the session and switches between screens.
 
 use common::api::AccountInfo;
+use common::auth::Role;
 use eframe::egui;
 
 use crate::api::Api;
 use crate::screens::login::{LoginOutcome, LoginScreen};
+use crate::screens::moderator::ModeratorScreen;
 use crate::screens::play::PlayScreen;
 use crate::screens::realm_select::{RealmOutcome, RealmSelectScreen};
 use crate::theme;
@@ -14,6 +16,7 @@ enum Screen {
     Login(LoginScreen),
     RealmSelect(Box<RealmSelectScreen>),
     Play(Box<PlayScreen>),
+    Moderator(Box<ModeratorScreen>),
 }
 
 /// The eframe application.
@@ -54,6 +57,10 @@ impl WoahApp {
                     if ui.button("Realms").clicked() {
                         nav = Some(Nav::Realms);
                     }
+                    if acc.role >= Role::Moderator && ui.button("🛡 Moderator console").clicked()
+                    {
+                        nav = Some(Nav::Moderator);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Log out").clicked() {
                             nav = Some(Nav::Logout);
@@ -70,6 +77,7 @@ impl WoahApp {
 /// Navigation requested from the top bar.
 enum Nav {
     Realms,
+    Moderator,
     Logout,
 }
 
@@ -87,6 +95,16 @@ impl eframe::App for WoahApp {
             }
             Some(Nav::Realms) => {
                 self.screen = Screen::RealmSelect(Box::new(RealmSelectScreen::new(&ctx, &self.api)))
+            }
+            Some(Nav::Moderator) => {
+                if let Some(acc) = &self.account {
+                    self.screen = Screen::Moderator(Box::new(ModeratorScreen::new(
+                        &ctx,
+                        &self.api,
+                        acc.account_id,
+                        acc.role,
+                    )));
+                }
             }
             None => {}
         }
@@ -106,6 +124,7 @@ impl eframe::App for WoahApp {
                     }
                 }
                 Screen::Play(play) => play.show(ui, &self.api),
+                Screen::Moderator(m) => m.show(ui, &self.api),
             });
         });
     }

@@ -3,8 +3,9 @@
 
 use common::api::{
     AccountInfo, CharacterInfo, ChatMessage, CreateCharacterRequest, ErrorBody, FriendInfo,
-    Leaderboard, LoginRequest, LoginResponse, PostChatRequest, RealmStatus, RegionInfo,
-    RegisterRequest, Sourced, TradeRequest, TradeResult, TrainRequest,
+    Leaderboard, LoginRequest, LoginResponse, ModAccount, PostChatRequest, RealmModView,
+    RealmStatus, RegionInfo, RegisterRequest, Sourced, StaffActionRequest, TradeRequest,
+    TradeResult, TrainRequest,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -269,5 +270,43 @@ impl Api {
             body: body.to_string(),
         };
         self.post(&format!("{game}/realms/{realm}/chat"), &req)
+    }
+
+    /// Moderator account lookup by nickname prefix (account service, global primary).
+    ///
+    /// **Inputs:** `nick`. **Output:** matching accounts (masked emails). **Errors:** 403 if not staff.
+    pub fn mod_search(&self, nick: &str) -> Result<Sourced<Vec<ModAccount>>, String> {
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/mod/accounts", self.account_url),
+            &[("nick", nick)],
+        )
+        .map_err(|e| e.to_string())?;
+        self.get(url.as_str())
+    }
+
+    /// Runs a staff action on an account (`warn`, `mute`, `unmute`, `kick`, …).
+    ///
+    /// **Inputs:** `id` – target account; `action`; `reason` – audit text.
+    /// **Output:** the account after the change. **Errors:** 403 role rule, 404, 409.
+    pub fn mod_action(
+        &self,
+        id: i64,
+        action: &str,
+        reason: &str,
+    ) -> Result<Sourced<ModAccount>, String> {
+        let body = StaffActionRequest {
+            reason: Some(reason.to_string()),
+        };
+        self.post(
+            &format!("{}/mod/accounts/{id}/{action}", self.account_url),
+            &body,
+        )
+    }
+
+    /// An account's characters, activity and chat on every realm of a region (realm replicas).
+    ///
+    /// **Inputs:** `game` – region's game server; `id`. **Output:** one view per realm.
+    pub fn mod_realms(&self, game: &str, id: i64) -> Result<Vec<RealmModView>, String> {
+        self.get(&format!("{game}/mod/accounts/{id}/realms"))
     }
 }

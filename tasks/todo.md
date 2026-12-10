@@ -50,10 +50,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 - [ ] **Checkpoint B:** player flow end-to-end, reviewed together (skipped in `/build auto`; summarised at the end)
 
 ## Phase 3: Staff slices
-- [ ] **Task 8: Moderator console (Fig 3)**
-  - [ ] search; masked email; characters, activity and chat read from the realm async replica
-  - [ ] a muted account gets 403 when posting to chat
-  - [ ] warn/mute/kick → status + audit row; a player gets 403; moderator → moderator/admin gets 403; kicked tokens rejected
+- [x] **Task 8: Moderator console (Fig 3)** Tests: `cargo test -p account-service --test moderation -- --ignored`, `cargo test -p game-server --test moderation -- --ignored`
+  - [x] search; masked email; characters, activity and chat read from the realm async replica
+  - [x] a muted account gets 403 when posting to chat
+  - [x] warn/mute/kick → status + audit row; a player gets 403; moderator → moderator/admin gets 403; kicked tokens rejected
 - [ ] **Task 9: Admin console (Fig 4)**
   - [ ] world-entity spawn/edit/delete; ban; change role; admin can mute a moderator; nobody can act on an admin or on themselves
   - [ ] account deletion with 2PC; an injected failure leaves every DB unchanged and `pg_prepared_xacts` empty
