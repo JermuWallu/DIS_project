@@ -70,6 +70,7 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
   - [x] scalability demo: stop and start `game-server-na` while EU keeps serving
   - [x] measured on the VMs: `woah-na` powered off → EU play, login and sign-up unaffected, account deletion refused with nothing changed, NA playable 24 s after power-on; Silverpine failover → trading again after 7.3 s, `reset_realm.sh` 20 s, gold and chat kept
 - [ ] **Task 12: Docs + demo**
-  - [ ] `orphan_check`; README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [ ] `docs/demo_script.md`; you record the video (≤ 10 min)
+  - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
+  - [x] `docs/demo_script.md` (planned 9 min 15 s; terminal commands tried on the VMs)
+  - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle

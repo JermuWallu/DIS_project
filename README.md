@@ -1,1 +1,179 @@
-hello
+# World of Amazing Heroes (WOAH): Part 2 prototype
+
+A working prototype of the distributed database designed in Part 1 for LUT course CT80A0000 Data-Intensive Systems: the database of a fantasy MMORPG with two regions and three realms.
+
+- **Databases:** 13 PostgreSQL 17 servers. One global cluster holds the accounts, every realm has its own cluster, and each region has its own copy of the account profiles.
+- **Back end:** a global account service and one game server per region, in Rust.
+- **Front end:** a desktop client (egui) with the four screens from Part 1 and a simple play screen. Most panels show which database they were read from.
+
+The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the video script in [`docs/demo_script.md`](docs/demo_script.md).
+
+## Run it on one machine
+
+You need Docker with Compose 2.20 or newer, and a stable Rust toolchain. About 4 GB of free RAM is enough.
+
+```bash
+docker compose build                                  # the Rust services
+docker compose up -d --wait                           # 13 databases + 3 services
+cargo run -p tools --bin patch_static                 # static game data to every realm
+cargo run -p tools --bin seed -- --reset              # mock data (deletes existing data)
+cargo run -p client -- --account-url http://localhost:8080
+```
+
+`docker compose down` stops everything and keeps the data; `docker compose down -v` also deletes it.
+
+### Demo logins
+
+The password of every seeded account is `woah-demo`.
+
+| Email | Nickname | Role |
+|---|---|---|
+| `aria@woah.test` | AriaStormvale | player with the characters Aria and Bramblewick on Silverpine |
+| `kelvorn@woah.test` | Kelvorn | player |
+| `eira@woah.test` | ModEira | moderator |
+| `rowan@woah.test` | AdminRowan | admin |
+| `mudfang@woah.test` | Mudfang | banned player; login is refused |
+
+These passwords, and the defaults for `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD` and `WOAH_JWT_SECRET`, are for development only. Set the variables to override them.
+
+The seed creates about 2,100 accounts, 6,300 characters, 63,000 skill rows, 450 world entities, 25,000 activity rows and 2,400 chat messages.
+
+## Run it on three machines
+
+In the demo every site runs on its own virtual machine, so a whole region can be switched off.
+
+```bash
+cp deploy.env.example deploy.env     # Proxmox host, ssh key and IP addresses
+scripts/create_vms.sh                # three Debian 13 VMs on a Proxmox host
+scripts/deploy.sh --seed             # build here, copy, start and seed (deletes existing data)
+scripts/remote.sh eu check_replication.sh
+```
+
+Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The database ports only accept connections from the three VMs.
+
+## Architecture
+
+| Site | Compose file | Databases | Service |
+|---|---|---|---|
+| `global` | `compose.global.yml` | `global-primary`, `global-standby` | `account-service` :8080 |
+| `eu` | `compose.eu.yml` | `global-replica-eu`; primary, standby and replica of Silverpine and of Ironhollow | `game-server-eu` :8081 |
+| `na` | `compose.na.yml` | `global-replica-na`; primary, standby and replica of Stonebrook | `game-server-na` :8082 |
+
+```
+                    client (egui)
+          login, staff │        │ realms, play, chat
+                       ▼        ▼
+             account-service   game-server-eu / -na
+                  │                 │            │
+                  ▼                 ▼            ▼
+   global-primary ──logical──▶ global-replica-<region>    <realm>-primary
+      │ sync                                              │ sync      │ async
+      ▼                                                   ▼           ▼
+   global-standby                                  <realm>-standby  <realm>-replica
+```
+
+- **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby.
+- **Regional profile replicas:** nicknames, roles, friends and the leaderboard, copied with logical replication.
+- **Realm primaries:** all writes of a realm. A commit waits for the synchronous standby. Moderators read from the asynchronous replica.
+- **`topology.toml`** lists which node holds what. Every service and tool reads it.
+
+### Code layout
+
+| Path | Contents |
+|---|---|
+| `sql/` | table definitions of the global, profile replica and realm databases |
+| `docker/`, `compose*.yml` | replication setup and containers |
+| `crates/common` | topology, roles and tokens, password hashing, errors, API types |
+| `crates/account-service` | sign-up, login, staff actions, account deletion with two-phase commit |
+| `crates/game-server` | characters, training, trading, chat, leaderboard push, world editor, failover |
+| `crates/client` | the desktop client |
+| `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check` |
+| `scripts/` | tests, failover demo and deployment |
+
+Every function has a comment that describes its inputs and outputs; `scripts/check_docs.sh` checks that none is missing.
+
+## From Part 1 to the code
+
+| Part 1 | Implementation | Checked by |
+|---|---|---|
+| §2.1, Table 1, §4.2: roles and rights | `common/src/auth.rs`, `common/src/extract.rs` | `account-service/tests/moderation.rs`, `admin.rs` |
+| Fig 1: login | `account-service/src/lib.rs`, `client/src/screens/login.rs` | `account-service/tests/api.rs` |
+| Fig 2: region and realm selection | `game-server/src/realms.rs`, `social.rs`, `client/src/screens/realm_select.rs` | `game-server/tests/realms.rs` |
+| Fig 3: moderator console | `account-service/src/moderation.rs`, `game-server/src/moderation.rs`, `client/src/screens/moderator.rs` | `moderation.rs` tests of both services |
+| Fig 4: administrator console | `game-server/src/world.rs`, `failover.rs`, `client/src/screens/admin.rs` | `game-server/tests/admin.rs` |
+| §3.2, Table 2: data model | `sql/*.sql` | `scripts/test_schema.sh` |
+| §3.3, Table 3: horizontal and vertical fragments | `sql/realm.sql` (`CHECK realm_id = …`), `sql/global.sql` | `scripts/test_schema.sh`, `tools/tests/seed.rs` |
+| §3.4, Table 4: synchronous standby, asynchronous replica | `docker/postgres/init-primary.sh`, `follower-entrypoint.sh` | `scripts/test_replication.sh` |
+| §3.4: regional read replicas of the global data | `docker/postgres/init-global.sh`, `init-subscriber.sh` | `scripts/test_topology.sh` |
+| §3.4: static data on every realm | `tools/src/bin/patch_static.rs` | `tools/tests/seed.rs` |
+| §3.4: leaderboard sent every minute | `game-server/src/leaderboard.rs` | `game-server/tests/play.rs` |
+| §3.4: automatic realm failover | `game-server/src/failover.rs`, `scripts/fail_realm.sh`, `reset_realm.sh` | `game-server/tests/failover.rs` |
+| §4.1: integrity constraints | `sql/*.sql` | `scripts/test_schema.sh` |
+| §4.1: characters without an account | `tools/src/orphans.rs`, `orphan_check` | `tools/tests/orphan_check.rs` |
+| §4.1: password hashes, masked emails, audit log | `common/src/password.rs`, `auth.rs`, both `moderation.rs` | `account-service/tests/moderation.rs` |
+| §4.3: locking order, deadlock detection and retry, timeouts | `game-server/src/play.rs`, `tools/src/bin/demo_trades.rs` | `game-server/tests/play.rs` |
+| §4.3: two-phase commit | `account-service/src/delete.rs` | `account-service/tests/admin.rs` |
+
+### See it happen
+
+```bash
+cargo run -p tools --bin demo_trades -- --ordered      # fixed lock order: no deadlocks
+cargo run -p tools --bin demo_trades -- --unordered    # deadlocks, detected and retried
+cargo run -p tools --bin orphan_check                  # characters without an account
+scripts/fail_realm.sh silverpine                       # crash a primary; the standby takes over
+scripts/reset_realm.sh silverpine                      # rebuild the cluster, keeping its data
+scripts/check_replication.sh                           # who follows whom, and how
+```
+
+## Tests
+
+```bash
+cargo test --workspace       # unit tests, no databases needed
+scripts/test_all.sh          # everything; needs the running stack
+```
+
+`test_all.sh` **resets the mock data** of the local stack, and stops and rebuilds some of its databases.
+
+## Limitations and differences from Part 1
+
+**Not built**
+- **Encryption and backups (§4.1):** no TLS, encryption at rest, daily backups or point-in-time recovery.
+- **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in.
+- **Gameplay:** no 3D world or combat. Playing means training skills, trading gold and chatting. Friends and guilds come from the seed and can't be changed.
+- **Chapter 5:** no GDPR data export, age rating or DDoS protection. Account deletion is an admin action.
+
+**Simplified**
+- **One physical host:** the sites are separate VMs but share a server, so latency between continents and the loss of a data centre are not measured.
+- **NA has one realm,** and there are only two regions.
+- **Failover is decided by the realm's game server alone.** If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
+- **After a failover** the realm runs without a synchronous standby, and its asynchronous replica stops updating, until `reset_realm.sh` has rebuilt the cluster. Until then a second crash could lose data, and moderators see old data for that realm.
+- **Deleting an account needs every realm database.** If one is down, the deletion is refused and nothing changes.
+- **`orphan_check` is started by hand** or from cron; Part 1 describes a regular background job.
+- **The services connect as the PostgreSQL superuser.** Roles are enforced in the services, and the audit log is protected by offering no way to edit it there, not by database privileges.
+- **Database addresses are in `topology.toml`,** not in the Realm table.
+
+**Added**
+- Sign-up form, a chat for each realm, and an activity log table.
+- Staff can only act on accounts with a strictly lower role, and admins can grant only the player and moderator roles.
+
+## Libraries and references
+
+No complete function or module was copied from another project. The prototype uses these open-source components:
+
+| Component | Used for | Licence |
+|---|---|---|
+| [PostgreSQL 17](https://www.postgresql.org/) | databases, replication, prepared transactions | PostgreSQL |
+| [axum](https://github.com/tokio-rs/axum) | HTTP services | MIT |
+| [tokio](https://github.com/tokio-rs/tokio) | async runtime | MIT |
+| [sqlx](https://github.com/launchbadge/sqlx) | database access | MIT or Apache-2.0 |
+| [eframe / egui](https://github.com/emilk/egui) | desktop client | MIT or Apache-2.0 |
+| [reqwest](https://github.com/seanmonstar/reqwest) | HTTP client | MIT or Apache-2.0 |
+| [jsonwebtoken](https://github.com/Keats/jsonwebtoken) | login tokens | MIT |
+| [argon2](https://github.com/RustCrypto/password-hashes) | password hashing | MIT or Apache-2.0 |
+| [serde](https://github.com/serde-rs/serde), [serde_json](https://github.com/serde-rs/json), [toml](https://github.com/toml-rs/toml) | JSON and configuration files | MIT or Apache-2.0 |
+| [clap](https://github.com/clap-rs/clap) | command-line options | MIT or Apache-2.0 |
+| [rand](https://github.com/rust-random/rand) | mock data | MIT or Apache-2.0 |
+| [anyhow](https://github.com/dtolnay/anyhow), [thiserror](https://github.com/dtolnay/thiserror) | error handling | MIT or Apache-2.0 |
+| [tracing, tracing-subscriber](https://github.com/tokio-rs/tracing) | logging | MIT |
+
+The replication, failover and two-phase commit setup follows the PostgreSQL 17 manual: [streaming replication and failover](https://www.postgresql.org/docs/17/warm-standby.html), [logical replication](https://www.postgresql.org/docs/17/logical-replication.html), [`PREPARE TRANSACTION`](https://www.postgresql.org/docs/17/sql-prepare-transaction.html) and [explicit locking](https://www.postgresql.org/docs/17/explicit-locking.html).

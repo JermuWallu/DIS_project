@@ -67,7 +67,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
       WOAH_JWT_SECRET: ${WOAH_JWT_SECRET:-woah-dev-jwt-secret}
       LEADERBOARD_INTERVAL: ${LEADERBOARD_INTERVAL:-60}
-      RUST_LOG: ${RUST_LOG:-info}
+      RUST_LOG: ${RUST_LOG:-info,sqlx=error}
       # Empty in development (every site on one Docker host). On the VMs: this site's name and
       # the host of every site, e.g. global=192.168.1.61,eu=192.168.1.62,na=192.168.1.63.
       WOAH_SITE: ${WOAH_SITE:-}

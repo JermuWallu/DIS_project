@@ -1,8 +1,10 @@
 //! Library part of the `tools` crate: code shared by its binaries.
 //!
 //! - [`mockgen`]: deterministic mock-data generator used by `seed`
+//! - [`orphans`]: cross-database account check used by `orphan_check`
 
 pub mod mockgen;
+pub mod orphans;
 
 /// Sets up logging for a tool binary (`RUST_LOG` overrides the default `info`).
 ///
