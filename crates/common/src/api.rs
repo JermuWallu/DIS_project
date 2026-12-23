@@ -50,6 +50,10 @@ pub struct RegionInfo {
     pub id: String,
     pub name: String,
     pub game_server_port: u16,
+    /// Host of the region's game server when it runs on its own machine; `None` means the
+    /// account service's host.
+    #[serde(default)]
+    pub game_server_host: Option<String>,
     pub realms: Vec<RealmInfo>,
 }
 

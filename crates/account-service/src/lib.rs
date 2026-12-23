@@ -27,7 +27,7 @@ use common::auth::{Claims, JwtKeys, Role, mask_email, validate_signup};
 use common::error::{AppError, constraint};
 use common::extract::{AuthState, AuthUser};
 use common::password::{hash_password, verify_password};
-use common::topology::Topology;
+use common::topology::{Network, Topology};
 use sqlx::PgPool;
 
 /// Shared state of the account service.
@@ -259,24 +259,65 @@ async fn me(user: AuthUser) -> Json<AccountInfo> {
 ///
 /// **Inputs:** none. **Output:** the list of [`RegionInfo`].
 async fn regions(State(st): State<AppState>) -> Json<Vec<RegionInfo>> {
-    Json(
-        st.topo
-            .regions
-            .iter()
-            .map(|r| RegionInfo {
-                id: r.id.clone(),
-                name: r.name.clone(),
-                game_server_port: r.game_server_port,
-                realms: r
-                    .realms
-                    .iter()
-                    .map(|realm| RealmInfo {
-                        id: realm.id.clone(),
-                        name: realm.name.clone(),
-                        kind: realm.kind.clone(),
-                    })
-                    .collect(),
-            })
-            .collect(),
-    )
+    Json(region_infos(&st.topo, &Network::from_env()))
+}
+
+/// Builds the client's view of the regions. With [`Network::Sites`] each region carries the
+/// host of its site, where its game server runs.
+///
+/// **Inputs:** `topo` – topology; `net` – how this deployment is laid out.
+/// **Output:** one [`RegionInfo`] per region, in file order.
+fn region_infos(topo: &Topology, net: &Network) -> Vec<RegionInfo> {
+    topo.regions
+        .iter()
+        .map(|r| RegionInfo {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            game_server_port: r.game_server_port,
+            game_server_host: net.site_host(&r.id).map(str::to_owned),
+            realms: r
+                .realms
+                .iter()
+                .map(|realm| RealmInfo {
+                    id: realm.id.clone(),
+                    name: realm.name.clone(),
+                    kind: realm.kind.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::topology::parse_sites;
+
+    /// Loads the repo's topology file.
+    ///
+    /// **Inputs:** none. **Output:** the [`Topology`].
+    fn topo() -> Topology {
+        Topology::load(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../topology.toml"
+        )))
+        .unwrap()
+    }
+
+    /// On one Docker host the client is not told a game-server host (it reuses the account
+    /// service's); with sites, each region names the host of its own site.
+    #[test]
+    fn regions_name_their_game_server_host() {
+        let local = region_infos(&topo(), &Network::Docker);
+        assert_eq!(local[0].game_server_host, None);
+        assert_eq!(local[1].game_server_port, 8082);
+
+        let net = Network::Sites {
+            here: "global".into(),
+            hosts: parse_sites("global=192.168.1.61,eu=192.168.1.62,na=192.168.1.63"),
+        };
+        let split = region_infos(&topo(), &net);
+        assert_eq!(split[0].game_server_host.as_deref(), Some("192.168.1.62"));
+        assert_eq!(split[1].game_server_host.as_deref(), Some("192.168.1.63"));
+    }
 }

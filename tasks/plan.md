@@ -6,7 +6,7 @@ Spec sources: `Part-1/DIS_project_part1_FINAL.pdf` + Moodle "Instructions for Pa
 
 ## Context
 Part 2 of CT80A0000 is a working prototype of the Part 1 design (`Part-1/DIS_project_part1_FINAL.pdf`).
-- **Due Sun 20 Dec 2026, 23:55.** Submit a link to the code plus a video of up to 10 minutes.
+- **Due Sun 27 Dec 2026, 23:55** (moved from 20 Dec). Submit a link to the code plus a video of up to 10 minutes.
 - Grading puts more weight on the backend.
 - Moodle requires:
   - separate databases with plenty of mock data
@@ -18,7 +18,7 @@ Part 2 of CT80A0000 is a working prototype of the Part 1 design (`Part-1/DIS_pro
 - **MVP scope** with **all 4 Part 1 screens**
 - **Stack:** Rust + PostgreSQL, with an **egui desktop client** (matching Part 1's "desktop client")
 - **Replication:** the **full Part 1 replication design**
-- **Hosting:** your **Proxmox home server, LAN only**, on a **new Debian LXC with Docker**
+- **Hosting (changed 2026-12-23, SPEC Decision 8):** the **R710 Proxmox host, LAN only**, on **3 Debian 13 VMs with Docker**, one per site: `woah-global`, `woah-eu`, `woah-na`. (Originally one LXC on the Ryzen host, which is now unavailable.)
 - **Two game-server instances, one per region (EU, NA), on that one machine**, to demonstrate scalability. A **separate global account service** runs alongside them.
 - **Realms:** EU has Silverpine and Ironhollow; NA has Stonebrook only (trimmed 2026-12-10; Redcliff dropped)
 - **Bazzite VM stopped during the demo** to free RAM
@@ -29,7 +29,7 @@ Part 2 of CT80A0000 is a working prototype of the Part 1 design (`Part-1/DIS_pro
 - `tasks/plan.md` and `tasks/todo.md` are uncommitted drafts of the *old* Python plan. They will be **rewritten in place** with this plan; it's the same work, re-planned.
 - Docker 29.10 and Compose 5.8 are installed and the daemon is running, and you're in the `docker` group. This VS Code session predates the group change, so it gets "permission denied" on the socket. Restart VS Code (or log out and back in) to fix it.
 
-**Proxmox host (192.168.1.111):** PVE 9.3, Ryzen 7 3700X (16 threads), 15 GiB RAM (~4 GiB free while Bazzite runs). The `local` storage has 51 GB free; `local-lvm` is 92% full.
+**Original Proxmox host (192.168.1.111, now unavailable):** PVE 9.3, Ryzen 7 3700X (16 threads), 15 GiB RAM (~4 GiB free while Bazzite runs). The `local` storage has 51 GB free; `local-lvm` is 92% full.
 
 ## Architecture
 ```
@@ -89,7 +89,7 @@ Part 2 of CT80A0000 is a working prototype of the Part 1 design (`Part-1/DIS_pro
 - `docker/postgres/`: `primary.conf`, `init-global.sh`, `init-realm.sh`, `init-subscriber.sh`, `follower-entrypoint.sh` (`pg_basebackup -R` when the data dir is empty)
 - `docker/rust.Dockerfile`: multi-stage build (`rust:1` → `debian:trixie-slim`), one image, with the service chosen by the command
 - `sql/global.sql`, `sql/global_profile.sql`, `sql/realm.sql`
-- `scripts/check_replication.sh`, `scripts/fail_realm.sh`, `scripts/reset_realm.sh`, `scripts/deploy.sh` (rsync to the LXC + `docker compose up -d --build`)
+- `scripts/check_replication.sh`, `scripts/fail_realm.sh`, `scripts/reset_realm.sh`, `scripts/deploy.sh` (image built locally, copied with the compose files to the 3 VMs), `scripts/remote.sh`
 - `docker-compose.yml`, `README.md`
 
 **Library choices:**
@@ -161,11 +161,12 @@ Every task's definition of done:
     - it works twice in a row after `reset_realm.sh`
 
     **Checkpoint C, all four screens:** review together.
-11. **Deploy to Proxmox**, after you confirm the exact command:
-    - **Create the LXC:** `pct create` a Debian 13 unprivileged LXC (`nesting=1,keyctl=1`), 4 cores, 3 GiB RAM, 16 GB on `local`, static LAN IP
-    - **Install and deploy:** install Docker; `deploy.sh` rsyncs the repo and runs `docker compose up -d --build`
-    - **Run the client:** run the egui client on your PC against the LXC IP
-    - **Scalability demo:** stop and start `game-server-na` while EU keeps serving
+11. **Deploy to the R710** (approved 2026-12-23):
+    - **Sites in code:** every node belongs to a site (global, eu, na); a process on one site reaches other sites by VM IP + published port; the account service tells the client each game server's host; one compose file per site, included by `docker-compose.yml` for development
+    - **Create 3 VMs** (Debian 13 cloud image, cloud-init key + static IP): 201 `woah-global` 2c/2G/12G, 202 `woah-eu` 4c/3G/16G, 203 `woah-na` 2c/2G/12G on `local-lvm`; DB ports open only between the 3 VMs
+    - **Deploy:** `deploy.sh` builds the image on the PC, copies it and the compose files, starts each site and seeds
+    - **Run the client:** run the egui client on your PC against `woah-global`
+    - **Scalability demo:** stop `game-server-na`, and shut down the whole `woah-na` VM, while EU keeps serving
 12. **Docs and demo:**
     - `orphan_check` (§4.1)
     - README: setup, demo logins, architecture → containers, Part 1 traceability table, limitations (replica timeline after failover), library references and credit for any adapted code (Moodle: not plagiarised)
@@ -186,7 +187,9 @@ Every task's definition of done:
 | Thu 17 Dec | Tasks 10–11 |
 | Fri 18 Dec | Task 12 + rehearsal |
 | Sat 19 Dec | You record the video (half-day buffer) |
-| Sun 20 Dec | Submit |
+| Sun 20 Dec | (old deadline) |
+| Wed 23 – Sat 26 Dec | Task 11 on the R710 (3 VMs), Task 12, checkpoints, video |
+| Sun 27 Dec | Submit |
 
 **Cut order if late:** first egui polish, then the chat panel in the moderator console, then Ironhollow (down to 1 realm per region), then the async replicas outside Silverpine. Never cut Tasks 1, 2, 7 or 10.
 
@@ -198,7 +201,7 @@ Every task's definition of done:
 - **Commits hang without a sync standby.** Mitigations:
   - the seed and the services wait for `sync`
   - promotion clears `synchronous_standby_names`
-- **Docker in an unprivileged LXC** needs `nesting` and `keyctl`. Fallback: a VM, as you'll have stopped Bazzite anyway.
+- **Cross-VM traffic:** replication and 2PC between VMs depend on the LAN; the dev stack still runs every site on one host, so the split is only exercised on the VMs.
 - **The repo is private, but Moodle wants a link.** You decide before submitting: make it public, add the lecturer, or attach a zip. I won't change visibility.
 
 ## Verification
@@ -207,7 +210,7 @@ Every task's definition of done:
   - `cargo run -p tools --bin patch_static && cargo run -p tools --bin seed -- --reset`
   - `cargo test --workspace -- --ignored`
   - `cargo run -p client -- --account-url http://localhost:8080`, then click through the screen built in that task
-- **End to end on Proxmox (Task 11):** the client on your PC is pointed at the LXC IP and runs:
+- **End to end on Proxmox (Task 11):** the client on your PC is pointed at `woah-global` and runs:
   1. sign up a new account, then log in as AriaStormvale
   2. pick Silverpine, train and trade
   3. the leaderboard updates

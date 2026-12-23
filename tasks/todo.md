@@ -1,6 +1,6 @@
 # Task list: WOAH Part 2 MVP
 
-Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Sun 20 Dec 2026, 23:55.**
+Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedule. **Deadline: Sun 27 Dec 2026, 23:55** (moved from 20 Dec).
 
 **Definition of done (every task):**
 - every function has a `///` doc comment stating its inputs and outputs
@@ -63,9 +63,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 - [ ] **Checkpoint C:** all four screens, reviewed together (skipped in `/build auto`; summarised at the end)
 
 ## Phase 4: Delivery
-- [ ] **Task 11: Deploy to a Proxmox LXC** (confirm the `pct create` command with you first)
-  - [ ] Debian 13 LXC (`nesting=1,keyctl=1`), 4 cores, 3 GiB RAM, 16 GB on `local`; Docker installed
-  - [ ] `scripts/deploy.sh` brings the stack up; the egui client on your PC works against the LXC IP
+- [ ] **Task 11: Deploy to 3 VMs on the R710** (approved 2026-12-23; SPEC Decision 8)
+  - [ ] sites in code: nodes on another site are reached by VM IP + published port; regions tell the client their game-server host; one compose file per site; dev stack and `test_all.sh` unchanged
+  - [ ] VMs 201 `woah-global`, 202 `woah-eu`, 203 `woah-na` (Debian 13 cloud image, Docker); DB ports open only between the 3 VMs
+  - [ ] `scripts/deploy.sh` brings all three sites up and seeds; the egui client on your PC works against `woah-global`
   - [ ] scalability demo: stop and start `game-server-na` while EU keeps serving
 - [ ] **Task 12: Docs + demo**
   - [ ] `orphan_check`; README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)

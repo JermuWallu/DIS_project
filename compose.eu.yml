@@ -1,0 +1,127 @@
+# Site `eu` (VM woah-eu in the demo): region Europe of Part 1 §3.3–3.4.
+#   global-replica-eu  asynchronous *logical* replica of the global profile tables (publication
+#                       profile_pub on global-primary, which may be on another machine:
+#                       GLOBAL_HOST/GLOBAL_PORT, default the dev stack's global-primary:5432)
+#   <realm>-primary     takes all writes for that realm (primary copy)
+#   <realm>-standby     synchronous physical standby: commits wait for it, used for failover
+#   <realm>-replica     asynchronous physical read replica: moderator queries and backups
+#   game-server-eu      the region's game server (:8081)
+# Realms: silverpine, ironhollow. Host ports: 5403, 55<n>1–55<n>3 for realm n (SPEC Assumption 7).
+
+services:
+  global-replica-eu:
+    extends: { file: compose.base.yml, service: pg-primary }
+    environment:
+      POSTGRES_DB: global
+      PUBLISHER_HOST: ${GLOBAL_HOST:-global-primary}
+      PUBLISHER_PORT: ${GLOBAL_PORT:-5432}
+      SUBSCRIPTION_NAME: profile_sub_eu
+    volumes:
+      - global-replica-eu:/var/lib/postgresql/data
+      - ./docker/postgres/init-subscriber.sh:/docker-entrypoint-initdb.d/10-init-subscriber.sh:ro
+      - ./sql:/sql:ro
+    ports: ["5403:5432"]
+
+  # ---------------------------------------------------------------- realm: silverpine
+  silverpine-primary:
+    extends: { file: compose.base.yml, service: pg-primary }
+    environment:
+      POSTGRES_DB: silverpine
+      REALM_ID: silverpine
+      SYNC_STANDBY: silverpine_standby
+      REPLICATION_SLOTS: silverpine_standby silverpine_replica
+    volumes:
+      - silverpine-primary:/var/lib/postgresql/data
+      - ./docker/postgres/init-primary.sh:/docker-entrypoint-initdb.d/00-init-primary.sh:ro
+      - ./docker/postgres/init-realm.sh:/docker-entrypoint-initdb.d/10-init-realm.sh:ro
+      - ./sql:/sql:ro
+    ports: ["5511:5432"]
+
+  silverpine-standby:
+    extends: { file: compose.base.yml, service: pg-follower }
+    environment:
+      PRIMARY_HOST: silverpine-primary
+      SLOT_NAME: silverpine_standby
+      APP_NAME: silverpine_standby
+    volumes:
+      - silverpine-standby:/var/lib/postgresql/data
+    ports: ["5512:5432"]
+    depends_on:
+      silverpine-primary: { condition: service_healthy }
+
+  silverpine-replica:
+    extends: { file: compose.base.yml, service: pg-follower }
+    environment:
+      PRIMARY_HOST: silverpine-primary
+      SLOT_NAME: silverpine_replica
+      APP_NAME: silverpine_replica
+    volumes:
+      - silverpine-replica:/var/lib/postgresql/data
+    ports: ["5513:5432"]
+    depends_on:
+      silverpine-primary: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- realm: ironhollow
+  ironhollow-primary:
+    extends: { file: compose.base.yml, service: pg-primary }
+    environment:
+      POSTGRES_DB: ironhollow
+      REALM_ID: ironhollow
+      SYNC_STANDBY: ironhollow_standby
+      REPLICATION_SLOTS: ironhollow_standby ironhollow_replica
+    volumes:
+      - ironhollow-primary:/var/lib/postgresql/data
+      - ./docker/postgres/init-primary.sh:/docker-entrypoint-initdb.d/00-init-primary.sh:ro
+      - ./docker/postgres/init-realm.sh:/docker-entrypoint-initdb.d/10-init-realm.sh:ro
+      - ./sql:/sql:ro
+    ports: ["5521:5432"]
+
+  ironhollow-standby:
+    extends: { file: compose.base.yml, service: pg-follower }
+    environment:
+      PRIMARY_HOST: ironhollow-primary
+      SLOT_NAME: ironhollow_standby
+      APP_NAME: ironhollow_standby
+    volumes:
+      - ironhollow-standby:/var/lib/postgresql/data
+    ports: ["5522:5432"]
+    depends_on:
+      ironhollow-primary: { condition: service_healthy }
+
+  ironhollow-replica:
+    extends: { file: compose.base.yml, service: pg-follower }
+    environment:
+      PRIMARY_HOST: ironhollow-primary
+      SLOT_NAME: ironhollow_replica
+      APP_NAME: ironhollow_replica
+    volumes:
+      - ironhollow-replica:/var/lib/postgresql/data
+    ports: ["5523:5432"]
+    depends_on:
+      ironhollow-primary: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- game server
+  game-server-eu:
+    extends: { file: compose.base.yml, service: rust }
+    command: ["game-server", "--region", "eu"]
+    ports: ["8081:8081"]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8081/health || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    depends_on:
+      global-replica-eu: { condition: service_healthy }
+      silverpine-primary: { condition: service_healthy }
+      silverpine-standby: { condition: service_healthy }
+      ironhollow-primary: { condition: service_healthy }
+      ironhollow-standby: { condition: service_healthy }
+
+volumes:
+  global-replica-eu:
+  silverpine-primary:
+  silverpine-standby:
+  silverpine-replica:
+  ironhollow-primary:
+  ironhollow-standby:
+  ironhollow-replica:

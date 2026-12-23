@@ -45,7 +45,8 @@ impl Api {
         self.token = None;
     }
 
-    /// The base URL of a region's game server: same host as the account service, the region's port.
+    /// The base URL of a region's game server: the region's own host if the account service
+    /// names one, otherwise the account service's host; always the region's port.
     ///
     /// **Inputs:** `region`. **Output:** e.g. `http://192.168.1.50:8081`.
     pub fn game_url(&self, region: &RegionInfo) -> String {
@@ -54,7 +55,14 @@ impl Api {
             .rsplit_once(':')
             .map(|(h, _)| h)
             .unwrap_or(&self.account_url);
-        format!("{host}:{}", region.game_server_port)
+        match &region.game_server_host {
+            // Keep the scheme of the account URL, swap in the region's own host.
+            Some(h) => {
+                let scheme = host.split_once("://").map_or("http", |(s, _)| s);
+                format!("{scheme}://{h}:{}", region.game_server_port)
+            }
+            None => format!("{host}:{}", region.game_server_port),
+        }
     }
 
     /// Adds the bearer token (if any) and sends a request, decoding JSON or the error body.
@@ -397,5 +405,34 @@ impl Api {
     /// **Inputs:** `game` – region's game server. **Output:** one group per cluster.
     pub fn cluster(&self, game: &str) -> Result<Vec<ClusterGroup>, String> {
         self.get(&format!("{game}/admin/cluster"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Builds a region with the given game-server host and port 8082.
+    ///
+    /// **Inputs:** `host`. **Output:** the [`RegionInfo`].
+    fn region(host: Option<&str>) -> RegionInfo {
+        RegionInfo {
+            id: "na".into(),
+            name: "North America".into(),
+            game_server_port: 8082,
+            game_server_host: host.map(str::to_owned),
+            realms: vec![],
+        }
+    }
+
+    /// Without a host the game server is on the account service's host; with one, on that host.
+    #[test]
+    fn game_url_uses_the_region_host_when_given() {
+        let api = Api::new("http://192.168.1.61:8080/");
+        assert_eq!(api.game_url(&region(None)), "http://192.168.1.61:8082");
+        assert_eq!(
+            api.game_url(&region(Some("192.168.1.63"))),
+            "http://192.168.1.63:8082"
+        );
     }
 }

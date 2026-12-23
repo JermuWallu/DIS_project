@@ -26,7 +26,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 - **M3:** follows Part 1 as closely as possible in its use case, stored data, partitioning, replication and front-end functions.
 - **M4:** good commenting and documentation practice, with a short description of each function's inputs and outputs.
 - **M5:** not plagiarised. Open-source libraries are allowed, but any complete function or functionality taken from elsewhere is referenced.
-- **M6:** submitted as a link to the prototype files plus a video of up to 10 minutes showing how it works, by **Sun 20 Dec 2026, 23:55**.
+- **M6:** submitted as a link to the prototype files plus a video of up to 10 minutes showing how it works, by **Sun 27 Dec 2026, 23:55** (moved from 20 Dec).
 - **M7:** grading covers both back end and front end, with more weight on the back end. Effort goes into the database work first; the egui client stays plain.
 
 **User scenarios built (Part 1 §2.2)**
@@ -45,11 +45,16 @@ Build a working prototype of the distributed database design from Part 1 for CT8
    - *trade*: a one-way gold transfer from one of your characters to another character on the same realm (no two-sided trade window)
    - *create character*
    - *realm chat*: post a message as one of your characters to everyone on that realm (see 8 below)
-2. **Topology:** 2 regions on the same host (logical regions, not separate data centres):
+2. **Topology:** 2 regions; for the demo each region runs on its own VM (Decision 8):
    - EU: **Silverpine** and **Ironhollow**
    - NA: **Stonebrook** only. It is kept small, but it still shows a second regional replica of the global DB, region switching (Fig 2) and region isolation (stop NA, EU keeps playing).
  
    One global account service, plus one game-server process per region (`--region eu|na`).
+
+   Each node belongs to a **site**: the global primary and standby to `global`, a region's
+   profile replica and realm clusters to that region. In development all sites share one Docker
+   host; in the demo each site is a VM, and connections between sites use the VM's IP and the
+   node's published port (`WOAH_SITE`, `WOAH_SITES`).
 3. **Accounts:**
    - **Sign-up** is a small form on the Login screen (email, nickname, password), backed by `POST /register` on the account service.
      - Validation: the email must look like an email; the nickname is 3–16 characters of letters, digits and `_`; the password is at least 8 characters.
@@ -66,7 +71,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
    - *ban* (admin only, same role rule): sets `status = 'banned'`. Banned accounts can't log in, and their existing tokens are rejected.
 5. **Hosting:**
    - Development runs on Jere's PC with Docker Compose.
-   - The demo runs on a new Debian 13 LXC on the Proxmox host 192.168.1.111, LAN only.
+   - The demo runs on 3 Debian 13 VMs on the Proxmox host `r710` (192.168.1.222), LAN only: `woah-global` (global primary + standby, account service), `woah-eu` (EU profile replica, Silverpine and Ironhollow, game-server-eu) and `woah-na` (NA profile replica, Stonebrook, game-server-na). Only the three VMs can reach each other's database ports.
    - The client runs on Jere's PC.
 6. **Security:**
    - Dev credentials are plain defaults in `docker-compose.yml`, which env vars can override. This is acceptable for a LAN-only school demo.
@@ -134,7 +139,8 @@ cargo run -p tools --bin orphan_check       # §4.1 cross-DB account_id check
 cargo run -p client -- --account-url http://localhost:8080
 scripts/fail_realm.sh silverpine            # stop a realm primary → automatic failover
 scripts/reset_realm.sh silverpine           # rebuild the realm cluster after a failover
-scripts/deploy.sh                           # rsync to the LXC + docker compose up -d --build
+scripts/deploy.sh                           # build the image here, copy it + the compose files to the 3 VMs, start, seed
+scripts/remote.sh eu fail_realm.sh silverpine   # run a script on one of the VMs
 ```
 
 ## Project Structure
@@ -225,7 +231,7 @@ pub async fn trade_gold(pool: &PgPool, from: i64, to: i64, amount: i64) -> Resul
 **Ask first**
 - Add any crate that isn't listed under Tech Stack.
 - Change a design decision from Part 1 or from this spec, such as the topology, the replication mode or the fragmentation.
-- Do anything on the Proxmox host: `pct create`, starting or stopping the Bazzite VM, or deploying to the LXC.
+- Do anything on a Proxmox host beyond the three WOAH VMs (201–203 on `r710`). Creating them and deploying to them was approved on 2026-12-23.
 - `git push`, or anything else that leaves this machine.
 - Delete data outside the local dev stack.
 
@@ -275,10 +281,10 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
    - A kicked player's old token is rejected.
    - Every staff action writes an audit row.
    - Moderators only see masked emails.
-8. **M2:** scenarios S1–S4 work end to end in the egui client, against the stack on the LXC. The video shows sign-up and login briefly.
+8. **M2:** scenarios S1–S4 work end to end in the egui client, against the stack on the VMs. The video shows sign-up and login briefly.
 9. **M4/M5:** every function in `crates/` and every script has an inputs/outputs comment, and clippy is clean. The README lists every library used and references any complete function adapted from elsewhere.
 10. **Realm chat:** a message posted on Silverpine shows up in a second client on Silverpine within ~5 s and never on Ironhollow; chat works again after a Silverpine failover; a moderator sees the message from the async replica.
-11. **Scalability:** stopping `game-server-na` doesn't affect EU play, and NA comes back when it's started again.
+11. **Scalability:** stopping `game-server-na`, or shutting down the whole `woah-na` VM, doesn't affect EU play or login; NA comes back when it's started again, and its profile replica catches up.
 12. **Docs:** the README has setup, demo logins, an architecture → containers map, a Part 1 traceability table (section → file/test), limitations and library references. `docs/demo_script.md` exists and fits in 10 minutes.
 
 ## Out of Scope (Deferred to V2)
@@ -287,7 +293,7 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 - **TLS, encryption at rest, daily backups and WAL archiving/PITR (§4.1).** Infrastructure only, adding no DB-design value to the demo. Listed under README limitations.
 - **Automatic failover of the global primary (§3.4).** Only realm failover is automated; the global standby exists and can be promoted by hand.
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
-- **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region,** and separate machines per region. One host stands in for the data centres.
+- **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region.** One VM per site stands in for a data centre; all three VMs share one physical host.
 - **GDPR data export, PEGI and DDoS protection (Chapter 5).** Mentioned in the README only.
 - **The 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too.
 - **Cross-realm or region-wide chat, private messages, websockets.** V1 chat is per realm and polled.
@@ -300,7 +306,12 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 4. **Sign-up:** in V1, as a small form on the Login screen plus `POST /register`. It appears briefly in the demo video.
 5. **Realm chat:** added in V1, one chat per realm, stored in the realm DB (Assumption 8). Mute blocks posting.
 6. **Trade:** kept as a one-way gold transfer; it is the Part 1 §4.3 locking and deadlock example.
-7. **Topology:** NA has one realm (Stonebrook); Redcliff is dropped. Every region runs on the same LXC.
+7. **Topology:** NA has one realm (Stonebrook); Redcliff is dropped.
+
+## Decisions (2026-12-23)
+
+8. **Hosting:** the Ryzen host is unavailable, so the demo runs on the R710. Instead of one LXC there are 3 VMs, one per site (global, EU, NA), so that a whole region can be switched off in the demo. Development still runs every site in one Compose stack.
+9. **Deadline:** moved to Sun 27 Dec 2026.
 
 ## Open Questions
 

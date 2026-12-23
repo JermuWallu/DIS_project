@@ -1,0 +1,74 @@
+# Shared building blocks for the site compose files (compose.global.yml, compose.eu.yml,
+# compose.na.yml). Not a stack of its own: the site files `extends` these services.
+#
+#   pg-primary   a PostgreSQL primary (or a logical subscriber, which is also writable)
+#   pg-follower  a physical follower: synchronous standby or asynchronous replica
+#   rust         the account service / game servers (one image, the command picks the binary)
+
+x-pg-command: &pg_command
+  # Followers must use the same values for max_connections, max_prepared_transactions, etc.
+  # as their primary, or a hot standby refuses to start.
+  - postgres
+  - -c
+  - wal_level=logical
+  - -c
+  - max_wal_senders=10
+  - -c
+  - max_replication_slots=10
+  - -c
+  - max_prepared_transactions=20
+  - -c
+  - max_connections=60
+  - -c
+  - shared_buffers=32MB
+  - -c
+  - hot_standby_feedback=on
+
+x-pg-healthcheck: &pg_healthcheck
+  # TCP, not the unix socket: the init-phase temp server only listens on the socket,
+  # so this stays unhealthy until init scripts have finished.
+  test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -q"]
+  interval: 2s
+  timeout: 3s
+  retries: 30
+  start_period: 120s
+
+services:
+  pg-primary:
+    image: postgres:17
+    command: *pg_command
+    healthcheck: *pg_healthcheck
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-woah_repl}
+
+  pg-follower:
+    image: postgres:17
+    user: postgres
+    entrypoint: ["/bin/bash", "/follower-entrypoint.sh"]
+    command: *pg_command
+    healthcheck: *pg_healthcheck
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-woah_repl}
+    volumes:
+      - ./docker/postgres/follower-entrypoint.sh:/follower-entrypoint.sh:ro
+
+  rust:
+    image: woah-rust:latest
+    # Built once (by account-service in compose.global.yml); the game servers reuse the image.
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
+      WOAH_JWT_SECRET: ${WOAH_JWT_SECRET:-woah-dev-jwt-secret}
+      LEADERBOARD_INTERVAL: ${LEADERBOARD_INTERVAL:-60}
+      RUST_LOG: ${RUST_LOG:-info}
+      # Empty in development (every site on one Docker host). On the VMs: this site's name and
+      # the host of every site, e.g. global=192.168.1.61,eu=192.168.1.62,na=192.168.1.63.
+      WOAH_SITE: ${WOAH_SITE:-}
+      WOAH_SITES: ${WOAH_SITES:-}
