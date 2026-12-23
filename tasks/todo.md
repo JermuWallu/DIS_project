@@ -63,11 +63,12 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 - [ ] **Checkpoint C:** all four screens, reviewed together (skipped in `/build auto`; summarised at the end)
 
 ## Phase 4: Delivery
-- [ ] **Task 11: Deploy to 3 VMs on the R710** (approved 2026-12-23; SPEC Decision 8)
-  - [ ] sites in code: nodes on another site are reached by VM IP + published port; regions tell the client their game-server host; one compose file per site; dev stack and `test_all.sh` unchanged
-  - [ ] VMs 201 `woah-global`, 202 `woah-eu`, 203 `woah-na` (Debian 13 cloud image, Docker); DB ports open only between the 3 VMs
-  - [ ] `scripts/deploy.sh` brings all three sites up and seeds; the egui client on your PC works against `woah-global`
-  - [ ] scalability demo: stop and start `game-server-na` while EU keeps serving
+- [x] **Task 11: Deploy to 3 VMs on the R710** (approved 2026-12-23; SPEC Decision 8)
+  - [x] sites in code: nodes on another site are reached by VM IP + published port; regions tell the client their game-server host; one compose file per site; dev stack and `test_all.sh` unchanged
+  - [x] VMs 201 `woah-global`, 202 `woah-eu`, 203 `woah-na` (Debian 13 cloud image, Docker); DB ports open only between the 3 VMs
+  - [x] `scripts/deploy.sh` brings all three sites up and seeds; the egui client on your PC works against `woah-global`
+  - [x] scalability demo: stop and start `game-server-na` while EU keeps serving
+  - [x] measured on the VMs: `woah-na` powered off → EU play, login and sign-up unaffected, account deletion refused with nothing changed, NA playable 24 s after power-on; Silverpine failover → trading again after 7.3 s, `reset_realm.sh` 20 s, gold and chat kept
 - [ ] **Task 12: Docs + demo**
   - [ ] `orphan_check`; README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
   - [ ] `docs/demo_script.md`; you record the video (≤ 10 min)
