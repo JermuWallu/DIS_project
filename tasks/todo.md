@@ -109,14 +109,14 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] every training session, trade and chat message shows as a spark (positions, saved every 10 s, don't); saves in progress hang; failed ones fade in red
   - [x] your own actions show the databases that confirmed them and the measured time
   - [x] stopping only the standby makes sparks hang, and they land when it is back
-- [ ] **Task 22: Docs and final deploy (M)** **Depends on:** 19, and 20–21 if done in time
+- [x] **Task 22: Docs and final deploy (M)** **Depends on:** 19, and 20–21 if done in time
   - [x] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
   - [x] the final version runs on the VMs; NA-off, Silverpine failover and account deletion re-checked there
     - 30 players and an admin in the town: a tick every 200 ms (at most 206), 531 of 531 saves reached all three databases
     - primary killed during "give me money": 3 payments stored, 27 refused, no gold lost or created; standby in charge after ~5 s; rebuild ~20 s, 614 of 614 confirmed sessions still there
     - NA off: Europe played on, deletion refused after 6 s with nothing changed; NA back 25 s after power-on, deletion done, 0 orphans
     - found and fixed there: `reset_realm.sh` lost what was saved while it copied the data; a new replication slot could be invalidated; too few connections for 31 players
-  - [ ] I ask you before merging to `main` and before pushing
+  - [x] I ask you before merging to `main` and before pushing
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 
