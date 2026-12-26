@@ -120,6 +120,9 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
 - [x] **Task 23: Emails to choose from on the login page (S)** (asked for on 26 Dec)
   - [x] a list beside the email field: emails that logged in on this computer, newest first, then the four demo logins
   - [x] picking one fills it in and moves on to the password; passwords are never stored, refused logins aren't remembered
+- [x] **Task 24: The logo (S)** (chosen on 26 Dec: the pixel banner)
+  - [x] on the login page, in the top bar, in the README and as the window's icon
+  - [x] `scripts/install_launcher.sh` adds the client to the application menu; Wayland takes the window's icon from there
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 

@@ -26,6 +26,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("World of Amazing Heroes Launcher")
+            .with_icon(client::logo::icon())
+            // Wayland takes the icon from the launcher with this name (scripts/install_launcher.sh).
+            .with_app_id("woah")
             .with_inner_size([1280.0, 800.0]),
         ..Default::default()
     };

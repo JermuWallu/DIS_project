@@ -1,5 +1,7 @@
 # World of Amazing Heroes (WOAH): Part 2 prototype
 
+<img src="crates/client/assets/logo.png" width="160" alt="WOAH logo: a shield with a W and two crossed swords">
+
 A working prototype of the distributed database designed in Part 1 for LUT course CT80A0000 Data-Intensive Systems: the database of a fantasy MMORPG with two regions and three realms.
 
 - **Databases:** 13 PostgreSQL 17 servers. One global cluster holds the accounts, every realm has its own cluster, and each region has its own copy of the account profiles.
@@ -20,6 +22,8 @@ cargo run -p tools --bin patch_static                 # static game data to ever
 cargo run -p tools --bin seed -- --reset              # mock data (deletes existing data)
 cargo run -p client -- --account-url http://localhost:8080
 ```
+
+`scripts/install_launcher.sh [account service URL]` adds the client to the desktop's application menu, with its icon (Linux).
 
 `docker compose down` stops everything and keeps the data; `docker compose down -v` also deletes it.
 
@@ -187,7 +191,7 @@ scripts/test_all.sh          # everything; needs the running stack
 
 **Added**
 - Sign-up form, a chat for each realm, and an activity log table.
-- The 2D town, with the database view for admins. Its map and pictures are drawn in code; no image files are used.
+- The 2D town, with the database view for admins. Its map and pictures are drawn in code; the logo is the only image file.
 - Staff can only act on accounts with a strictly lower role, and admins can grant only the player and moderator roles.
 
 ## Libraries and references

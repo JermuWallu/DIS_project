@@ -5,6 +5,7 @@ use common::auth::Role;
 use eframe::egui;
 
 use crate::api::Api;
+use crate::logo::Logo;
 use crate::screens::admin::AdminScreen;
 use crate::screens::login::{LoginOutcome, LoginScreen};
 use crate::screens::moderator::ModeratorScreen;
@@ -26,6 +27,7 @@ pub struct WoahApp {
     api: Api,
     account: Option<AccountInfo>,
     screen: Screen,
+    logo: Logo,
 }
 
 impl WoahApp {
@@ -39,6 +41,7 @@ impl WoahApp {
             api: Api::new(account_url),
             account: None,
             screen: Screen::Login(LoginScreen::new(None)),
+            logo: Logo::new(&cc.egui_ctx),
         }
     }
 
@@ -49,8 +52,9 @@ impl WoahApp {
         let mut nav = None;
         egui::Panel::top("top").show(ui, |ui| {
             ui.horizontal(|ui| {
+                self.logo.show(ui, 20.0);
                 ui.label(
-                    egui::RichText::new("🛡 World of Amazing Heroes")
+                    egui::RichText::new("World of Amazing Heroes")
                         .color(theme::GOLD)
                         .strong(),
                 );
@@ -125,7 +129,8 @@ impl eframe::App for WoahApp {
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match &mut self.screen {
                 Screen::Login(login) => {
-                    if let LoginOutcome::LoggedIn(api, acc) = login.show(ui, &self.api) {
+                    if let LoginOutcome::LoggedIn(api, acc) = login.show(ui, &self.api, &self.logo)
+                    {
                         self.api = api;
                         self.account = Some(acc);
                         self.screen =

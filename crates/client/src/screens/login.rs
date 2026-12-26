@@ -7,6 +7,7 @@ use eframe::egui::{self, RichText};
 
 use crate::api::Api;
 use crate::emails::EmailHistory;
+use crate::logo::Logo;
 use crate::task::{Task, take};
 use crate::theme;
 
@@ -59,9 +60,9 @@ impl LoginScreen {
 
     /// Draws the screen and handles finished requests.
     ///
-    /// **Inputs:** `ui`; `api` – client used for new requests (cloned into worker threads).
+    /// **Inputs:** `ui`; `api` – client used for new requests (cloned into worker threads); `logo`.
     /// **Output:** [`LoginOutcome`].
-    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) -> LoginOutcome {
+    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api, logo: &Logo) -> LoginOutcome {
         if let Some(r) = take(&mut self.signup_task) {
             match r {
                 Ok(acc) => {
@@ -87,7 +88,9 @@ impl LoginScreen {
         let busy = self.login_task.is_some() || self.signup_task.is_some();
 
         ui.columns(2, |cols| {
-            cols[0].add_space(80.0);
+            cols[0].add_space(40.0);
+            logo.show(&mut cols[0], 240.0);
+            cols[0].add_space(16.0);
             cols[0].label(
                 RichText::new("WORLD OF\nAMAZING HEROES")
                     .color(theme::GOLD)
@@ -261,9 +264,9 @@ mod tests {
             events,
             ..Default::default()
         };
-        let api = Api::new("http://localhost:1");
+        let (api, logo) = (Api::new("http://localhost:1"), Logo::new(ctx));
         let mut out = ctx.run_ui(input, |ui| {
-            s.show(ui, &api);
+            s.show(ui, &api, &logo);
         });
         out.textures_delta.clear(); // nothing is painted
         let mut texts = vec![];

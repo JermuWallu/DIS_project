@@ -4,7 +4,7 @@
 //! - [`task`]: runs those calls on worker threads so the UI never blocks
 //! - [`theme`]: colours and the "database badge" from the mock-ups
 //! - [`screens`]: the screens of Figures 1–4
-//! - [`emails`]: the emails offered on the login screen
+//! - [`emails`]: the emails offered on the login screen; [`logo`]: the game's logo and icon
 //! - [`sprites`], [`world_view`]: the 2D town; [`crystals`], [`sparks`]: its databases, for admins
 //! - [`app`]: the eframe application that switches between screens
 
@@ -12,6 +12,7 @@ pub mod api;
 pub mod app;
 pub mod crystals;
 pub mod emails;
+pub mod logo;
 pub mod screens;
 pub mod sparks;
 pub mod sprites;
