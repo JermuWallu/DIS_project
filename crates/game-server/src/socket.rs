@@ -22,6 +22,8 @@ use common::world_msg::{ClientMsg, ServerMsg, TICK_MS};
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
+use crate::play::train;
+use crate::realms::load_characters;
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
 
@@ -73,7 +75,8 @@ enum Event {
     Enter {
         player: NewPlayer,
         conn: Conn,
-        source: String,
+        /// Sent back at once.
+        welcome: ServerMsg,
     },
     Leave {
         character_id: i64,
@@ -83,6 +86,14 @@ enum Event {
         character_id: i64,
         conn: u64,
         msg: ClientMsg,
+    },
+    /// A database job has finished.
+    Done {
+        character_id: i64,
+        /// For the player, if there is news.
+        reply: Option<ServerMsg>,
+        /// For the rules.
+        input: Input,
     },
 }
 
@@ -155,6 +166,13 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
                 Effect::Save(positions) => {
                     let _ = saver.send(positions);
                 }
+                Effect::Train {
+                    character_id,
+                    skill_id,
+                } => {
+                    tokio::spawn(run_training(realm.clone(), character_id, skill_id));
+                }
+                Effect::Refuse(id, text) => tell(&conns, id, &ServerMsg::Notice { text }),
             }
         }
         slowest = slowest.max(started.elapsed());
@@ -165,6 +183,50 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
             slowest = Duration::ZERO;
         }
     }
+}
+
+/// Sends a message to one player. **Inputs:** `conns`, `id`, `msg`. **Output:** none.
+fn tell(conns: &HashMap<i64, Conn>, id: i64, msg: &ServerMsg) {
+    if let Some(c) = conns.get(&id) {
+        let _ = c.out.try_send(Outgoing::new(msg));
+    }
+}
+
+/// What a player is told when a job fails: rule violations as they are, database trouble in
+/// general terms.
+///
+/// **Inputs:** `e`. **Output:** the text.
+fn explain(e: &AppError) -> String {
+    if e.status().is_client_error() {
+        return e.to_string();
+    }
+    tracing::warn!(error = %e, "world job failed");
+    "the database is unavailable; trying again".to_string()
+}
+
+/// Commits a training session on the realm primary and reports back to the loop.
+///
+/// **Inputs:** `realm`, `character_id`, `skill_id`. **Output:** none.
+async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16) {
+    let primary = realm.primary();
+    let (reply, result) = match train(&primary.pool, character_id, skill_id).await {
+        Ok((character, gained_xp)) => {
+            let reply = ServerMsg::Trained {
+                skill_id,
+                gained_xp,
+                character: Box::new(character),
+                source: primary.name,
+            };
+            (Some(reply), Ok(()))
+        }
+        Err(e) => (None, Err(explain(&e))),
+    };
+    let done = Event::Done {
+        character_id,
+        reply,
+        input: Input::Trained(character_id, result),
+    };
+    let _ = realm.world.events.send(done).await;
 }
 
 /// Handles the connection side of an event.
@@ -179,14 +241,10 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
         Event::Enter {
             player,
             conn,
-            source,
+            welcome,
         } => {
             let id = player.character_id;
-            let _ = conn.out.try_send(Outgoing::new(&ServerMsg::Welcome {
-                character_id: id,
-                tick_ms: TICK_MS,
-                source,
-            }));
+            let _ = conn.out.try_send(Outgoing::new(&welcome));
             if let Some(old) = conns.insert(id, conn) {
                 let _ = old.out.try_send(Outgoing::new(&ServerMsg::Closed {
                     reason: "this character entered from another window".into(),
@@ -213,8 +271,19 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
             }
             match msg {
                 ClientMsg::Walk { dir } => Some(Input::Walk(character_id, dir)),
+                ClientMsg::Interact => Some(Input::Interact(character_id)),
                 ClientMsg::Join { .. } => None,
             }
+        }
+        Event::Done {
+            character_id,
+            reply,
+            input,
+        } => {
+            if let Some(msg) = reply {
+                tell(conns, character_id, &msg);
+            }
+            Some(input)
         }
     }
 }
@@ -290,14 +359,14 @@ async fn send(ws: &mut WebSocket, msg: Outgoing) -> bool {
 /// Reads the join message and checks the token and the character.
 ///
 /// **Inputs:** `st`, `realm`, `ws`.
-/// **Output:** the session token, the character and the node it was read from.
+/// **Output:** the session token, the player and the welcome message.
 /// **Errors:** 400 no join message; 401/403 token or account; 403 someone else's character;
 /// 404 unknown character; 503 database down.
 async fn admit(
     st: &AppState,
     realm: &RealmHandle,
     ws: &mut WebSocket,
-) -> Result<(String, NewPlayer, String), AppError> {
+) -> Result<(String, NewPlayer, ServerMsg), AppError> {
     let first = timeout(JOIN_TIMEOUT, ws.recv()).await;
     let Ok(Some(Ok(Message::Text(text)))) = first else {
         return Err(AppError::BadRequest("no join message".into()));
@@ -330,7 +399,17 @@ async fn admit(
         name,
         saved: x.zip(y),
     };
-    Ok((token, player, primary.name))
+    let character = load_characters(&primary.pool, false, character_id)
+        .await?
+        .pop()
+        .ok_or_else(|| AppError::NotFound("character".into()))?;
+    let welcome = ServerMsg::Welcome {
+        character_id,
+        tick_ms: TICK_MS,
+        character: Box::new(character),
+        source: primary.name,
+    };
+    Ok((token, player, welcome))
 }
 
 /// Why a session must end for good, if the error is the player's and not the database's.
@@ -353,7 +432,7 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
 /// **Inputs:** `st`, `realm`, `ws`. **Output:** none.
 async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
-    let (token, player, source) = match admit(&st, &realm, &mut ws).await {
+    let (token, player, welcome) = match admit(&st, &realm, &mut ws).await {
         Ok(ok) => ok,
         Err(e) => {
             if let Some(msg) = refusal(&e) {
@@ -371,7 +450,7 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     let enter = Event::Enter {
         player,
         conn: Conn { id: conn, out },
-        source,
+        welcome,
     };
     if events.send(enter).await.is_err() {
         return;

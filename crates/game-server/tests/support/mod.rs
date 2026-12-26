@@ -10,8 +10,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use common::api::CharacterInfo;
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
+use common::map::town;
 use common::topology::Topology;
 use common::world_client::WorldConn;
 use common::world_msg::{ClientMsg, PlayerView, ServerMsg};
@@ -191,6 +193,39 @@ impl Harness {
         }
     }
 
+    /// Puts a character on a tile (test setup; it must not be in the world).
+    ///
+    /// **Inputs:** `realm`, `id`, `at`. **Output:** none.
+    pub async fn place(&self, realm: &str, id: i64, at: (i32, i32)) {
+        sqlx::query("UPDATE character SET pos_x = $2, pos_y = $3 WHERE character_id = $1")
+            .bind(id)
+            .bind(at.0)
+            .bind(at.1)
+            .execute(&self.state.realm(realm).unwrap().primary().pool)
+            .await
+            .unwrap();
+    }
+
+    /// Enters the world on a skill's training tile and presses the action key.
+    ///
+    /// **Inputs:** `realm`, `token`, `id`, `skill`. **Output:** the connected player.
+    pub async fn start_training(&self, realm: &str, token: &str, id: i64, skill: i16) -> Player {
+        self.place(realm, id, town().training_tile(skill).unwrap())
+            .await;
+        let player = self.enter(realm, token, id);
+        player.wait_player(id, |_| true);
+        player.send(ClientMsg::Interact);
+        player
+    }
+
+    /// Trains one session in the world and leaves again.
+    ///
+    /// **Inputs:** `realm`, `token`, `id`, `skill`. **Output:** the character after the commit.
+    pub async fn train(&self, realm: &str, token: &str, id: i64, skill: i16) -> CharacterInfo {
+        let player = self.start_training(realm, token, id, skill).await;
+        player.wait_trained(skill)
+    }
+
     /// The token last used to enter with a character. **Inputs:** `id`. **Output:** the token.
     pub fn last_token(&self, id: i64) -> String {
         self.tokens.lock().unwrap()[&id].clone()
@@ -254,6 +289,21 @@ impl Player {
             }
         }
         out
+    }
+
+    /// Waits for a committed training session. **Inputs:** `skill`. **Output:** the character.
+    pub fn wait_trained(&self, skill: i16) -> CharacterInfo {
+        match self.wait(|m| matches!(m, ServerMsg::Trained { .. })) {
+            ServerMsg::Trained {
+                skill_id,
+                character,
+                ..
+            } => {
+                assert_eq!(skill_id, skill);
+                *character
+            }
+            _ => unreachable!(),
+        }
     }
 
     /// Waits for the server to end the session. **Inputs:** `self`. **Output:** the reason.

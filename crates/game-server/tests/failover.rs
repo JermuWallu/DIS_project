@@ -11,6 +11,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::auth::Role;
+use common::map::Dir;
+use common::world_msg::{ClientMsg, ServerMsg};
 use game_server::Options;
 use reqwest::StatusCode;
 use serde_json::json;
@@ -36,7 +38,10 @@ fn script(name: &str, arg: &str) {
 /// Kill the primary → the standby is promoted → play (trade, chat) continues within ~10 s with
 /// no gold lost; other realms and the other region are unaffected; after `reset_realm.sh` the
 /// realm is back on its primary, and the whole cycle works a second time.
-#[tokio::test]
+///
+/// A player in the 2D world keeps the connection through all of it, can walk while no database
+/// answers, and goes on training on the new primary without pressing anything.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "disruptive: kills and rebuilds the Silverpine cluster"]
 async fn failover_keeps_the_realm_playable() {
     let opts = Options {
@@ -50,12 +55,17 @@ async fn failover_keeps_the_realm_playable() {
     let a = h.character("silverpine", &token).await;
     let b = h.character("silverpine", &token).await;
     let iron = h.character("ironhollow", &token).await;
+    let c = h.character("silverpine", &token).await;
+    let d = h.character("silverpine", &token).await;
     let handle = h.state.realm("silverpine").unwrap();
     let realm_gold = || async {
-        let total: i64 = sqlx::query_scalar("SELECT sum(gold)::bigint FROM character")
-            .fetch_one(&handle.primary().pool)
-            .await
-            .unwrap();
+        // Without the trainee, who earns gold all the time and is checked separately.
+        let total: i64 =
+            sqlx::query_scalar("SELECT sum(gold)::bigint FROM character WHERE character_id <> $1")
+                .bind(c)
+                .fetch_one(&handle.primary().pool)
+                .await
+                .unwrap();
         total
     };
     sqlx::query("UPDATE character SET gold = 1000 WHERE character_id = $1")
@@ -64,11 +74,26 @@ async fn failover_keeps_the_realm_playable() {
         .await
         .unwrap();
     let trade = json!({"from_character_id": a, "to_character_id": b, "amount": 1});
+    let trainee = h.start_training("silverpine", &token, c, 7).await;
+    let walker = h.enter("silverpine", &token, d);
+    let mut walker_x = walker.wait_player(d, |_| true).x;
 
     for round in 1..=2 {
         let before = realm_gold().await;
         script("fail_realm.sh", "silverpine");
         let started = Instant::now();
+        // Nobody can write now, but the world goes on.
+        let dir = if round == 1 { Dir::Left } else { Dir::Right };
+        walker.send(ClientMsg::Walk { dir: Some(dir) });
+        walker_x = walker
+            .wait_player(d, |p| (p.x - walker_x).abs() >= 2 && p.dir == dir)
+            .x;
+        walker.send(ClientMsg::Walk { dir: None });
+        assert_eq!(
+            handle.primary().name,
+            "silverpine-primary",
+            "round {round}: walked before the failover"
+        );
         loop {
             let (s, _) = h
                 .post("/realms/silverpine/trade", &token, trade.clone())
@@ -104,6 +129,33 @@ async fn failover_keeps_the_realm_playable() {
             "round {round}: no gold lost or created"
         );
 
+        // The trainee goes on by itself, and every session shown as done before is still there.
+        let on = |node: &str| {
+            let mut shown = 0;
+            loop {
+                let msg = trainee.wait(|m| matches!(m, ServerMsg::Trained { .. }));
+                let ServerMsg::Trained {
+                    character, source, ..
+                } = msg
+                else {
+                    unreachable!()
+                };
+                assert!(character.total_xp > shown, "round {round}: XP was lost");
+                shown = character.total_xp;
+                if source == node {
+                    return shown;
+                }
+            }
+        };
+        let shown = on("silverpine-standby");
+        let stored: i64 =
+            sqlx::query_scalar("SELECT total_xp FROM character WHERE character_id = $1")
+                .bind(c)
+                .fetch_one(&handle.primary().pool)
+                .await
+                .unwrap();
+        assert!(stored >= shown, "round {round}: {stored} < {shown}");
+
         let text = unique("after failover ", 30);
         let (s, _) = h
             .post(
@@ -122,14 +174,8 @@ async fn failover_keeps_the_realm_playable() {
                 .any(|m| m["body"] == text.as_str())
         );
 
-        let (s, _) = h
-            .post(
-                &format!("/realms/ironhollow/characters/{iron}/train"),
-                &token,
-                json!({"skill_id": 3}),
-            )
-            .await;
-        assert_eq!(s, StatusCode::OK, "Ironhollow is unaffected");
+        // Panics unless a session is committed: Ironhollow is unaffected.
+        h.train("ironhollow", &token, iron, 3).await;
         let (s, body) = na.get("/realms", &token).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(body[0]["status"], "online", "the NA region is unaffected");

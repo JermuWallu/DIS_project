@@ -6,7 +6,7 @@ use common::api::{
     DeleteAccountResult, EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest,
     LoginResponse, ModAccount, PostChatRequest, RealmModView, RealmStatus, RegionInfo,
     RegisterRequest, RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest,
-    TradeRequest, TradeResult, TrainRequest, WorldEntity,
+    TradeRequest, TradeResult, WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -213,23 +213,6 @@ impl Api {
     /// **Inputs:** `game`, `limit`. **Output:** top rows + own row. **Errors:** see [`Api::send`].
     pub fn leaderboard(&self, game: &str, limit: u32) -> Result<Sourced<Leaderboard>, String> {
         self.get(&format!("{game}/leaderboard?limit={limit}"))
-    }
-
-    /// Trains one skill of a character (`POST …/characters/{id}/train`).
-    ///
-    /// **Inputs:** `game`, `realm`, `character_id`, `skill_id`.
-    /// **Output:** the updated character. **Errors:** see [`Api::send`].
-    pub fn train(
-        &self,
-        game: &str,
-        realm: &str,
-        character_id: i64,
-        skill_id: i16,
-    ) -> Result<Sourced<CharacterInfo>, String> {
-        self.post(
-            &format!("{game}/realms/{realm}/characters/{character_id}/train"),
-            &TrainRequest { skill_id },
-        )
     }
 
     /// Sends gold to another character on the same realm, by name (`POST …/trade`).

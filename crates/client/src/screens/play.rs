@@ -1,11 +1,12 @@
 //! In-world screen (SPEC S2, Decision 10): the 2D town, and beside it the character sheet with
-//! *train* buttons, a gold *trade* form and the realm chat (polled every 2 s).
+//! skills, a gold *trade* form and the realm chat (polled every 2 s).
 //! Every write goes to the realm primary; the badge shows which node answered.
 
 use std::time::{Duration, Instant};
 
 use common::api::{CharacterInfo, ChatMessage, Sourced, TradeResult};
 use common::game::{MAX_LEVEL, xp_for_level};
+use common::static_data::skill;
 use common::world_client::WorldConn;
 use common::world_msg::{ClientMsg, ServerMsg};
 use eframe::egui::{self, RichText};
@@ -14,7 +15,7 @@ use crate::api::Api;
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
 use crate::theme;
-use crate::world_view::{WalkKeys, WorldView, label, read_keys};
+use crate::world_view::{WalkKeys, WorldView, action_pressed, label, read_keys};
 
 /// State of the play screen.
 pub struct PlayScreen {
@@ -29,7 +30,6 @@ pub struct PlayScreen {
     trade_to: String,
     trade_amount: String,
     message: Option<(bool, String)>,
-    t_train: Option<Task<Sourced<CharacterInfo>>>,
     t_trade: Option<Task<Sourced<TradeResult>>>,
     t_reload: Option<Task<Sourced<Vec<CharacterInfo>>>>,
     chat: Vec<ChatMessage>,
@@ -74,7 +74,6 @@ impl PlayScreen {
             trade_to: String::new(),
             trade_amount: "10".into(),
             message: None,
-            t_train: None,
             t_trade: None,
             t_reload: None,
             chat: Vec::new(),
@@ -90,17 +89,6 @@ impl PlayScreen {
     ///
     /// **Inputs:** `ctx`, `api`. **Output:** none.
     fn poll(&mut self, ctx: &egui::Context, api: &Api) {
-        if let Some(r) = take(&mut self.t_train) {
-            match r {
-                Ok(c) => {
-                    let gained = c.data.total_xp - self.world.character.total_xp;
-                    self.message = Some((false, format!("+{gained} XP, written to {}", c.source)));
-                    self.source = c.source;
-                    self.world.character = c.data;
-                }
-                Err(e) => self.message = Some((true, e)),
-            }
-        }
         if let Some(r) = take(&mut self.t_trade) {
             match r {
                 Ok(t) => {
@@ -172,7 +160,26 @@ impl PlayScreen {
     fn play(&mut self, ctx: &egui::Context) {
         while let Some(msg) = self.conn.try_recv() {
             match msg {
-                ServerMsg::Welcome { .. } => self.keys.reset(),
+                ServerMsg::Welcome {
+                    character, source, ..
+                } => {
+                    self.keys.reset();
+                    self.world.character = *character;
+                    self.source = source;
+                }
+                ServerMsg::Trained {
+                    skill_id,
+                    gained_xp,
+                    character,
+                    source,
+                } => {
+                    let skill = skill(skill_id).map_or("?", |s| s.name);
+                    self.view.float(format!("+{gained_xp} {skill}"));
+                    self.world.character = *character;
+                    self.source = source;
+                    self.message = None;
+                }
+                ServerMsg::Notice { text } => self.message = Some((true, text)),
                 ServerMsg::Players { players, .. } => self.view.update(players, Instant::now()),
                 ServerMsg::Closed { reason } => self.closed = Some(reason),
             }
@@ -180,6 +187,9 @@ impl PlayScreen {
         let (pressed, down) = read_keys(ctx);
         for dir in self.keys.update(&pressed, &down) {
             self.conn.send(ClientMsg::Walk { dir });
+        }
+        if action_pressed(ctx) {
+            self.conn.send(ClientMsg::Interact);
         }
     }
 
@@ -332,7 +342,6 @@ impl PlayScreen {
 
         theme::card(ui, |ui| {
             ui.label(theme::section("Skills"));
-            let busy = self.t_train.is_some();
             egui::Grid::new("skills")
                 .striped(true)
                 .spacing([12.0, 4.0])
@@ -352,16 +361,6 @@ impl PlayScreen {
                             (s.xp - lo) as f32 / (hi - lo).max(1) as f32
                         };
                         ui.add(egui::ProgressBar::new(progress).desired_width(90.0));
-                        if ui.add_enabled(!busy, egui::Button::new("Train")).clicked() {
-                            let (a, game, realm) = (
-                                api.clone(),
-                                self.world.game.clone(),
-                                self.world.realm_id.clone(),
-                            );
-                            let (id, skill) = (ch.character_id, s.skill_id);
-                            self.t_train =
-                                Some(Task::spawn(ctx, move || a.train(&game, &realm, id, skill)));
-                        }
                         ui.end_row();
                     }
                 });

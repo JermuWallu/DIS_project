@@ -13,6 +13,9 @@ use common::world_msg::{PlayerView, TICK_MS};
 /// Positions are saved every 10 s (and when a player leaves).
 const SAVE_EVERY: u64 = 10_000 / TICK_MS;
 
+/// A training session takes 2 s.
+const TRAIN_EVERY: u64 = 2_000 / TICK_MS;
+
 /// A character that enters the world.
 #[derive(Debug, Clone)]
 pub struct NewPlayer {
@@ -29,6 +32,10 @@ pub enum Input {
     Leave(i64),
     /// The walking key a player now holds down (`None`: released).
     Walk(i64, Option<Dir>),
+    /// The action key.
+    Interact(i64),
+    /// The database's answer to [`Effect::Train`]: committed, or why not.
+    Trained(i64, Result<(), String>),
 }
 
 /// Something the loop has to do after a tick.
@@ -38,6 +45,10 @@ pub enum Effect {
     Players(Vec<PlayerView>),
     /// Save positions, as `(character_id, x, y)`.
     Save(Vec<(i64, i32, i32)>),
+    /// Commit one training session, then answer with [`Input::Trained`].
+    Train { character_id: i64, skill_id: i16 },
+    /// Tell a player that something was refused, and why.
+    Refuse(i64, String),
 }
 
 /// A player in the world.
@@ -50,6 +61,10 @@ struct Player {
     tapped: Option<Dir>,
     /// Moved since the last save.
     unsaved: bool,
+    /// Tick at which the current training session is complete.
+    trained_at: u64,
+    /// A session is with the database; the next one waits for the answer.
+    saving: bool,
 }
 
 /// The state of one realm's world.
@@ -90,6 +105,7 @@ impl World {
         }
         for p in self.players.values_mut() {
             changed |= step(self.map, p);
+            effects.extend(train(self.ticks, p));
         }
         if changed {
             let views = self.players.values().map(|p| p.view.clone()).collect();
@@ -129,6 +145,31 @@ impl World {
                 }
                 false
             }
+            Input::Interact(id) => {
+                let Some(p) = self.players.get_mut(&id) else {
+                    return false;
+                };
+                if p.view.training.take().is_some() {
+                    return true;
+                }
+                // The check that matters: the server's own position, not what the client claims.
+                p.view.training = self.map.skill_at(p.view.x, p.view.y);
+                p.trained_at = self.ticks + TRAIN_EVERY;
+                if p.view.training.is_none() {
+                    effects.push(Effect::Refuse(id, "there is nothing to do here".into()));
+                }
+                p.view.training.is_some()
+            }
+            Input::Trained(id, result) => {
+                if let Some(p) = self.players.get_mut(&id) {
+                    p.saving = false;
+                    if let Err(why) = result {
+                        p.trained_at = self.ticks + TRAIN_EVERY;
+                        effects.push(Effect::Refuse(id, why));
+                    }
+                }
+                false
+            }
         }
     }
 
@@ -154,10 +195,13 @@ impl World {
                 x,
                 y,
                 dir: Dir::Down,
+                training: None,
             },
             held: None,
             tapped: None,
             unsaved: false,
+            trained_at: 0,
+            saving: false,
         };
         self.players.insert(new.character_id, player);
     }
@@ -180,7 +224,23 @@ fn step(map: &Map, p: &mut Player) -> bool {
         return turned;
     }
     (p.view.x, p.view.y, p.unsaved) = (x, y, true);
+    p.view.training = None;
     true
+}
+
+/// Finishes a player's training session when its time is up and the previous one has been saved.
+///
+/// **Inputs:** `now` – this tick; `p`. **Output:** the session to commit, if any.
+fn train(now: u64, p: &mut Player) -> Option<Effect> {
+    let skill_id = p.view.training?;
+    if p.saving || now < p.trained_at {
+        return None;
+    }
+    (p.saving, p.trained_at) = (true, now + TRAIN_EVERY);
+    Some(Effect::Train {
+        character_id: p.view.character_id,
+        skill_id,
+    })
 }
 
 /// Takes a player's position for saving, if it changed since the last save.
@@ -307,5 +367,85 @@ mod tests {
         // Coming back before the save has reached the database.
         w.tick(vec![enter(1, Some((x, y)))]);
         assert_eq!(at(&w, 1), (x - 2, y));
+    }
+
+    /// The training effects of a tick. **Inputs:** `effects`. **Output:** `(character, skill)`.
+    fn trainings(effects: &[Effect]) -> Vec<(i64, i16)> {
+        effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Train {
+                    character_id,
+                    skill_id,
+                } => Some((*character_id, *skill_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// E on a training tile starts training: one session every 2 s, until E is pressed again.
+    #[test]
+    fn interacting_trains_every_two_seconds() {
+        let mut w = world_with(1, town().training_tile(5).unwrap());
+        let mut at_tick = Vec::new();
+        let mut inputs = vec![Input::Interact(1)];
+        for t in 0..=3 * TRAIN_EVERY {
+            for job in trainings(&w.tick(std::mem::take(&mut inputs))) {
+                assert_eq!(job, (1, 5));
+                at_tick.push(t);
+                inputs.push(Input::Trained(1, Ok(())));
+            }
+        }
+        assert_eq!(at_tick, [TRAIN_EVERY, 2 * TRAIN_EVERY, 3 * TRAIN_EVERY]);
+        assert_eq!(w.players[&1].view.training, Some(5));
+        w.tick(vec![Input::Interact(1)]);
+        assert_eq!(w.players[&1].view.training, None);
+        for _ in 0..2 * TRAIN_EVERY {
+            assert!(trainings(&w.tick(vec![])).is_empty());
+        }
+    }
+
+    /// The server refuses to train anywhere but on a training tile.
+    #[test]
+    fn training_needs_a_training_tile() {
+        let mut w = world_with(1, town().spawn);
+        let effects = w.tick(vec![Input::Interact(1)]);
+        assert!(
+            matches!(&effects[..], [Effect::Refuse(1, _)]),
+            "{effects:?}"
+        );
+        for _ in 0..2 * TRAIN_EVERY {
+            assert!(trainings(&w.tick(vec![])).is_empty());
+        }
+    }
+
+    /// Walking away stops the training; walking against a wall doesn't.
+    #[test]
+    fn walking_away_stops_training() {
+        // The mining tile has rocks above it and a path below.
+        let mut w = world_with(1, town().training_tile(5).unwrap());
+        w.tick(vec![Input::Interact(1)]);
+        w.tick(vec![Input::Walk(1, Some(Dir::Up)), Input::Walk(1, None)]);
+        assert_eq!(w.players[&1].view.training, Some(5));
+        w.tick(vec![Input::Walk(1, Some(Dir::Down)), Input::Walk(1, None)]);
+        assert_eq!(w.players[&1].view.training, None);
+    }
+
+    /// A slow database gets one session at a time, and training goes on after a failure.
+    #[test]
+    fn training_waits_for_the_database() {
+        let mut w = world_with(1, town().training_tile(5).unwrap());
+        w.tick(vec![Input::Interact(1)]);
+        let mut jobs = 0;
+        for _ in 0..5 * TRAIN_EVERY {
+            jobs += trainings(&w.tick(vec![])).len();
+        }
+        assert_eq!(jobs, 1, "no second session while the first is unanswered");
+        let mut effects = w.tick(vec![Input::Trained(1, Err("database unavailable".into()))]);
+        assert!(effects.contains(&Effect::Refuse(1, "database unavailable".into())));
+        for _ in 0..TRAIN_EVERY {
+            effects.extend(w.tick(vec![]));
+        }
+        assert_eq!(trainings(&effects), [(1, 5)], "tries again");
     }
 }

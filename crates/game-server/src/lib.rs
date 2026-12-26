@@ -3,7 +3,7 @@
 //! Endpoints so far:
 //! - `GET /realms` – realms of this region with status (Fig 2)
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
-//! - `POST /realms/{realm}/characters/{id}/train`, `POST /realms/{realm}/trade` – play (S2)
+//! - `POST /realms/{realm}/trade` – play (S2); training happens in the 2D world
 //! - `GET|POST /realms/{realm}/chat` – realm chat (SPEC Assumption 8)
 //! - `GET /realms/{realm}/world` – WebSocket of the 2D world (SPEC Decision 10)
 //! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
@@ -43,7 +43,6 @@ pub fn app(state: AppState) -> Router {
             "/realms/{realm}/characters",
             get(realms::my_characters).post(realms::create_character),
         )
-        .route("/realms/{realm}/characters/{id}/train", post(play::train))
         .route("/realms/{realm}/trade", post(play::trade))
         .route(
             "/realms/{realm}/chat",

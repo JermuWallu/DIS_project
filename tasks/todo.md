@@ -80,10 +80,10 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] *Enter World* opens the town; walking is smooth, the camera follows, and you turn towards a blocked tile without moving
   - [x] other players have name tags and move smoothly
   - [x] a lost connection reconnects; your position survives leaving, and a server restart (at most 10 s old)
-- [ ] **Task 15: Train on tiles (M)** **Verify:** tick-rule tests; existing training and failover tests moved to the world connection with the same checks **Depends on:** 14
-  - [ ] a training tile shows "E  Train Mining"; E starts it, XP comes every 2 s, walking or E stops it
-  - [ ] the server refuses to train on any other tile; the old HTTP train endpoint is removed so the check can't be bypassed
-  - [ ] XP, gold and level match the database; training resumes after a Silverpine failover
+- [x] **Task 15: Train on tiles (M)** **Verify:** tick-rule tests; existing training and failover tests moved to the world connection with the same checks **Depends on:** 14
+  - [x] a training tile shows "E  Train Mining"; E starts it, XP comes every 2 s, walking or E stops it
+  - [x] the server refuses to train on any other tile; the old HTTP train endpoint is removed so the check can't be bypassed
+  - [x] XP, gold and level match the database; training resumes after a Silverpine failover
 - [ ] **Task 16: Chat in the world (S)** **Verify:** existing chat tests, adapted to the world connection **Depends on:** 14
   - [ ] messages go through the tick loop and show beside the map and as speech bubbles; WASD and E don't act while typing
   - [ ] length, ownership and mute rules still hold

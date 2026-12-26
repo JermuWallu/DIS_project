@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
-use common::api::{CharacterInfo, Sourced, TradeRequest, TradeResult, TrainRequest};
+use common::api::{CharacterInfo, Sourced, TradeRequest, TradeResult};
 use common::error::{AppError, sqlstate};
 use common::extract::AuthUser;
 use common::game::{gold_for_training, level_for_xp};
@@ -350,50 +350,40 @@ pub fn training_xp(level: i16) -> i64 {
     120 + 15 * i64::from(level)
 }
 
-/// `POST /realms/{realm}/characters/{id}/train`: one training session in one skill. Updates the
-/// skill (XP and level), the character's redundant `total_xp` and gold, and writes an activity
-/// row – all in one transaction on the realm primary.
+/// Commits one training session in one skill. Updates the skill (XP and level), the character's
+/// redundant `total_xp` and gold, and writes an activity row – all in one transaction on the realm
+/// primary. The 2D world calls it for players who stand on the skill's training tile.
 ///
-/// **Inputs:** realm id, character id; JSON [`TrainRequest`]; bearer token.
-/// **Output:** the updated character. **Errors:** 400 unknown skill; 403 not your character;
-/// 404 unknown character.
+/// **Inputs:** `pool` – realm primary; `character_id`; `skill_id`.
+/// **Output:** the updated character and the XP gained.
+/// **Errors:** 400 unknown skill; 404 unknown character; 503 realm DB down.
 pub async fn train(
-    State(st): State<AppState>,
-    Path((realm, id)): Path<(String, i64)>,
-    user: AuthUser,
-    Json(req): Json<TrainRequest>,
-) -> Result<Json<Sourced<CharacterInfo>>, AppError> {
-    let skill_def = skill(req.skill_id)
-        .ok_or_else(|| AppError::BadRequest(format!("unknown skill {}", req.skill_id)))?;
-    let primary = st.realm(&realm)?.primary();
-    let mut tx = primary.pool.begin().await?;
-    let owner: Option<i64> =
+    pool: &PgPool,
+    character_id: i64,
+    skill_id: i16,
+) -> Result<(CharacterInfo, i64), AppError> {
+    let skill_def =
+        skill(skill_id).ok_or_else(|| AppError::BadRequest(format!("unknown skill {skill_id}")))?;
+    let mut tx = pool.begin().await?;
+    let owner: i64 =
         sqlx::query_scalar("SELECT account_id FROM character WHERE character_id = $1 FOR UPDATE")
-            .bind(id)
+            .bind(character_id)
             .fetch_optional(&mut *tx)
-            .await?;
-    match owner {
-        None => {
-            return Err(AppError::NotFound(format!(
-                "character {id} not found on this realm"
-            )));
-        }
-        Some(o) if o != user.account_id => {
-            return Err(AppError::Forbidden("not your character".into()));
-        }
-        Some(_) => {}
-    }
+            .await?
+            .ok_or_else(|| {
+                AppError::NotFound(format!("character {character_id} not found on this realm"))
+            })?;
     let (level, xp): (i16, i64) =
         sqlx::query_as("SELECT level, xp FROM character_skill WHERE character_id = $1 AND skill_id = $2 FOR UPDATE")
-            .bind(id)
-            .bind(req.skill_id)
+            .bind(character_id)
+            .bind(skill_id)
             .fetch_one(&mut *tx)
             .await?;
     let gain = training_xp(level);
     let new_level = level_for_xp(xp + gain);
     sqlx::query("UPDATE character_skill SET xp = xp + $3, level = $4 WHERE character_id = $1 AND skill_id = $2")
-        .bind(id)
-        .bind(req.skill_id)
+        .bind(character_id)
+        .bind(skill_id)
         .bind(gain)
         .bind(new_level)
         .execute(&mut *tx)
@@ -401,26 +391,23 @@ pub async fn train(
     sqlx::query(
         "UPDATE character SET total_xp = total_xp + $2, gold = gold + $3 WHERE character_id = $1",
     )
-    .bind(id)
+    .bind(character_id)
     .bind(gain)
     .bind(gold_for_training(gain))
     .execute(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO activity_log (character_id, account_id, kind, detail) VALUES ($1, $2, 'skill_up', $3)")
-        .bind(id)
-        .bind(user.account_id)
+        .bind(character_id)
+        .bind(owner)
         .bind(format!("{} +{gain} XP (level {new_level})", skill_def.name))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let ch = load_characters(&primary.pool, false, id)
+    let ch = load_characters(pool, false, character_id)
         .await?
         .pop()
         .ok_or_else(|| AppError::NotFound("character".into()))?;
-    Ok(Json(Sourced {
-        source: primary.name,
-        data: ch,
-    }))
+    Ok((ch, gain))
 }
 
 #[cfg(test)]

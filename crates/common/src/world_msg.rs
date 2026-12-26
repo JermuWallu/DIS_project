@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::api::CharacterInfo;
 use crate::map::Dir;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
@@ -20,6 +21,8 @@ pub enum ClientMsg {
     Join { token: String, character_id: i64 },
     /// The walking key now held down, or `None` when it was released.
     Walk { dir: Option<Dir> },
+    /// The action key: starts or stops what can be done on this tile (training).
+    Interact,
 }
 
 /// One player as everybody in the realm sees it.
@@ -30,6 +33,8 @@ pub struct PlayerView {
     pub x: i32,
     pub y: i32,
     pub dir: Dir,
+    /// Skill being trained right now.
+    pub training: Option<i16>,
 }
 
 /// Server → client.
@@ -40,11 +45,23 @@ pub enum ServerMsg {
     Welcome {
         character_id: i64,
         tick_ms: u64,
+        /// The character as stored now.
+        character: Box<CharacterInfo>,
         /// Database node the character was read from.
         source: String,
     },
     /// Everybody in the realm; sent after each tick in which something changed.
     Players { tick: u64, players: Vec<PlayerView> },
+    /// A training session has been committed.
+    Trained {
+        skill_id: i16,
+        gained_xp: i64,
+        character: Box<CharacterInfo>,
+        /// Database node that committed it.
+        source: String,
+    },
+    /// An input was refused or could not be saved.
+    Notice { text: String },
     /// The session has ended and the client must not reconnect by itself.
     Closed { reason: String },
 }

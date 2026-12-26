@@ -7,6 +7,7 @@ mod support;
 use std::time::Duration;
 
 use common::auth::Role;
+use common::world_msg::{ClientMsg, ServerMsg};
 use game_server::play::{LockOrder, TradeMode, run_trades};
 use reqwest::StatusCode;
 use serde_json::json;
@@ -36,35 +37,20 @@ async fn set_gold(pool: &PgPool, id: i64, amount: i64) {
         .unwrap();
 }
 
-/// Training adds XP to one skill, may raise its level, pays gold and keeps total_xp consistent.
-#[tokio::test]
+/// Training in the world adds XP to one skill, may raise its level, pays gold and keeps total_xp
+/// consistent.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn training_updates_skill_total_and_gold() {
     let h = start("eu").await;
     let (_, token) = h.account(Role::Player).await;
     let id = h.character("silverpine", &token).await;
-    let (s, body) = h
-        .post(
-            &format!("/realms/silverpine/characters/{id}/train"),
-            &token,
-            json!({"skill_id": 5}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{body}");
-    let ch = &body["data"];
-    let mining = ch["skills"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["skill_id"] == 5)
-        .unwrap();
-    assert!(mining["xp"].as_i64().unwrap() > 0);
-    assert!(
-        mining["level"].as_i64().unwrap() > 1,
-        "first session reaches at least level 2"
-    );
-    assert_eq!(ch["total_xp"], mining["xp"]);
-    assert!(ch["gold"].as_i64().unwrap() > 0);
+    let ch = h.train("silverpine", &token, id, 5).await;
+    let mining = ch.skills.iter().find(|s| s.skill_id == 5).unwrap();
+    assert!(mining.xp > 0);
+    assert!(mining.level > 1, "first session reaches at least level 2");
+    assert_eq!(ch.total_xp, mining.xp);
+    assert!(ch.gold > 0);
 
     let db = h.realm_db("silverpine").await;
     let consistent: bool = sqlx::query_scalar(
@@ -84,32 +70,45 @@ async fn training_updates_skill_total_and_gold() {
     .await
     .unwrap();
     assert_eq!(logged, 1);
+    assert_eq!(
+        gold(&db, id).await,
+        ch.gold,
+        "the player saw what is stored"
+    );
 }
 
-/// You can only train your own characters, and only existing skills.
-#[tokio::test]
+/// Training works only on a training tile and only for existing skills, and there is no other
+/// way in: the old HTTP endpoint is gone. (Other people's characters: see `tick_world`.)
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn training_rules() {
     let h = start("eu").await;
     let (_, owner) = h.account(Role::Player).await;
-    let (_, other) = h.account(Role::Player).await;
     let id = h.character("silverpine", &owner).await;
-    let (s, _) = h
-        .post(
-            &format!("/realms/silverpine/characters/{id}/train"),
-            &other,
-            json!({"skill_id": 1}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
+    let player = h.enter("silverpine", &owner, id);
+    player.wait_player(id, |_| true);
+    player.send(ClientMsg::Interact);
+    player.wait(|m| matches!(m, ServerMsg::Notice { .. }));
+    let trained = player.conn.recv(Duration::from_millis(2500));
+    assert!(trained.is_none(), "{trained:?}");
+
+    let db = h.realm_db("silverpine").await;
+    let err = game_server::play::train(&db, id, 99).await.unwrap_err();
+    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
     let (s, _) = h
         .post(
             &format!("/realms/silverpine/characters/{id}/train"),
             &owner,
-            json!({"skill_id": 99}),
+            json!({"skill_id": 1}),
         )
         .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let xp: i64 = sqlx::query_scalar("SELECT total_xp FROM character WHERE character_id = $1")
+        .bind(id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(xp, 0);
 }
 
 /// A trade moves gold between two characters on the same realm; bad trades change nothing.
@@ -264,7 +263,7 @@ async fn concurrent_trades_conserve_gold_and_ordering_prevents_deadlocks() {
 
 /// The push sums total_xp per account over this region's realms into the global primary, and
 /// the result reaches the regional replicas (eventual consistency, Part 1 Table 4).
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn leaderboard_push_reaches_the_replicas() {
     let h = start("eu").await;
@@ -272,14 +271,7 @@ async fn leaderboard_push_reaches_the_replicas() {
     let a = h.character("silverpine", &token).await;
     let b = h.character("ironhollow", &token).await;
     for (realm, id) in [("silverpine", a), ("ironhollow", b)] {
-        let (s, _) = h
-            .post(
-                &format!("/realms/{realm}/characters/{id}/train"),
-                &token,
-                json!({"skill_id": 2}),
-            )
-            .await;
-        assert_eq!(s, StatusCode::OK);
+        h.train(realm, &token, id, 2).await;
     }
     let mut expected = 0i64;
     for realm in ["silverpine", "ironhollow"] {

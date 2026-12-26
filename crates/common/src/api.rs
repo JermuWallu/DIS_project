@@ -144,12 +144,6 @@ pub struct Leaderboard {
     pub me: Option<LeaderboardRow>,
 }
 
-/// `POST /realms/{realm}/characters/{id}/train` body.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrainRequest {
-    pub skill_id: i16,
-}
-
 /// `POST /realms/{realm}/trade` body: send gold from one of your characters to another
 /// character on the same realm, given by id or by name.
 #[derive(Debug, Clone, Serialize, Deserialize)]

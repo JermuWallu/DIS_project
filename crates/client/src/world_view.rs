@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use common::map::{Dir, Tile, town};
+use common::static_data::skill;
 use common::world_msg::{PlayerView, TICK_MS};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
@@ -89,6 +90,36 @@ pub fn read_keys(ctx: &egui::Context) -> (Vec<Dir>, Vec<Dir>) {
     })
 }
 
+/// The key that uses the tile the player stands on (SPEC Decision 10: E by default).
+const ACTION_KEY: Key = Key::E;
+
+/// Whether the action key was pressed, and not into a text field.
+///
+/// **Inputs:** `ctx`. **Output:** `true` once per press.
+pub fn action_pressed(ctx: &egui::Context) -> bool {
+    // Key repeat must not switch training on and off.
+    !ctx.egui_wants_keyboard_input()
+        && ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == ACTION_KEY)
+            })
+        })
+}
+
+/// What the action key does where the player stands.
+///
+/// **Inputs:** `me` – the player. **Output:** the prompt, or `None` if there is nothing to do.
+fn prompt(me: &PlayerView) -> Option<String> {
+    let skill = skill(town().skill_at(me.x, me.y)?)?;
+    Some(match me.training {
+        Some(_) => format!("{}  Stop training {}", ACTION_KEY.name(), skill.name),
+        None => format!("{}  Train {}", ACTION_KEY.name(), skill.name),
+    })
+}
+
+/// How long a text floats above the player.
+const FLOAT_TIME: Duration = Duration::from_millis(1600);
+
 /// A player on screen.
 struct Avatar {
     view: PlayerView,
@@ -126,6 +157,8 @@ pub struct WorldView {
     tiles: TileSet,
     sheets: HashMap<i64, CharacterSheet>,
     started: Instant,
+    /// Texts rising above the player's own character, e.g. "+150 Mining".
+    floats: Vec<(Instant, String)>,
 }
 
 impl WorldView {
@@ -137,6 +170,7 @@ impl WorldView {
             tiles: TileSet::new(ctx),
             sheets: HashMap::new(),
             started: Instant::now(),
+            floats: Vec::new(),
         }
     }
 
@@ -175,6 +209,11 @@ impl WorldView {
     /// The player's own character as the server last sent it. **Inputs:** `self`. **Output:** it.
     pub fn my_view(&self) -> Option<&PlayerView> {
         self.avatars.get(&self.me).map(|a| &a.view)
+    }
+
+    /// Lets a text rise above the player's own character. **Inputs:** `text`. **Output:** none.
+    pub fn float(&mut self, text: String) {
+        self.floats.push((Instant::now(), text));
     }
 
     /// How many players are here. **Inputs:** `self`. **Output:** the count.
@@ -246,8 +285,15 @@ impl WorldView {
         });
         for (at, a) in &order {
             // Feet stand in the middle of the tile, so the head reaches into the one above.
-            let body = square(at.x, at.y).translate(vec2(0.0, -tile * 0.25));
+            let mut body = square(at.x, at.y).translate(vec2(0.0, -tile * 0.25));
             self.tiles.draw_shadow(&painter, body);
+            if a.view.training.is_some() {
+                // Working: bob up and down, each player in a rhythm of their own.
+                let beat = now.duration_since(self.started).as_millis() as i64 / 220;
+                if (beat + a.view.character_id) % 2 == 0 {
+                    body = body.translate(vec2(0.0, -tile / 16.0));
+                }
+            }
             self.sheets
                 .entry(a.view.character_id)
                 .or_insert_with(|| CharacterSheet::new(ui.ctx(), a.view.character_id))
@@ -261,6 +307,20 @@ impl WorldView {
             };
             let top = square(at.x, at.y).center_top() - vec2(0.0, tile * 0.3);
             label(&painter, top, &a.view.name, 13.0, colour);
+        }
+        self.floats.retain(|(t, _)| t.elapsed() < FLOAT_TIME);
+        if let Some(me) = self.avatars.get(&self.me) {
+            let at = me.at(now);
+            let place = square(at.x, at.y);
+            if let Some(text) = prompt(&me.view) {
+                let below = place.center_bottom() + vec2(0.0, tile * 0.6);
+                label(&painter, below, &text, 15.0, theme::GOLD);
+            }
+            for (since, text) in &self.floats {
+                let t = since.elapsed().as_secs_f32() / FLOAT_TIME.as_secs_f32();
+                let above = place.center_top() - vec2(0.0, tile * (0.8 + t));
+                label(&painter, above, text, 15.0, theme::GREEN);
+            }
         }
         ui.ctx().request_repaint();
     }
@@ -340,7 +400,19 @@ mod tests {
             x,
             y,
             dir: Dir::Right,
+            training: None,
         }
+    }
+
+    /// The prompt appears only on training tiles and says what E does there.
+    #[test]
+    fn prompt_names_the_skill() {
+        let (x, y) = town().training_tile(5).unwrap();
+        let mut me = view(x, y);
+        assert_eq!(prompt(&me).unwrap(), "E  Train Mining");
+        me.training = Some(5);
+        assert_eq!(prompt(&me).unwrap(), "E  Stop training Mining");
+        assert_eq!(prompt(&view(x, y + 1)), None);
     }
 
     /// The latest key wins, releasing it returns to the one before, and nothing is sent twice.
