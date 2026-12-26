@@ -169,7 +169,7 @@ pub struct TradeResult {
 }
 
 /// One realm chat message (SPEC Assumption 8).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub message_id: i64,
     pub character_id: i64,
@@ -177,13 +177,6 @@ pub struct ChatMessage {
     pub body: String,
     /// Time sent, `HH:MM:SS` UTC.
     pub time: String,
-}
-
-/// `POST /realms/{realm}/chat` body: speak as one of your characters on that realm.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PostChatRequest {
-    pub character_id: i64,
-    pub body: String,
 }
 
 /// An account as staff see it (Fig 3 "Account" card). The email is always masked.

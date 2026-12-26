@@ -22,6 +22,7 @@ use common::world_msg::{ClientMsg, ServerMsg, TICK_MS};
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
+use crate::chat::store_chat;
 use crate::play::train;
 use crate::realms::load_characters;
 use crate::state::{AppState, RealmHandle};
@@ -172,6 +173,13 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
                 } => {
                     tokio::spawn(run_training(realm.clone(), character_id, skill_id));
                 }
+                Effect::StoreChat(id, body) => {
+                    tokio::spawn(run_chat(realm.clone(), id, body));
+                }
+                Effect::Chat(message) => {
+                    let msg = Outgoing::new(&ServerMsg::Chat { message });
+                    conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
+                }
                 Effect::Refuse(id, text) => tell(&conns, id, &ServerMsg::Notice { text }),
             }
         }
@@ -201,7 +209,7 @@ fn explain(e: &AppError) -> String {
         return e.to_string();
     }
     tracing::warn!(error = %e, "world job failed");
-    "the database is unavailable; trying again".to_string()
+    "the database is unavailable right now".to_string()
 }
 
 /// Commits a training session on the realm primary and reports back to the loop.
@@ -225,6 +233,19 @@ async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16)
         character_id,
         reply,
         input: Input::Trained(character_id, result),
+    };
+    let _ = realm.world.events.send(done).await;
+}
+
+/// Stores a chat message on the realm primary and reports back to the loop.
+///
+/// **Inputs:** `realm`; `character_id` – the speaker; `body`. **Output:** none.
+async fn run_chat(realm: Arc<RealmHandle>, character_id: i64, body: String) {
+    let stored = store_chat(&realm.primary().pool, character_id, &body).await;
+    let done = Event::Done {
+        character_id,
+        reply: None,
+        input: Input::ChatStored(character_id, stored.map_err(|e| explain(&e))),
     };
     let _ = realm.world.events.send(done).await;
 }
@@ -272,6 +293,7 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
             match msg {
                 ClientMsg::Walk { dir } => Some(Input::Walk(character_id, dir)),
                 ClientMsg::Interact => Some(Input::Interact(character_id)),
+                ClientMsg::Chat { body } => Some(Input::Chat(character_id, body)),
                 ClientMsg::Join { .. } => None,
             }
         }
@@ -515,6 +537,22 @@ async fn play(
                 let Ok(msg) = serde_json::from_str(&text) else {
                     return refusal(&AppError::BadRequest("unknown message".into()));
                 };
+                // A mute counts from the very next message, not from the next recheck.
+                if matches!(msg, ClientMsg::Chat { .. }) {
+                    let muted = match authenticate(st, token).await {
+                        Ok(user) => (user.status == "muted").then(|| "you are muted".to_string()),
+                        Err(e) => match refusal(&e) {
+                            Some(msg) => return Some(msg),
+                            None => Some(explain(&e)),
+                        },
+                    };
+                    if let Some(text) = muted {
+                        if !send(ws, Outgoing::new(&ServerMsg::Notice { text })).await {
+                            return None;
+                        }
+                        continue;
+                    }
+                }
                 events.send(Event::Message { character_id, conn, msg }).await.ok()?;
             }
             _ = recheck.tick() => {

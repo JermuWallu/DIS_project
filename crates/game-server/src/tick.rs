@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use common::api::ChatMessage;
 use common::map::{Dir, Map};
 use common::world_msg::{PlayerView, TICK_MS};
 
@@ -36,6 +37,10 @@ pub enum Input {
     Interact(i64),
     /// The database's answer to [`Effect::Train`]: committed, or why not.
     Trained(i64, Result<(), String>),
+    /// A chat message from a player.
+    Chat(i64, String),
+    /// The database's answer to [`Effect::StoreChat`].
+    ChatStored(i64, Result<ChatMessage, String>),
 }
 
 /// Something the loop has to do after a tick.
@@ -47,6 +52,10 @@ pub enum Effect {
     Save(Vec<(i64, i32, i32)>),
     /// Commit one training session, then answer with [`Input::Trained`].
     Train { character_id: i64, skill_id: i16 },
+    /// Store a chat message, then answer with [`Input::ChatStored`].
+    StoreChat(i64, String),
+    /// Send everybody a stored chat message.
+    Chat(ChatMessage),
     /// Tell a player that something was refused, and why.
     Refuse(i64, String),
 }
@@ -168,6 +177,19 @@ impl World {
                         effects.push(Effect::Refuse(id, why));
                     }
                 }
+                false
+            }
+            Input::Chat(id, body) => {
+                if self.players.contains_key(&id) {
+                    effects.push(Effect::StoreChat(id, body));
+                }
+                false
+            }
+            Input::ChatStored(id, stored) => {
+                effects.push(match stored {
+                    Ok(msg) => Effect::Chat(msg),
+                    Err(why) => Effect::Refuse(id, why),
+                });
                 false
             }
         }
@@ -447,5 +469,25 @@ mod tests {
             effects.extend(w.tick(vec![]));
         }
         assert_eq!(trainings(&effects), [(1, 5)], "tries again");
+    }
+
+    /// A message goes to the database first, and everybody gets it once it is stored.
+    #[test]
+    fn chat_is_stored_before_it_is_shown() {
+        let mut w = world_with(1, town().spawn);
+        let effects = w.tick(vec![Input::Chat(1, "hello".into())]);
+        assert_eq!(effects, [Effect::StoreChat(1, "hello".into())]);
+        let msg = ChatMessage {
+            message_id: 9,
+            character_id: 1,
+            character_name: "P1".into(),
+            body: "hello".into(),
+            time: "12:00:00".into(),
+        };
+        let effects = w.tick(vec![Input::ChatStored(1, Ok(msg.clone()))]);
+        assert_eq!(effects, [Effect::Chat(msg)]);
+        let effects = w.tick(vec![Input::ChatStored(1, Err("too long".into()))]);
+        assert_eq!(effects, [Effect::Refuse(1, "too long".into())]);
+        assert!(w.tick(vec![Input::Chat(2, "not here".into())]).is_empty());
     }
 }

@@ -4,9 +4,9 @@
 use common::api::{
     AccountInfo, CharacterInfo, ChatMessage, ClusterGroup, CreateCharacterRequest,
     DeleteAccountResult, EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest,
-    LoginResponse, ModAccount, PostChatRequest, RealmModView, RealmStatus, RegionInfo,
-    RegisterRequest, RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest,
-    TradeRequest, TradeResult, WorldEntity,
+    LoginResponse, ModAccount, RealmModView, RealmStatus, RegionInfo, RegisterRequest,
+    RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest, TradeRequest, TradeResult,
+    WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -247,24 +247,6 @@ impl Api {
         after: i64,
     ) -> Result<Sourced<Vec<ChatMessage>>, String> {
         self.get(&format!("{game}/realms/{realm}/chat?after={after}"))
-    }
-
-    /// Posts a chat message as one of the caller's characters.
-    ///
-    /// **Inputs:** `game`, `realm`, `character_id`, `body`.
-    /// **Output:** the stored message. **Errors:** 400 length, 403 muted.
-    pub fn post_chat(
-        &self,
-        game: &str,
-        realm: &str,
-        character_id: i64,
-        body: &str,
-    ) -> Result<Sourced<ChatMessage>, String> {
-        let req = PostChatRequest {
-            character_id,
-            body: body.to_string(),
-        };
-        self.post(&format!("{game}/realms/{realm}/chat"), &req)
     }
 
     /// Moderator account lookup by nickname prefix (account service, global primary).

@@ -4,7 +4,7 @@
 //! - `GET /realms` – realms of this region with status (Fig 2)
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
 //! - `POST /realms/{realm}/trade` – play (S2); training happens in the 2D world
-//! - `GET|POST /realms/{realm}/chat` – realm chat (SPEC Assumption 8)
+//! - `GET /realms/{realm}/chat` – earlier realm chat (SPEC Assumption 8)
 //! - `GET /realms/{realm}/world` – WebSocket of the 2D world (SPEC Decision 10)
 //! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
 //! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
@@ -44,10 +44,7 @@ pub fn app(state: AppState) -> Router {
             get(realms::my_characters).post(realms::create_character),
         )
         .route("/realms/{realm}/trade", post(play::trade))
-        .route(
-            "/realms/{realm}/chat",
-            get(chat::read_chat).post(chat::post_chat),
-        )
+        .route("/realms/{realm}/chat", get(chat::read_chat))
         .route("/realms/{realm}/world", get(socket::world))
         .route("/mod/accounts/{id}/realms", get(moderation::account_realms))
         .route(

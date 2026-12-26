@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::api::CharacterInfo;
+use common::api::{CharacterInfo, ChatMessage};
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
 use common::map::town;
@@ -289,6 +289,30 @@ impl Player {
             }
         }
         out
+    }
+
+    /// Says something in the realm chat and waits until it is stored and sent to everybody.
+    ///
+    /// **Inputs:** `body`. **Output:** the message as everybody gets it.
+    pub fn say(&self, body: &str) -> ChatMessage {
+        self.send(ClientMsg::Chat { body: body.into() });
+        self.wait_chat(body.trim())
+    }
+
+    /// Waits for a chat message. **Inputs:** `body` – its text. **Output:** the message.
+    pub fn wait_chat(&self, body: &str) -> ChatMessage {
+        match self.wait(|m| matches!(m, ServerMsg::Chat { message } if message.body == body)) {
+            ServerMsg::Chat { message } => message,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Waits for a refusal. **Inputs:** `self`. **Output:** its text.
+    pub fn wait_notice(&self) -> String {
+        match self.wait(|m| matches!(m, ServerMsg::Notice { .. })) {
+            ServerMsg::Notice { text } => text,
+            _ => unreachable!(),
+        }
     }
 
     /// Waits for a committed training session. **Inputs:** `skill`. **Output:** the character.

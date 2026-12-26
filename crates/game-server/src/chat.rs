@@ -1,14 +1,14 @@
 //! Realm chat (SPEC Assumption 8): one chat per realm, stored in that realm's database only
-//! (`chat_message` is fragmented by realm like the other realm data). Clients poll for new
-//! messages with `?after=<last message_id>`.
+//! (`chat_message` is fragmented by realm like the other realm data). Messages are sent and
+//! received through the 2D world's connection; `GET …/chat` returns the earlier ones.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
-use common::api::{ChatMessage, PostChatRequest, Sourced};
+use common::api::{ChatMessage, Sourced};
 use common::error::AppError;
 use common::extract::AuthUser;
 use serde::Deserialize;
+use sqlx::PgPool;
 
 use crate::state::AppState;
 
@@ -18,7 +18,7 @@ pub const MAX_CHAT_CHARS: usize = 200;
 /// Query string of `GET /realms/{realm}/chat`.
 #[derive(Deserialize)]
 pub struct ChatQuery {
-    /// Only messages with a larger id (for polling). Without it, the latest messages.
+    /// Only messages with a larger id (to catch up). Without it, the latest messages.
     after: Option<i64>,
     /// At most this many messages (1–200, default 50).
     limit: Option<i64>,
@@ -90,58 +90,31 @@ pub fn clean_body(body: &str) -> Result<String, AppError> {
     }
 }
 
-/// `POST /realms/{realm}/chat`: posts a message as one of the caller's characters on that realm.
+/// Stores a chat message on the realm primary. The 2D world calls it for a player who is in the
+/// realm and not muted.
 ///
-/// **Inputs:** realm id; JSON [`PostChatRequest`]; bearer token.
-/// **Output:** 201 with the stored message.
-/// **Errors:** 400 empty/too long; 403 muted, or not your character; 404 realm or character
-/// not on this realm.
-pub async fn post_chat(
-    State(st): State<AppState>,
-    Path(realm): Path<String>,
-    user: AuthUser,
-    Json(req): Json<PostChatRequest>,
-) -> Result<(StatusCode, Json<Sourced<ChatMessage>>), AppError> {
-    let body = clean_body(&req.body)?;
-    if user.status == "muted" {
-        return Err(AppError::Forbidden("you are muted".into()));
-    }
-    let primary = st.realm(&realm)?.primary();
-    let owner: Option<i64> =
-        sqlx::query_scalar("SELECT account_id FROM character WHERE character_id = $1")
-            .bind(req.character_id)
-            .fetch_optional(&primary.pool)
-            .await?;
-    match owner {
-        None => {
-            return Err(AppError::NotFound(format!(
-                "character {} is not on this realm",
-                req.character_id
-            )));
-        }
-        Some(o) if o != user.account_id => {
-            return Err(AppError::Forbidden("not your character".into()));
-        }
-        Some(_) => {}
-    }
+/// **Inputs:** `pool` – realm primary; `character_id` – the speaker; `body` – as typed.
+/// **Output:** the stored message.
+/// **Errors:** 400 empty/too long; 404 character not on this realm; 503 realm DB down.
+pub async fn store_chat(
+    pool: &PgPool,
+    character_id: i64,
+    body: &str,
+) -> Result<ChatMessage, AppError> {
+    let body = clean_body(body)?;
     let sql = format!(
-        "WITH m AS (INSERT INTO chat_message (character_id, account_id, body) VALUES ($1, $2, $3)
+        "WITH m AS (INSERT INTO chat_message (character_id, account_id, body)
+                    SELECT character_id, account_id, $2 FROM character WHERE character_id = $1
                     RETURNING *)
          SELECT {CHAT_COLUMNS} FROM m JOIN character c USING (character_id)"
     );
-    let row: ChatRow = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(req.character_id)
-        .bind(user.account_id)
+    let row: Option<ChatRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(character_id)
         .bind(&body)
-        .fetch_one(&primary.pool)
+        .fetch_optional(pool)
         .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(Sourced {
-            source: primary.name,
-            data: to_message(row),
-        }),
-    ))
+    row.map(to_message)
+        .ok_or_else(|| AppError::NotFound(format!("character {character_id} is not on this realm")))
 }
 
 #[cfg(test)]

@@ -157,14 +157,8 @@ async fn failover_keeps_the_realm_playable() {
         assert!(stored >= shown, "round {round}: {stored} < {shown}");
 
         let text = unique("after failover ", 30);
-        let (s, _) = h
-            .post(
-                "/realms/silverpine/chat",
-                &token,
-                json!({"character_id": a, "body": text}),
-            )
-            .await;
-        assert_eq!(s, StatusCode::CREATED, "chat works on the promoted standby");
+        // Panics unless it is stored: chat works on the promoted standby.
+        walker.say(&text);
         let (_, chat) = h.get("/realms/silverpine/chat?limit=10", &token).await;
         assert!(
             chat["data"]

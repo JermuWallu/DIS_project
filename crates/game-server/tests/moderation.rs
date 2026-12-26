@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::auth::Role;
 use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 use support::{start, unique};
 
 /// The view of one realm in a moderator response.
@@ -59,7 +59,7 @@ async fn moderator_reads_come_from_the_realm_replicas() {
 }
 
 /// A chat message reaches the moderator's view through the async replica.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn moderator_sees_new_chat_from_the_replica() {
     let h = start("eu").await;
@@ -67,14 +67,9 @@ async fn moderator_sees_new_chat_from_the_replica() {
     let (player, token) = h.account(Role::Player).await;
     let c = h.character("silverpine", &token).await;
     let text = unique("rude words ", 30);
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/chat",
-            &token,
-            json!({"character_id": c, "body": text}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::CREATED);
+    let speaker = h.enter("silverpine", &token, c);
+    speaker.wait_player(c, |_| true);
+    speaker.say(&text);
 
     let mut seen = false;
     for _ in 0..40 {

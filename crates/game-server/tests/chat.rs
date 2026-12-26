@@ -6,6 +6,8 @@ mod support;
 use std::time::Duration;
 
 use common::auth::Role;
+use common::map::{Dir, town};
+use common::world_msg::{ClientMsg, ServerMsg};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{start, unique};
@@ -23,7 +25,7 @@ fn bodies(body: &Value) -> Vec<String> {
 }
 
 /// A message posted on Silverpine reaches another player on Silverpine and never Ironhollow.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn chat_is_per_realm() {
     let h = start("eu").await;
@@ -39,17 +41,25 @@ async fn chat_is_per_realm() {
         .map(|m| m["message_id"].as_i64().unwrap())
         .unwrap_or(0);
 
+    let b = h.character("silverpine", &bob).await;
+    let (_, carol) = h.account(Role::Player).await;
+    let c = h.character("ironhollow", &carol).await;
+    let speaker = h.enter("silverpine", &alice, a);
+    let listener = h.enter("silverpine", &bob, b);
+    let elsewhere = h.enter("ironhollow", &carol, c);
+    listener.wait_player(a, |_| true);
+    elsewhere.wait_player(c, |_| true);
+
     let text = unique("hello silverpine ", 40);
-    let (s, posted) = h
-        .post(
-            "/realms/silverpine/chat",
-            &alice,
-            json!({"character_id": a, "body": format!("  {text}  ")}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::CREATED, "{posted}");
-    assert_eq!(posted["source"], "silverpine-primary");
-    assert_eq!(posted["data"]["body"], text, "body is trimmed");
+    let said = speaker.say(&format!("  {text}  "));
+    assert_eq!(said.body, text, "body is trimmed");
+    assert_eq!(said.character_id, a);
+    assert_eq!(listener.wait_chat(&text), said);
+    let end = std::time::Instant::now() + Duration::from_millis(800);
+    while std::time::Instant::now() < end {
+        let msg = elsewhere.conn.recv(Duration::from_millis(100));
+        assert!(!matches!(msg, Some(ServerMsg::Chat { .. })), "{msg:?}");
+    }
 
     let (s, after) = h
         .get(&format!("/realms/silverpine/chat?after={last}"), &bob)
@@ -67,69 +77,55 @@ async fn chat_is_per_realm() {
     assert_eq!(leaked, 0);
 }
 
-/// Bodies must be 1–200 characters after trimming; you speak only as your own character.
-#[tokio::test]
+/// Bodies must be 1–200 characters after trimming. You speak only as the character you entered
+/// with, and a character can't enter a realm it doesn't belong to.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn chat_rules() {
     let h = start("eu").await;
     let (_, alice) = h.account(Role::Player).await;
     let (_, bob) = h.account(Role::Player).await;
     let a = h.character("silverpine", &alice).await;
+    let player = h.enter("silverpine", &alice, a);
+    player.wait_player(a, |_| true);
     for bad in ["", "   ", &"x".repeat(201)] {
-        let (s, _) = h
-            .post(
-                "/realms/silverpine/chat",
-                &alice,
-                json!({"character_id": a, "body": bad}),
-            )
-            .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST, "{} chars", bad.len());
+        player.send(ClientMsg::Chat { body: bad.into() });
+        let why = player.wait_notice();
+        assert!(why.contains("1–200"), "{} chars: {why}", bad.len());
     }
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/chat",
-            &alice,
-            json!({"character_id": a, "body": "é".repeat(200)}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::CREATED, "200 characters is allowed");
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/chat",
-            &bob,
-            json!({"character_id": a, "body": "not mine"}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    // A character of another realm can't speak there. Character ids are per realm database, so
-    // the same number on Ironhollow is either nobody's (404) or someone else's character (403).
-    let (s, _) = h
-        .post(
-            "/realms/ironhollow/chat",
-            &alice,
-            json!({"character_id": a, "body": "wrong realm"}),
-        )
-        .await;
+    let longest = unique("é", 40) + &"é".repeat(160);
+    player.say(&longest.chars().take(200).collect::<String>());
+
+    let reason = h.enter("silverpine", &bob, a).wait_closed();
+    assert!(reason.contains("not your character"), "{reason}");
+    // Character ids are per realm database, so the same number on Ironhollow is either nobody's
+    // or someone else's character.
+    let reason = h.enter("ironhollow", &alice, a).wait_closed();
     assert!(
-        s == StatusCode::NOT_FOUND || s == StatusCode::FORBIDDEN,
-        "{s}"
+        reason.contains("not found") || reason.contains("not your character"),
+        "{reason}"
     );
-    let db = h.realm_db("ironhollow").await;
-    let stored: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM chat_message WHERE body = 'wrong realm'")
-            .fetch_one(&db)
-            .await
-            .unwrap();
-    assert_eq!(stored, 0);
+    // The world is the only way to speak: the old HTTP endpoint is gone.
+    let (s, _) = h
+        .post(
+            "/realms/silverpine/chat",
+            &alice,
+            json!({"character_id": a, "body": "over HTTP"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::METHOD_NOT_ALLOWED);
 }
 
-/// A muted player can read chat but not post.
-#[tokio::test]
+/// A player muted while in the world can still walk and read chat, but not speak.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn muted_players_cannot_post() {
     let h = start("eu").await;
     let (id, token) = h.account(Role::Player).await;
     let c = h.character("silverpine", &token).await;
+    let player = h.enter("silverpine", &token, c);
+    player.wait_player(c, |_| true);
+    player.say(&unique("not muted yet ", 40));
     sqlx::query("UPDATE account_profile SET status = 'muted' WHERE account_id = $1")
         .bind(id)
         .execute(&h.global)
@@ -151,14 +147,14 @@ async fn muted_players_cannot_post() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/chat",
-            &token,
-            json!({"character_id": c, "body": "can you hear me"}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
+    player.send(ClientMsg::Chat {
+        body: "can you hear me".into(),
+    });
+    assert!(player.wait_notice().contains("muted"));
+    player.send(ClientMsg::Walk {
+        dir: Some(Dir::Left),
+    });
+    player.wait_player(c, |p| p.x < town().spawn.0);
     let (s, _) = h.get("/realms/silverpine/chat", &token).await;
     assert_eq!(s, StatusCode::OK);
 }

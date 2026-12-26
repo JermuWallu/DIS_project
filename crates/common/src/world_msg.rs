@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::CharacterInfo;
+use crate::api::{CharacterInfo, ChatMessage};
 use crate::map::Dir;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
@@ -23,6 +23,8 @@ pub enum ClientMsg {
     Walk { dir: Option<Dir> },
     /// The action key: starts or stops what can be done on this tile (training).
     Interact,
+    /// Say something to everybody in the realm (1–200 characters).
+    Chat { body: String },
 }
 
 /// One player as everybody in the realm sees it.
@@ -60,6 +62,8 @@ pub enum ServerMsg {
         /// Database node that committed it.
         source: String,
     },
+    /// Somebody said something; it is stored in the realm database.
+    Chat { message: ChatMessage },
     /// An input was refused or could not be saved.
     Notice { text: String },
     /// The session has ended and the client must not reconnect by itself.

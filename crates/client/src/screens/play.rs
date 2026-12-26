@@ -1,8 +1,9 @@
 //! In-world screen (SPEC S2, Decision 10): the 2D town, and beside it the character sheet with
-//! skills, a gold *trade* form and the realm chat (polled every 2 s).
+//! skills, a gold *trade* form and the realm chat.
+//! Chat goes through the world connection; earlier messages are read once on entering.
 //! Every write goes to the realm primary; the badge shows which node answered.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use common::api::{CharacterInfo, ChatMessage, Sourced, TradeResult};
 use common::game::{MAX_LEVEL, xp_for_level};
@@ -35,13 +36,11 @@ pub struct PlayScreen {
     chat: Vec<ChatMessage>,
     chat_source: String,
     chat_input: String,
-    last_chat_poll: Option<Instant>,
+    /// Put the cursor into the chat field (Enter was pressed in the town).
+    focus_chat: bool,
     t_chat_read: Option<Task<Sourced<Vec<ChatMessage>>>>,
-    t_chat_post: Option<Task<Sourced<ChatMessage>>>,
 }
 
-/// How often the chat is polled.
-const CHAT_POLL: Duration = Duration::from_secs(2);
 /// Messages kept on screen.
 const CHAT_KEEP: usize = 100;
 
@@ -79,9 +78,8 @@ impl PlayScreen {
             chat: Vec::new(),
             chat_source: String::new(),
             chat_input: String::new(),
-            last_chat_poll: None,
+            focus_chat: false,
             t_chat_read: None,
-            t_chat_post: None,
         }
     }
 
@@ -122,27 +120,6 @@ impl PlayScreen {
                 Err(e) => self.chat_source = format!("chat unavailable: {e}"),
             }
         }
-        if let Some(r) = take(&mut self.t_chat_post) {
-            match r {
-                Ok(m) => {
-                    self.chat_input.clear();
-                    self.add_messages(vec![m.data]);
-                }
-                Err(e) => self.message = Some((true, e)),
-            }
-        }
-        let due = self.last_chat_poll.is_none_or(|t| t.elapsed() >= CHAT_POLL);
-        if due && self.t_chat_read.is_none() {
-            self.last_chat_poll = Some(Instant::now());
-            let after = self.chat.last().map_or(0, |m| m.message_id);
-            let (a, game, realm) = (
-                api.clone(),
-                self.world.game.clone(),
-                self.world.realm_id.clone(),
-            );
-            self.t_chat_read = Some(Task::spawn(ctx, move || a.read_chat(&game, &realm, after)));
-        }
-        ctx.request_repaint_after(CHAT_POLL);
         if let Some(Ok(list)) = take(&mut self.t_reload)
             && let Some(c) = list
                 .data
@@ -154,16 +131,30 @@ impl PlayScreen {
         }
     }
 
+    /// Reads the messages since the last one shown, after entering or reconnecting.
+    ///
+    /// **Inputs:** `ctx`, `api`. **Output:** none.
+    fn catch_up_chat(&mut self, ctx: &egui::Context, api: &Api) {
+        let after = self.chat.last().map_or(0, |m| m.message_id);
+        let (a, game, realm) = (
+            api.clone(),
+            self.world.game.clone(),
+            self.world.realm_id.clone(),
+        );
+        self.t_chat_read = Some(Task::spawn(ctx, move || a.read_chat(&game, &realm, after)));
+    }
+
     /// Takes messages from the world connection and sends the walking keys.
     ///
-    /// **Inputs:** `ctx`. **Output:** none.
-    fn play(&mut self, ctx: &egui::Context) {
+    /// **Inputs:** `ctx`, `api`. **Output:** none.
+    fn play(&mut self, ctx: &egui::Context, api: &Api) {
         while let Some(msg) = self.conn.try_recv() {
             match msg {
                 ServerMsg::Welcome {
                     character, source, ..
                 } => {
                     self.keys.reset();
+                    self.catch_up_chat(ctx, api);
                     self.world.character = *character;
                     self.source = source;
                 }
@@ -179,6 +170,10 @@ impl PlayScreen {
                     self.source = source;
                     self.message = None;
                 }
+                ServerMsg::Chat { message } => {
+                    self.view.say(message.character_id, &message.body);
+                    self.add_messages(vec![message]);
+                }
                 ServerMsg::Notice { text } => self.message = Some((true, text)),
                 ServerMsg::Players { players, .. } => self.view.update(players, Instant::now()),
                 ServerMsg::Closed { reason } => self.closed = Some(reason),
@@ -190,6 +185,10 @@ impl PlayScreen {
         }
         if action_pressed(ctx) {
             self.conn.send(ClientMsg::Interact);
+        }
+        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter && !ctx.egui_wants_keyboard_input() {
+            self.focus_chat = true;
         }
     }
 
@@ -211,9 +210,15 @@ impl PlayScreen {
     ///
     /// **Inputs:** `msgs` – oldest first. **Output:** none.
     fn add_messages(&mut self, msgs: Vec<ChatMessage>) {
-        let last = self.chat.last().map_or(0, |m| m.message_id);
-        self.chat
-            .extend(msgs.into_iter().filter(|m| m.message_id > last));
+        // Live messages and the ones read on entering can overlap, in any order.
+        for m in msgs {
+            if let Err(i) = self
+                .chat
+                .binary_search_by_key(&m.message_id, |c| c.message_id)
+            {
+                self.chat.insert(i, m);
+            }
+        }
         if self.chat.len() > CHAT_KEEP {
             self.chat.drain(..self.chat.len() - CHAT_KEEP);
         }
@@ -221,8 +226,8 @@ impl PlayScreen {
 
     /// Draws the realm chat panel.
     ///
-    /// **Inputs:** `ui`, `ctx`, `api`. **Output:** none.
-    fn chat_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, api: &Api) {
+    /// **Inputs:** `ui`. **Output:** none.
+    fn chat_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(theme::section(&format!(
                 "💬 {} chat",
@@ -251,26 +256,19 @@ impl PlayScreen {
         ui.horizontal(|ui| {
             let input = ui.add(
                 egui::TextEdit::singleline(&mut self.chat_input)
-                    .hint_text("Say something (max 200 characters)")
+                    .hint_text("Enter: say something")
                     .char_limit(200)
                     .desired_width(250.0),
             );
-            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let busy = self.t_chat_post.is_some();
-            if (ui.add_enabled(!busy, egui::Button::new("Send")).clicked() || enter)
-                && !busy
-                && !self.chat_input.trim().is_empty()
-            {
-                let (a, game, realm) = (
-                    api.clone(),
-                    self.world.game.clone(),
-                    self.world.realm_id.clone(),
-                );
-                let (id, body) = (self.world.character.character_id, self.chat_input.clone());
-                self.t_chat_post = Some(Task::spawn(ctx, move || {
-                    a.post_chat(&game, &realm, id, &body)
-                }));
+            if std::mem::take(&mut self.focus_chat) {
                 input.request_focus();
+            }
+            // Enter sends and hands the keyboard back to walking.
+            let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let send = ui.button("Send").clicked() || enter;
+            if send && !self.chat_input.trim().is_empty() {
+                let body = std::mem::take(&mut self.chat_input);
+                self.conn.send(ClientMsg::Chat { body });
             }
         });
     }
@@ -293,7 +291,7 @@ impl PlayScreen {
     pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, api);
-        self.play(&ctx);
+        self.play(&ctx, api);
         egui::Panel::right("sheet")
             .exact_size(PANEL)
             .resizable(false)
@@ -408,6 +406,6 @@ impl PlayScreen {
             }
         });
         ui.add_space(8.0);
-        theme::card(ui, |ui| self.chat_panel(ui, ctx, api));
+        theme::card(ui, |ui| self.chat_panel(ui));
     }
 }

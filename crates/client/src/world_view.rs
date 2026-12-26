@@ -120,6 +120,23 @@ fn prompt(me: &PlayerView) -> Option<String> {
 /// How long a text floats above the player.
 const FLOAT_TIME: Duration = Duration::from_millis(1600);
 
+/// How long a speech bubble stays.
+const BUBBLE_TIME: Duration = Duration::from_secs(6);
+
+/// Most characters of a message shown in a bubble; the chat panel has the rest.
+const BUBBLE_CHARS: usize = 90;
+
+/// The text of a speech bubble: long messages are cut.
+///
+/// **Inputs:** `body`. **Output:** at most [`BUBBLE_CHARS`] characters, plus an ellipsis.
+fn bubble_text(body: &str) -> String {
+    let mut text: String = body.chars().take(BUBBLE_CHARS).collect();
+    if body.chars().count() > BUBBLE_CHARS {
+        text.push('…');
+    }
+    text
+}
+
 /// A player on screen.
 struct Avatar {
     view: PlayerView,
@@ -157,6 +174,8 @@ pub struct WorldView {
     tiles: TileSet,
     sheets: HashMap<i64, CharacterSheet>,
     started: Instant,
+    /// What players said last, by character.
+    said: HashMap<i64, (Instant, String)>,
     /// Texts rising above the player's own character, e.g. "+150 Mining".
     floats: Vec<(Instant, String)>,
 }
@@ -170,6 +189,7 @@ impl WorldView {
             tiles: TileSet::new(ctx),
             sheets: HashMap::new(),
             started: Instant::now(),
+            said: HashMap::new(),
             floats: Vec::new(),
         }
     }
@@ -214,6 +234,11 @@ impl WorldView {
     /// Lets a text rise above the player's own character. **Inputs:** `text`. **Output:** none.
     pub fn float(&mut self, text: String) {
         self.floats.push((Instant::now(), text));
+    }
+
+    /// Shows what a player said in a bubble. **Inputs:** `id`, `body`. **Output:** none.
+    pub fn say(&mut self, id: i64, body: &str) {
+        self.said.insert(id, (Instant::now(), bubble_text(body)));
     }
 
     /// How many players are here. **Inputs:** `self`. **Output:** the count.
@@ -308,6 +333,13 @@ impl WorldView {
             let top = square(at.x, at.y).center_top() - vec2(0.0, tile * 0.3);
             label(&painter, top, &a.view.name, 13.0, colour);
         }
+        self.said.retain(|_, (t, _)| t.elapsed() < BUBBLE_TIME);
+        for (at, a) in &order {
+            if let Some((_, text)) = self.said.get(&a.view.character_id) {
+                let above = square(at.x, at.y).center_top() - vec2(0.0, tile * 0.3 + 20.0);
+                bubble(&painter, above, text);
+            }
+        }
         self.floats.retain(|(t, _)| t.elapsed() < FLOAT_TIME);
         if let Some(me) = self.avatars.get(&self.me) {
             let at = me.at(now);
@@ -366,6 +398,26 @@ fn camera(eye: Pos2, view: Vec2, map: Vec2) -> Pos2 {
     pos2(axis(eye.x, view.x, map.x), axis(eye.y, view.y, map.y))
 }
 
+/// Draws a speech bubble. **Inputs:** `painter`; `tip` – where it points; `text`. **Output:** none.
+fn bubble(painter: &egui::Painter, tip: Pos2, text: &str) {
+    let ink = Color32::from_rgb(0x22, 0x20, 0x2C);
+    let paper = Color32::from_rgb(0xFB, 0xFA, 0xF2);
+    let galley = painter.layout(text.to_string(), FontId::proportional(14.0), ink, 190.0);
+    let bottom = tip - vec2(0.0, 7.0);
+    let text_rect = Align2::CENTER_BOTTOM.anchor_size(bottom - vec2(0.0, 5.0), galley.size());
+    let rect = text_rect.expand2(vec2(8.0, 5.0));
+    painter.rect(rect, 6.0, paper, (1.5, ink), egui::StrokeKind::Outside);
+    let (l, r) = (bottom - vec2(5.0, 0.5), bottom + vec2(5.0, -0.5));
+    painter.add(egui::Shape::convex_polygon(
+        vec![l, r, tip],
+        paper,
+        (0.0, ink),
+    ));
+    painter.line_segment([l, tip], (1.5, ink));
+    painter.line_segment([r, tip], (1.5, ink));
+    painter.galley(text_rect.min, galley, ink);
+}
+
 /// Writes text with a dark plate behind it, so it is readable on any tile.
 ///
 /// **Inputs:** `painter`; `bottom` – centre of the text's lower edge; `text`; `size`; `colour`.
@@ -413,6 +465,16 @@ mod tests {
         me.training = Some(5);
         assert_eq!(prompt(&me).unwrap(), "E  Stop training Mining");
         assert_eq!(prompt(&view(x, y + 1)), None);
+    }
+
+    /// Bubbles cut long messages by characters, not bytes.
+    #[test]
+    fn bubbles_are_short() {
+        assert_eq!(bubble_text("give me money"), "give me money");
+        assert_eq!(
+            bubble_text(&"é".repeat(200)).chars().count(),
+            BUBBLE_CHARS + 1
+        );
     }
 
     /// The latest key wins, releasing it returns to the one before, and nothing is sent twice.

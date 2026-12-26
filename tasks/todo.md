@@ -84,9 +84,9 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] a training tile shows "E  Train Mining"; E starts it, XP comes every 2 s, walking or E stops it
   - [x] the server refuses to train on any other tile; the old HTTP train endpoint is removed so the check can't be bypassed
   - [x] XP, gold and level match the database; training resumes after a Silverpine failover
-- [ ] **Task 16: Chat in the world (S)** **Verify:** existing chat tests, adapted to the world connection **Depends on:** 14
-  - [ ] messages go through the tick loop and show beside the map and as speech bubbles; WASD and E don't act while typing
-  - [ ] length, ownership and mute rules still hold
+- [x] **Task 16: Chat in the world (S)** **Verify:** existing chat tests, adapted to the world connection **Depends on:** 14
+  - [x] messages go through the tick loop and show beside the map and as speech bubbles; WASD and E don't act while typing
+  - [x] length, ownership and mute rules still hold
 - [ ] **Task 17: Click a player to inspect or trade (M)** **Verify:** test that inspect returns nothing else; existing trade tests; manual trade between two clients **Depends on:** 14
   - [ ] clicking a player offers *Inspect* (name, guild and total level only: Part 1 lets players see "limited info") and *Trade*
   - [ ] Trade goes through the tick loop and uses the existing ordered-lock transaction with retry; both see their new gold right after the commit
