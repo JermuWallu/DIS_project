@@ -19,9 +19,6 @@ use sqlx::PgPool;
 use tools::mockgen::{RealmData, Sizes, World, generate};
 use tracing::info;
 
-/// Password shared by every seeded account; documented in the README for the demo.
-const DEMO_PASSWORD: &str = "woah-demo";
-
 /// Command-line options.
 #[derive(Parser, Debug)]
 #[command(about = "Fill the WOAH databases with deterministic mock data")]
@@ -33,7 +30,7 @@ struct Args {
     #[arg(long, default_value_t = Sizes::default().accounts)]
     accounts: usize,
     /// RNG seed; the same seed always gives the same data.
-    #[arg(long, default_value_t = 42)]
+    #[arg(long, default_value_t = tools::DEFAULT_SEED)]
     seed: u64,
 }
 
@@ -284,7 +281,7 @@ async fn main() -> anyhow::Result<()> {
         ..Sizes::default()
     };
     let world = generate(&topo, sizes, args.seed);
-    let hash = hash_password(DEMO_PASSWORD).map_err(anyhow::Error::msg)?;
+    let hash = hash_password(tools::DEMO_PASSWORD).map_err(anyhow::Error::msg)?;
 
     seed_global(&global, &world, &hash)
         .await

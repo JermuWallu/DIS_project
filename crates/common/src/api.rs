@@ -57,6 +57,25 @@ pub struct RegionInfo {
     pub realms: Vec<RealmInfo>,
 }
 
+impl RegionInfo {
+    /// The base URL of the region's game server: the region's own host if it has one, otherwise
+    /// the account service's host; always the region's port.
+    ///
+    /// **Inputs:** `account_url` – e.g. `http://192.168.1.50:8080`.
+    /// **Output:** e.g. `http://192.168.1.50:8081`.
+    pub fn game_url(&self, account_url: &str) -> String {
+        let host = account_url.rsplit_once(':').map_or(account_url, |(h, _)| h);
+        match &self.game_server_host {
+            // Keep the scheme of the account URL, swap in the region's own host.
+            Some(h) => {
+                let scheme = host.split_once("://").map_or("http", |(s, _)| s);
+                format!("{scheme}://{h}:{}", self.game_server_port)
+            }
+            None => format!("{host}:{}", self.game_server_port),
+        }
+    }
+}
+
 /// Every error response: `{"error": "..."}`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ErrorBody {

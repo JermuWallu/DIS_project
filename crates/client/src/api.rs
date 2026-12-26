@@ -44,24 +44,11 @@ impl Api {
         self.token = None;
     }
 
-    /// The base URL of a region's game server: the region's own host if the account service
-    /// names one, otherwise the account service's host; always the region's port.
+    /// The base URL of a region's game server, see [`RegionInfo::game_url`].
     ///
     /// **Inputs:** `region`. **Output:** e.g. `http://192.168.1.50:8081`.
     pub fn game_url(&self, region: &RegionInfo) -> String {
-        let host = self
-            .account_url
-            .rsplit_once(':')
-            .map(|(h, _)| h)
-            .unwrap_or(&self.account_url);
-        match &region.game_server_host {
-            // Keep the scheme of the account URL, swap in the region's own host.
-            Some(h) => {
-                let scheme = host.split_once("://").map_or("http", |(s, _)| s);
-                format!("{scheme}://{h}:{}", region.game_server_port)
-            }
-            None => format!("{host}:{}", region.game_server_port),
-        }
+        region.game_url(&self.account_url)
     }
 
     /// Adds the bearer token (if any) and sends a request, decoding JSON or the error body.

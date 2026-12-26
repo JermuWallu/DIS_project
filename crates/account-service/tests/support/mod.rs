@@ -4,6 +4,7 @@
 //! database stack. Tests create their own accounts, so seeded accounts are only read.
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use account_service::{AppState, app};
@@ -60,7 +61,10 @@ pub fn unique_nick(prefix: &str) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    format!("{prefix}{:x}", nanos % 0xfff_ffff_ffff)
+    // Tests run in parallel and can read the same clock value, so add a counter.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed) % 0x100;
+    format!("{prefix}{n:02x}{:x}", nanos / 1000 % 0xff_ffff_ffff)
 }
 
 impl Harness {

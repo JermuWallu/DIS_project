@@ -120,6 +120,9 @@ fn prompt(me: &PlayerView) -> Option<String> {
 /// How long a text floats above the player.
 const FLOAT_TIME: Duration = Duration::from_millis(1600);
 
+/// Time between two such texts.
+const FLOAT_GAP: Duration = Duration::from_millis(70);
+
 /// How long a speech bubble stays.
 const BUBBLE_TIME: Duration = Duration::from_secs(6);
 
@@ -236,7 +239,10 @@ impl WorldView {
 
     /// Lets a text rise above the player's own character. **Inputs:** `text`. **Output:** none.
     pub fn float(&mut self, text: String) {
-        self.floats.push((Instant::now(), text));
+        // In a rush they rise one after the other, like coins.
+        let next = self.floats.last().map(|(t, _)| *t + FLOAT_GAP);
+        let start = next.unwrap_or_else(Instant::now).max(Instant::now());
+        self.floats.push((start, text));
         self.floated += 1;
     }
 
@@ -320,8 +326,11 @@ impl WorldView {
         }
 
         // From back to front, with the own character last among those on the same row.
-        let mut order: Vec<(Pos2, &Avatar)> =
-            self.avatars.values().map(|a| (a.at(now), a)).collect();
+        let mut order: Vec<(Pos2, &Avatar)> = self
+            .avatars
+            .values()
+            .map(|a| (a.at(now) + aside(a, self.me), a))
+            .collect();
         order.sort_by(|(p, a), (q, b)| {
             let key = |p: &Pos2, a: &Avatar| (p.y, a.view.character_id == self.me);
             key(p, a).partial_cmp(&key(q, b)).expect("no NaN positions")
@@ -380,11 +389,14 @@ impl WorldView {
             }
             let first = self.floated - self.floats.len();
             for (i, (since, text)) in self.floats.iter().enumerate() {
+                if *since > now {
+                    break;
+                }
                 let t = since.elapsed().as_secs_f32() / FLOAT_TIME.as_secs_f32();
                 // One alone rises straight up; in a rush they fan out.
                 let fan = [0.0, -1.6, 1.6, -0.8, 0.8][(first + i) % 5];
                 let fan = if self.floats.len() > 1 { fan } else { 0.0 };
-                let above = place.center_top() + vec2(fan, -0.8 - 1.4 * t) * tile;
+                let above = place.center_top() + vec2(fan, -0.8 - 2.4 * t) * tile;
                 label(&painter, above, text, 15.0, theme::GREEN);
             }
         }
@@ -415,6 +427,18 @@ fn side(rect: Rect, d: Dir, width: f32) -> Rect {
         Dir::Left => rect.with_max_x(rect.min.x + width),
         Dir::Right => rect.with_min_x(rect.max.x - width),
     }
+}
+
+/// Everybody but the own player is drawn slightly off the middle of the tile, always the same way,
+/// so that players on one tile don't hide each other completely.
+///
+/// **Inputs:** `a`; `me` – the own character. **Output:** the offset in tiles.
+fn aside(a: &Avatar, me: i64) -> Vec2 {
+    let id = a.view.character_id;
+    if id == me {
+        return Vec2::ZERO;
+    }
+    vec2((id % 5 - 2) as f32 * 0.11, (id / 5 % 3 - 1) as f32 * 0.09)
 }
 
 /// Where the top left corner of the screen is on the map: the player in the middle, but never

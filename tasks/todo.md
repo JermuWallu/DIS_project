@@ -91,10 +91,10 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] clicking a player offers *Inspect* (name, guild and total level only: Part 1 lets players see "limited info") and *Trade*
   - [x] Trade goes through the tick loop and uses the existing ordered-lock transaction with retry; both see their new gold right after the commit
   - [x] a side panel shows your own gold, level and skills
-- [ ] **Task 18: The crowd (M)** **Verify:** integration test with 30 players and one request; tick time stays under 200 ms **Depends on:** 15, 16, 17
-  - [ ] `scripts/crowd.sh silverpine --count 30` logs in seeded players over the normal API and WebSocket, with no database access; they wander and train until it is stopped
-  - [ ] when a player writes "give me money", every one of them trades 10–100 gold to that player
-  - [ ] total gold is the same before and after, with 30 trades landing on one character at once
+- [x] **Task 18: The crowd (M)** **Verify:** integration test with 30 players and one request; tick time stays under 200 ms **Depends on:** 15, 16, 17
+  - [x] `scripts/crowd.sh silverpine --count 30` logs in seeded players over the normal API and WebSocket, with no database access; they wander and train until it is stopped
+  - [x] when a player writes "give me money", every one of them trades 10–100 gold to that player
+  - [x] total gold is the same before and after, with 30 trades landing on one character at once
 - [ ] **Checkpoint E: the game**
   - [ ] full suite passes, including failover
   - [ ] you play it locally with the crowd and tell me what to change

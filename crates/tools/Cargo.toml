@@ -1,6 +1,6 @@
 [package]
 name = "tools"
-description = "Command-line tools: patch_static, seed, demo_trades, orphan_check."
+description = "Command-line tools: patch_static, seed, demo_trades, orphan_check, crowd."
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -11,10 +11,13 @@ game-server = { path = "../game-server" }
 anyhow.workspace = true
 clap.workspace = true
 rand.workspace = true
+reqwest.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+account-service = { path = "../account-service" }
+axum.workspace = true
 tokio.workspace = true
