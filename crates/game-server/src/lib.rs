@@ -20,6 +20,7 @@ pub mod leaderboard;
 pub mod moderation;
 pub mod play;
 pub mod realms;
+pub mod saves;
 pub mod social;
 pub mod socket;
 pub mod state;

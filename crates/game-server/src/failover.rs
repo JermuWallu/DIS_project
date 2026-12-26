@@ -10,6 +10,9 @@
 //! primary that is started again (e.g. by `docker compose up`) is writable but on the old timeline,
 //! missing every write since the failover.
 //!
+//! The checks have connections of their own: while the *standby* is away every commit waits for it,
+//! and a primary whose other connections are all taken by waiting commits is not dead.
+//!
 //! When the realm has been rebuilt (`scripts/reset_realm.sh`: the configured primary is writable
 //! again and the standby follows it), the monitor switches back to the configured primary.
 //!
@@ -52,7 +55,7 @@ pub async fn probe(pool: &PgPool) -> Option<bool> {
 /// **Inputs:** `h` – the realm. **Output:** `true` if the realm now runs on the standby.
 pub async fn fail_over(h: &RealmHandle) -> bool {
     let realm = &h.realm.id;
-    match probe(&h.standby).await {
+    match probe(&h.check_standby).await {
         None => {
             tracing::error!(%realm, "primary and standby are both down; cannot fail over");
             return false;
@@ -70,12 +73,12 @@ pub async fn fail_over(h: &RealmHandle) -> bool {
         Some(false) => tracing::info!(%realm, "standby is already promoted"),
     }
     for _ in 0..60 {
-        if probe(&h.standby).await == Some(false) {
+        if probe(&h.check_standby).await == Some(false) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    if probe(&h.standby).await != Some(false) {
+    if probe(&h.check_standby).await != Some(false) {
         tracing::error!(%realm, "standby did not leave recovery");
         return false;
     }
@@ -99,7 +102,9 @@ pub async fn fail_over(h: &RealmHandle) -> bool {
 pub async fn check_realm(h: &RealmHandle) {
     if h.is_failed_over() {
         // Rebuilt by reset_realm.sh: the configured primary is writable and the standby follows.
-        if probe(&h.original().pool).await == Some(false) && probe(&h.standby).await == Some(true) {
+        if probe(&h.check_primary).await == Some(false)
+            && probe(&h.check_standby).await == Some(true)
+        {
             h.switch_to_original();
             tracing::info!(realm = %h.realm.id, "realm rebuilt; back on the configured primary");
         }
@@ -107,12 +112,12 @@ pub async fn check_realm(h: &RealmHandle) {
     }
     // A standby that is not in recovery was promoted (by us before a restart, or by another
     // server): it has the newest data, even if the old primary is running again.
-    if probe(&h.standby).await == Some(false) {
+    if probe(&h.check_standby).await == Some(false) {
         tracing::warn!(realm = %h.realm.id, "standby is already promoted; using it");
         fail_over(h).await;
         return;
     }
-    if probe(&h.primary().pool).await == Some(false) {
+    if probe(h.primary_checks()).await == Some(false) {
         h.failures.store(0, Ordering::SeqCst);
         return;
     }
@@ -194,9 +199,9 @@ pub async fn realm_group(st: &AppState, h: &RealmHandle) -> ClusterGroup {
     let current = h.primary();
     // At the same time: a node that is down only answers by timing out.
     let (repl, p, s, r) = tokio::join!(
-        replication(&st.topo, &current.pool),
-        probe(&h.original().pool),
-        probe(&h.standby),
+        replication(&st.topo, h.primary_checks()),
+        probe(&h.check_primary),
+        probe(&h.check_standby),
         probe(&h.replica),
     );
     let role_of = |service: &str, configured: &str, state: Option<bool>| {

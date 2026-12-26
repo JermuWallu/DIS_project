@@ -58,6 +58,13 @@ pub struct PrimaryNode {
     pub name: String,
 }
 
+/// Connections to each node of a realm that can be the primary. Enough for everybody in a full
+/// town to have a save waiting at once, e.g. while the synchronous standby is away.
+const REALM_CONNECTIONS: u32 = 30;
+
+/// Connections per node that are kept for looking at its state.
+const CHECK_CONNECTIONS: u32 = 3;
+
 /// Everything the server knows about one realm.
 pub struct RealmHandle {
     pub realm: Realm,
@@ -66,6 +73,11 @@ pub struct RealmHandle {
     original: PrimaryNode,
     /// Pool on the synchronous standby (the failover target).
     pub standby: PgPool,
+    /// Separate pools on the configured primary and on the standby for the failover monitor and the
+    /// cluster status. When saves wait for the synchronous standby they can use up the other
+    /// pool, and a primary that is only waiting must not look dead.
+    pub check_primary: PgPool,
+    pub check_standby: PgPool,
     /// Pool on the asynchronous replica (moderator reads, Part 1 Table 4).
     pub replica: PgPool,
     /// Set once the standby has been promoted.
@@ -105,11 +117,27 @@ impl RealmHandle {
         self.failures.store(0, Ordering::SeqCst);
     }
 
-    /// The configured primary (whether or not it is currently used).
+    /// The nodes that have a transaction on disk when its commit returns: the primary, and the
+    /// standby as long as it follows synchronously.
     ///
-    /// **Inputs:** `self`. **Output:** the node.
-    pub fn original(&self) -> &PrimaryNode {
-        &self.original
+    /// **Inputs:** `primary` – node that ran the transaction. **Output:** their names.
+    pub fn confirming_nodes(&self, primary: &str) -> Vec<String> {
+        let mut nodes = vec![primary.to_string()];
+        if primary == self.original.name {
+            nodes.push(self.realm.standby.service.clone());
+        }
+        nodes
+    }
+
+    /// Pool on the current primary for looking at its state.
+    ///
+    /// **Inputs:** `self`. **Output:** the pool.
+    pub fn primary_checks(&self) -> &PgPool {
+        if self.is_failed_over() {
+            &self.check_standby
+        } else {
+            &self.check_primary
+        }
     }
 
     /// Whether the realm runs on its promoted standby.
@@ -156,14 +184,16 @@ impl AppState {
         let mut realms = BTreeMap::new();
         for realm in &region.realms {
             let original = PrimaryNode {
-                pool: connect_lazy(&realm.primary, 20)?,
+                pool: connect_lazy(&realm.primary, REALM_CONNECTIONS)?,
                 name: realm.primary.service.clone(),
             };
             let handle = RealmHandle {
                 primary: RwLock::new(original.clone()),
                 original,
                 failures: AtomicU32::new(0),
-                standby: connect_lazy(&realm.standby, 20)?,
+                standby: connect_lazy(&realm.standby, REALM_CONNECTIONS)?,
+                check_primary: connect_lazy(&realm.primary, CHECK_CONNECTIONS)?,
+                check_standby: connect_lazy(&realm.standby, CHECK_CONNECTIONS)?,
                 replica: connect_lazy(&realm.replica, 5)?,
                 failed_over: AtomicBool::new(false),
                 world: WorldHandle::new(),

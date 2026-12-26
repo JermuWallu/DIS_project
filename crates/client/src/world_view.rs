@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::map::{Dir, Tile, town};
 use common::static_data::skill;
-use common::world_msg::{PlayerView, TICK_MS};
+use common::world_msg::{PlayerView, SaveKind, SaveState, TICK_MS};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::crystals::{CRYSTAL_KEY, Crystals};
@@ -264,6 +264,18 @@ impl WorldView {
         self.floated += 1;
     }
 
+    /// Takes over news about a save, for the sparks.
+    ///
+    /// **Inputs:** `id` – of the save; `by` – character; `kind`, `state`. **Output:** none.
+    pub fn save(&mut self, id: u64, by: i64, kind: SaveKind, state: &SaveState) {
+        let from = self.avatars.get(&by).map(|a| a.at(Instant::now()));
+        self.crystals
+            .save(id, from.map(|p| p + vec2(0.5, 0.2)), state);
+        if by == self.me {
+            self.crystals.remember_own(kind, state);
+        }
+    }
+
     /// Shows what a player said in a bubble. **Inputs:** `id`, `body`. **Output:** none.
     pub fn say(&mut self, id: i64, body: &str) {
         self.said.insert(id, (Instant::now(), bubble_text(body)));
@@ -343,15 +355,22 @@ impl WorldView {
             }
         }
 
-        // From back to front, with the own character last among those on the same row.
+        // From back to front, with the own character in front of those on the same row.
         let mut order: Vec<(Pos2, &Avatar)> = self
             .avatars
             .values()
             .map(|a| (a.at(now) + aside(a, self.me), a))
             .collect();
         order.sort_by(|(p, a), (q, b)| {
-            let key = |p: &Pos2, a: &Avatar| (p.y, a.view.character_id == self.me);
-            key(p, a).partial_cmp(&key(q, b)).expect("no NaN positions")
+            // More than the others are moved by `aside`.
+            let own = |a: &Avatar| {
+                if a.view.character_id == self.me {
+                    0.1
+                } else {
+                    0.0
+                }
+            };
+            (p.y + own(a)).total_cmp(&(q.y + own(b)))
         });
         let pointer = response
             .interact_pointer_pos()
@@ -390,6 +409,8 @@ impl WorldView {
         for (place, i) in crystals {
             self.crystals.draw(&painter, i, base(place));
         }
+        self.crystals
+            .draw_sparks(&painter, |p| corner(p.x, p.y), tile);
         for (at, a) in &order {
             let colour = if a.view.character_id == self.me {
                 theme::GOLD

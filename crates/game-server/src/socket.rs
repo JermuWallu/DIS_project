@@ -7,8 +7,9 @@
 //! - **one saver per realm** writes positions to the realm primary, and keeps them for later while
 //!   the database is down.
 //!
-//! Admins also get the state of the realm's databases ([`ServerMsg::Cluster`]), and nobody else
-//! does. While no admin is here, it isn't even read.
+//! Admins also get the state of the realm's databases ([`ServerMsg::Cluster`]) and the progress of
+//! every save ([`ServerMsg::Save`]), and nobody else does. While no admin is here, it isn't even
+//! read.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -18,12 +19,11 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
-use common::api::ClusterGroup;
 use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
-use common::world_msg::{ClientMsg, ServerMsg, TICK_MS};
+use common::world_msg::{ClientMsg, SaveKind, ServerMsg, TICK_MS};
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
@@ -31,6 +31,7 @@ use crate::chat::store_chat;
 use crate::failover::realm_group;
 use crate::play::{Trade, TradeMode, trade_with_retry, train};
 use crate::realms::{load_characters, public_character};
+use crate::saves::Save;
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
 
@@ -74,7 +75,7 @@ impl Outgoing {
 }
 
 /// One player's connection as the loop sees it.
-struct Conn {
+pub(crate) struct Conn {
     /// Tells connections of the same character apart.
     id: u64,
     out: mpsc::Sender<Outgoing>,
@@ -82,8 +83,8 @@ struct Conn {
     admin: bool,
 }
 
-/// What connection tasks send to the loop.
-enum Event {
+/// What connection tasks and database jobs send to the loop.
+pub(crate) enum Event {
     Enter {
         player: NewPlayer,
         conn: Conn,
@@ -106,8 +107,8 @@ enum Event {
         /// For the rules, if they have to know.
         input: Option<Input>,
     },
-    /// The state of the realm's databases, for admins.
-    Cluster(ClusterGroup),
+    /// News about the realm's databases, for admins only.
+    Admins(ServerMsg),
 }
 
 /// A realm's way into its world loop.
@@ -130,6 +131,16 @@ impl WorldHandle {
             inbox: Mutex::new(Some(inbox)),
             admins: AtomicUsize::new(0),
         }
+    }
+
+    /// Whether an admin is in the town now. **Inputs:** `self`. **Output:** `true` if so.
+    pub(crate) fn has_admins(&self) -> bool {
+        self.admins.load(Ordering::Relaxed) > 0
+    }
+
+    /// Sends an event to the loop. **Inputs:** `event`. **Output:** `false` if the loop is gone.
+    pub(crate) async fn post(&self, event: Event) -> bool {
+        self.events.send(event).await.is_ok()
     }
 }
 
@@ -160,16 +171,18 @@ async fn watch_databases(st: AppState, realm: Arc<RealmHandle>) {
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         clock.tick().await;
-        if realm.world.admins.load(Ordering::Relaxed) == 0 {
+        if !realm.world.has_admins() {
             continue;
         }
         let primary = realm.primary().name;
-        let state = Event::Cluster(realm_group(&st, &realm).await);
+        let state = ServerMsg::Cluster {
+            realm: realm_group(&st, &realm).await,
+        };
         // Read half before and half after a failover, it would make no sense; read it again.
         if realm.primary().name != primary {
             continue;
         }
-        if realm.world.events.send(state).await.is_err() {
+        if !realm.world.post(Event::Admins(state)).await {
             return;
         }
     }
@@ -273,8 +286,11 @@ fn explain(e: &AppError) -> String {
 ///
 /// **Inputs:** `realm`, `character_id`, `skill_id`. **Output:** none.
 async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16) {
+    let mut save = Save::start(&realm, character_id, SaveKind::Training).await;
     let primary = realm.primary();
-    let (replies, result) = match train(&primary.pool, character_id, skill_id).await {
+    let trained = train(&primary.pool, character_id, skill_id).await;
+    save.end(&primary.name, trained.is_ok()).await;
+    let (replies, result) = match trained {
         Ok((character, gained_xp)) => {
             let reply = ServerMsg::Trained {
                 skill_id,
@@ -290,7 +306,8 @@ async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16)
         replies,
         input: Some(Input::Trained(character_id, result)),
     };
-    let _ = realm.world.events.send(done).await;
+    realm.world.post(done).await;
+    save.follow().await;
 }
 
 /// Moves gold between two players (ordered locks and retries, Part 1 §4.3) and tells both.
@@ -298,6 +315,7 @@ async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16)
 /// **Inputs:** `realm`; `from`, `to` – characters in the world; `amount` – more than 0.
 /// **Output:** none.
 async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
+    let mut save = Save::start(&realm, from, SaveKind::Trade).await;
     let primary = realm.primary();
     let trade = Trade {
         // The connection already proved that `from` belongs to the player.
@@ -307,6 +325,7 @@ async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
         amount,
     };
     let (result, _) = trade_with_retry(&primary.pool, trade, TradeMode::game()).await;
+    save.end(&primary.name, result.is_ok()).await;
     let replies = match result {
         Ok(r) => [(from, r.from_gold), (to, r.to_gold)]
             .map(|(id, gold)| {
@@ -327,7 +346,8 @@ async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
         replies,
         input: None,
     };
-    let _ = realm.world.events.send(done).await;
+    realm.world.post(done).await;
+    save.follow().await;
 }
 
 /// Reads another player's public details and sends them.
@@ -346,14 +366,17 @@ async fn run_inspect(realm: Arc<RealmHandle>, by: i64, id: i64) {
         replies: vec![(by, msg)],
         input: None,
     };
-    let _ = realm.world.events.send(done).await;
+    realm.world.post(done).await;
 }
 
 /// Stores a chat message on the realm primary and reports back to the loop.
 ///
 /// **Inputs:** `realm`; `character_id` – the speaker; `body`. **Output:** none.
 async fn run_chat(realm: Arc<RealmHandle>, character_id: i64, body: String) {
-    let stored = store_chat(&realm.primary().pool, character_id, &body).await;
+    let mut save = Save::start(&realm, character_id, SaveKind::Chat).await;
+    let primary = realm.primary();
+    let stored = store_chat(&primary.pool, character_id, &body).await;
+    save.end(&primary.name, stored.is_ok()).await;
     let done = Event::Done {
         replies: Vec::new(),
         input: Some(Input::ChatStored(
@@ -361,7 +384,8 @@ async fn run_chat(realm: Arc<RealmHandle>, character_id: i64, body: String) {
             stored.map_err(|e| explain(&e)),
         )),
     };
-    let _ = realm.world.events.send(done).await;
+    realm.world.post(done).await;
+    save.follow().await;
 }
 
 /// Handles the connection side of an event.
@@ -426,8 +450,8 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
             }
             input
         }
-        Event::Cluster(realm) => {
-            tell_admins(conns, &ServerMsg::Cluster { realm });
+        Event::Admins(msg) => {
+            tell_admins(conns, &msg);
             None
         }
     }

@@ -16,7 +16,7 @@ use common::db::connect;
 use common::map::town;
 use common::topology::Topology;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, PlayerView, ServerMsg};
+use common::world_msg::{ClientMsg, PlayerView, SaveState, ServerMsg};
 use game_server::{AppState, Options, app};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -351,6 +351,19 @@ impl Player {
     pub fn wait_cluster(&self, want: impl Fn(&ClusterGroup) -> bool) -> ClusterGroup {
         match self.wait(|m| matches!(m, ServerMsg::Cluster { realm } if want(realm))) {
             ServerMsg::Cluster { realm } => realm,
+            _ => unreachable!(),
+        }
+    }
+
+    /// Waits until an admin sees a character's save get to a certain point.
+    ///
+    /// **Inputs:** `character` – whose; `want` – predicate. **Output:** the save's id and state.
+    pub fn wait_save(&self, character: i64, want: impl Fn(&SaveState) -> bool) -> (u64, SaveState) {
+        match self.wait(|m| {
+            matches!(m, ServerMsg::Save { character_id, state, .. }
+                if *character_id == character && want(state))
+        }) {
+            ServerMsg::Save { id, state, .. } => (id, state),
             _ => unreachable!(),
         }
     }

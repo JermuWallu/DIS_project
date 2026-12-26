@@ -43,6 +43,30 @@ pub struct PlayerView {
     pub training: Option<i16>,
 }
 
+/// What a save is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveKind {
+    Training,
+    Trade,
+    Chat,
+}
+
+/// How far a save has got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SaveState {
+    /// The transaction has been sent to the primary.
+    Started,
+    /// It is committed and on the disks of these nodes: the primary first, then the synchronous
+    /// standby, if there is one.
+    Committed { nodes: Vec<String>, ms: u64 },
+    /// It was refused, or the database could not be reached; nothing is known to be saved.
+    Failed,
+    /// The asynchronous replica has it now too. Comes after `Committed`, or never.
+    Replicated { node: String },
+}
+
 /// Server → client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -90,6 +114,16 @@ pub enum ServerMsg {
     /// State of the realm's database nodes, sent again and again. **Admins only** (Part 1
     /// Table 1: "see database cluster status").
     Cluster { realm: ClusterGroup },
+    /// Progress of one save of a player in the realm. **Admins only.**
+    Save {
+        /// Tells saves apart.
+        id: u64,
+        /// Whose action it was; in a trade, the one who pays.
+        character_id: i64,
+        kind: SaveKind,
+        #[serde(flatten)]
+        state: SaveState,
+    },
     /// An input was refused or could not be saved.
     Notice { text: String },
     /// The session has ended and the client must not reconnect by itself.

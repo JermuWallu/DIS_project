@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -13,7 +14,7 @@ use std::time::{Duration, Instant};
 use common::api::NodeHealth::{self, Down, Healthy, OutOfDate, Promoted};
 use common::auth::Role;
 use common::map::Dir;
-use common::world_msg::{ClientMsg, ServerMsg};
+use common::world_msg::{ClientMsg, SaveState, ServerMsg};
 use game_server::Options;
 use reqwest::StatusCode;
 use support::{start, start_with, unique};
@@ -35,6 +36,105 @@ fn script(name: &str, arg: &str) {
     assert!(out.status.success(), "{name} {arg} failed:\n{text}");
 }
 
+/// Only one test at a time may break the Silverpine cluster.
+static CLUSTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Runs a `docker compose` command on the Silverpine standby. **Inputs:** `action`. **Output:** none.
+fn standby(action: &str) {
+    let done = Command::new("docker")
+        .args(["compose", action, "silverpine-standby"])
+        .status()
+        .unwrap();
+    assert!(done.success());
+}
+
+/// Stopping only the standby: commits wait for it, because it is synchronous. With more players
+/// saving than the server has connections, the primary still counts as healthy, nothing is
+/// promoted, and every save that waited is committed once the standby is back.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "disruptive: stops the Silverpine standby"]
+async fn a_stopped_standby_causes_no_failover() {
+    let _alone = CLUSTER.lock().await;
+    let opts = Options {
+        background_jobs: true,
+        health_interval: Duration::from_secs(1),
+        ..Options::default()
+    };
+    let h = start_with("eu", opts).await;
+    let handle = h.state.realm("silverpine").unwrap();
+    let (_, admin_token) = h.account(Role::Admin).await;
+    let e = h.character("silverpine", &admin_token).await;
+    let admin = h.enter("silverpine", &admin_token, e);
+    let crystals = |states: [NodeHealth; 3]| {
+        admin.wait_cluster(|c| c.nodes.iter().map(|n| c.health(n)).eq(states));
+    };
+    crystals([Healthy; 3]);
+    let (_, token) = h.account(Role::Player).await;
+    let mut trainees = Vec::new();
+    for _ in 0..36 {
+        let id = h.character("silverpine", &token).await;
+        trainees.push(h.start_training("silverpine", &token, id, 7).await);
+    }
+
+    while admin.conn.try_recv().is_some() {}
+    standby("stop");
+    let stopped = Instant::now();
+    let mut waiting = HashMap::new();
+    let mut seen_down = false;
+    while stopped.elapsed() < Duration::from_secs(10) {
+        match admin.conn.recv(Duration::from_millis(100)) {
+            Some(ServerMsg::Save { id, state, .. }) => match state {
+                SaveState::Started => {
+                    waiting.insert(id, Instant::now());
+                }
+                SaveState::Committed { .. } if stopped.elapsed() > Duration::from_secs(1) => {
+                    panic!("committed without the standby")
+                }
+                _ => {
+                    waiting.remove(&id);
+                }
+            },
+            Some(ServerMsg::Cluster { realm }) => {
+                let states: Vec<_> = realm.nodes.iter().map(|n| realm.health(n)).collect();
+                seen_down |= states[1] == Down;
+                if seen_down {
+                    assert_eq!(states, [Healthy, Down, Healthy], "the primary is fine");
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(seen_down);
+    // A save without a connection is given up after 3 s; the others are waiting for the standby.
+    waiting.retain(|_, started| started.elapsed() > Duration::from_secs(4));
+    println!("{} saves wait for the standby", waiting.len());
+    assert!(waiting.len() >= 20);
+    assert!(!handle.is_failed_over());
+
+    standby("start");
+    let end = Instant::now() + Duration::from_secs(30);
+    while !waiting.is_empty() {
+        assert!(Instant::now() < end, "{} saves never ended", waiting.len());
+        if let Some(ServerMsg::Save { id, state, .. }) = admin.conn.recv(Duration::from_millis(100))
+        {
+            match state {
+                SaveState::Committed { nodes, .. } => {
+                    assert_eq!(nodes, ["silverpine-primary", "silverpine-standby"]);
+                    waiting.remove(&id);
+                }
+                SaveState::Failed => {
+                    assert!(!waiting.contains_key(&id), "a waiting save was lost");
+                }
+                _ => {}
+            }
+        }
+    }
+    crystals([Healthy; 3]);
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!handle.is_failed_over(), "nothing was promoted");
+    assert_eq!(handle.primary().name, "silverpine-primary");
+}
+
 /// Kill the primary → the standby is promoted → play (trade, chat) continues within ~10 s with
 /// no gold lost; other realms and the other region are unaffected; after `reset_realm.sh` the
 /// realm is back on its primary, and the whole cycle works a second time.
@@ -45,6 +145,7 @@ fn script(name: &str, arg: &str) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "disruptive: kills and rebuilds the Silverpine cluster"]
 async fn failover_keeps_the_realm_playable() {
+    let _alone = CLUSTER.lock().await;
     let opts = Options {
         background_jobs: true,
         health_interval: Duration::from_secs(1),
@@ -128,6 +229,14 @@ async fn failover_keeps_the_realm_playable() {
         assert_eq!(silver["status"], "failover");
         assert_eq!(silver["primary_node"], "silverpine-standby");
         crystals([Down, Promoted, OutOfDate]);
+        // Saves now reach one node only, and the admin is told so.
+        let (_, saved) = admin.wait_save(
+            c,
+            |s| matches!(s, SaveState::Committed { nodes, .. } if nodes[0] == "silverpine-standby"),
+        );
+        assert!(
+            matches!(saved, SaveState::Committed { nodes, .. } if nodes == ["silverpine-standby"])
+        );
         assert_eq!(
             realm_gold().await,
             before,

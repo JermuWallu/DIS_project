@@ -8,7 +8,7 @@ use std::time::Duration;
 use common::api::NodeHealth;
 use common::auth::Role;
 use common::map::{Dir, town};
-use common::world_msg::{ClientMsg, ServerMsg};
+use common::world_msg::{ClientMsg, SaveKind, SaveState, ServerMsg};
 use support::{start, start_with};
 
 /// Two players in one realm see each other walk; a player in another realm sees neither.
@@ -180,6 +180,69 @@ async fn welcome_describes_the_session() {
     );
 }
 
+/// An admin sees every save go through: sent, committed on the primary and the synchronous
+/// standby, then on the replica; or refused. The player only gets the result.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn admins_see_saves_go_through() {
+    let h = start("eu").await;
+    let (_, token) = h.account(Role::Admin).await;
+    let id = h.character("ironhollow", &token).await;
+    let admin = h.enter("ironhollow", &token, id);
+    admin.wait_cluster(|_| true);
+
+    let (_, token) = h.account(Role::Player).await;
+    let t = h.character("ironhollow", &token).await;
+    let player = h.start_training("ironhollow", &token, t, 5).await;
+    let (first, state) = admin.wait_save(t, |_| true);
+    assert_eq!(state, SaveState::Started);
+    let (second, state) = admin.wait_save(t, |_| true);
+    let SaveState::Committed { nodes, ms } = state else {
+        panic!("{state:?}")
+    };
+    assert_eq!(nodes, ["ironhollow-primary", "ironhollow-standby"]);
+    assert!(ms < 5000, "{ms} ms");
+    let (third, state) = admin.wait_save(t, |_| true);
+    let node = "ironhollow-replica".to_string();
+    assert_eq!(state, SaveState::Replicated { node });
+    assert_eq!((first, second), (second, third), "the same save");
+    // Everything the player gets until the next session.
+    let trained = player.wait(|m| {
+        assert!(!matches!(m, ServerMsg::Save { .. }), "not for players");
+        matches!(m, ServerMsg::Trained { .. })
+    });
+    let ServerMsg::Trained { source, .. } = trained else {
+        unreachable!()
+    };
+    assert_eq!(source, nodes[0]);
+    player.send(ClientMsg::Interact);
+
+    // More gold than the player has: rolled back.
+    player.send(ClientMsg::Trade {
+        to: id,
+        amount: 1_000_000,
+    });
+    let of_trade = |want: SaveState| {
+        admin.wait(|m| {
+            matches!(m, ServerMsg::Save { character_id, kind: SaveKind::Trade, state, .. }
+                if *character_id == t && *state == want)
+        })
+    };
+    of_trade(SaveState::Started);
+    of_trade(SaveState::Failed);
+    player.send(ClientMsg::Chat { body: "hi".into() });
+    admin.wait(|m| {
+        matches!(
+            m,
+            ServerMsg::Save {
+                kind: SaveKind::Chat,
+                state: SaveState::Committed { .. },
+                ..
+            }
+        )
+    });
+}
+
 /// Only an admin gets the state of the databases (Part 1 Table 1): three healthy nodes here. A
 /// player and a moderator in the same town never get it, and an admin who loses the role stops
 /// getting it.
@@ -229,7 +292,9 @@ async fn only_admins_get_the_database_state() {
     while std::time::Instant::now() < end {
         for o in &others {
             match o.conn.recv(Duration::from_millis(10)) {
-                Some(ServerMsg::Cluster { realm }) => panic!("not for this player: {realm:?}"),
+                Some(m @ (ServerMsg::Cluster { .. } | ServerMsg::Save { .. })) => {
+                    panic!("not for this player: {m:?}")
+                }
                 Some(_) => updates += 1,
                 None => {}
             }

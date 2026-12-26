@@ -9,14 +9,16 @@ use std::time::Instant;
 
 use common::api::{ClusterGroup, NodeHealth, NodeStatus};
 use common::map::town;
+use common::world_msg::{SaveKind, SaveState};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Key, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2,
 };
 
+use crate::sparks::Sparks;
 use crate::theme;
 use crate::world_view::label;
 
-/// The key that shows or hides the crystals.
+/// The key that shows or hides the crystals and sparks.
 pub const CRYSTAL_KEY: Key = Key::C;
 
 /// Size of a crystal in pixels of the town's art (a tile is 16).
@@ -65,7 +67,7 @@ fn look(group: &ClusterGroup, node: &NodeStatus) -> Look {
             _ => (own, "up to date".into()),
         },
         NodeHealth::Promoted => (own, "promoted".into()),
-        NodeHealth::Waiting => (own, "waiting for a primary".into()),
+        NodeHealth::Waiting => (own, "no primary".into()),
         NodeHealth::Down => (DEAD, "down".into()),
         NodeHealth::OutOfDate => (OLD, "out of date".into()),
     };
@@ -140,6 +142,7 @@ pub struct Crystals {
     realm: Option<ClusterGroup>,
     hidden: bool,
     started: Instant,
+    sparks: Sparks,
 }
 
 impl Crystals {
@@ -154,13 +157,68 @@ impl Crystals {
             realm: None,
             hidden: false,
             started: Instant::now(),
+            sparks: Sparks::default(),
         }
     }
 
     /// Takes over the state the server sent. **Inputs:** `realm`; `None` forgets it (the next
     /// connection may be without admin rights). **Output:** none.
     pub fn update(&mut self, realm: Option<ClusterGroup>) {
+        if realm.is_none() {
+            self.sparks = Sparks::default();
+        }
         self.realm = realm;
+    }
+
+    /// Takes over news about a save.
+    ///
+    /// **Inputs:** `id` – of the save; `from` – where the player stands, in tiles; `state`.
+    /// **Output:** none.
+    pub fn save(&mut self, id: u64, from: Option<Pos2>, state: &SaveState) {
+        let Some(realm) = &self.realm else { return };
+        let find = |f: &dyn Fn(&NodeStatus) -> bool| realm.nodes.iter().position(f);
+        let primary = find(&|n| n.role == "primary").unwrap_or(0);
+        let crystal = |name: &str| find(&|n| n.service == name);
+        let now = Instant::now();
+        self.sparks.save(id, from, state, primary, crystal, now);
+    }
+
+    /// Remembers how the player's own save went. **Inputs:** `kind`, `state`. **Output:** none.
+    pub fn remember_own(&mut self, kind: SaveKind, state: &SaveState) {
+        self.sparks.remember_own(kind, state);
+    }
+
+    /// What to add to the text above the player after a save of their own.
+    ///
+    /// **Inputs:** `kind`. **Output:** the nodes that confirmed it and the time it took; empty
+    /// if the crystals are hidden or this isn't an admin.
+    pub fn describe_own(&mut self, kind: SaveKind) -> String {
+        let text = self.sparks.take_own(kind);
+        text.filter(|_| !self.hidden).unwrap_or_default()
+    }
+
+    /// Draws the sparks between players and crystals.
+    ///
+    /// **Inputs:** `painter`; `screen` – turns tiles into a place on screen; `tile` – its size
+    /// there. **Output:** none.
+    pub fn draw_sparks(
+        &mut self,
+        painter: &egui::Painter,
+        screen: impl Fn(Pos2) -> Pos2,
+        tile: f32,
+    ) {
+        let now = Instant::now();
+        self.sparks.advance(now);
+        if !self.hidden {
+            // The middle of a crystal above its pedestal.
+            let middle = (7.0 - 2.0 - HEIGHT as f32 / 2.0) / 16.0;
+            let centre: Vec<Pos2> = town()
+                .pedestals
+                .iter()
+                .map(|(x, y)| pos2(*x as f32 + 0.5, *y as f32 + middle))
+                .collect();
+            self.sparks.draw(painter, &centre, screen, tile, now);
+        }
     }
 
     /// Whether this player may see the databases. **Inputs:** `self`. **Output:** `true` for admins.
@@ -212,6 +270,7 @@ impl Crystals {
         let rect = self.place(base, look.alive, index);
         if look.alive {
             let pulse = (self.started.elapsed().as_secs_f32() * 2.0).sin() * 0.5 + 0.5;
+            let pulse = pulse + 4.0 * self.sparks.flash(index, Instant::now());
             for (size, strength) in [(1.05, 0.10), (0.85, 0.12), (0.65, 0.14)] {
                 let glow = look.colour.gamma_multiply(strength + 0.05 * pulse);
                 painter.circle_filled(rect.center(), rect.height() * size / 2.0, glow);
@@ -237,7 +296,11 @@ impl Crystals {
         // The highest the crystal floats, so that the text stands still.
         let top = base.center().x;
         let above = base.min.y - (HEIGHT as f32 - 7.0 + 4.5) * base.width() / 16.0;
-        let state = format!("{}: {}", node.service, look.state);
+        let mut state = format!("{}: {}", node.service, look.state);
+        let waiting = self.sparks.waiting(Instant::now());
+        if node.role == "primary" && waiting > 0 {
+            state += &format!(" · {waiting} saves waiting");
+        }
         let colour = match (look.alive, look.broken) {
             (true, _) => Color32::WHITE,
             (_, true) => theme::RED,

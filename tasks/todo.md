@@ -105,10 +105,10 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
 - [x] **Task 20: Crystals for admins (M)** **Verify:** test on the messages each role gets; the failover test checks the states **Depends on:** 19
   - [x] an admin sees three labelled crystals that follow the real state: healthy, down, promoted, out of date; a key toggles them
   - [x] a player's or moderator's connection never receives this data
-- [ ] **Task 21: Sparks and numbers (M)** **Verify:** test for the order of save events, including a failover; manual check with the crowd **Depends on:** 20. **First thing to cut.**
-  - [ ] every save in the town shows as a spark; saves in progress hang; failed ones fade in red
-  - [ ] your own actions show the databases that confirmed them and the measured time
-  - [ ] stopping only the standby makes sparks hang, and they land when it is back
+- [x] **Task 21: Sparks and numbers (M)** **Verify:** test for the order of save events, including a failover; manual check with the crowd **Depends on:** 20. **First thing to cut.**
+  - [x] every training session, trade and chat message shows as a spark (positions, saved every 10 s, don't); saves in progress hang; failed ones fade in red
+  - [x] your own actions show the databases that confirmed them and the measured time
+  - [x] stopping only the standby makes sparks hang, and they land when it is back
 - [ ] **Task 22: Docs and final deploy (M)** **Depends on:** 19, and 20–21 if done in time
   - [ ] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
   - [ ] the final version runs on the VMs; NA-off, Silverpine failover and account deletion re-checked there

@@ -10,7 +10,7 @@ use common::api::{CharacterInfo, ChatMessage, PublicCharacter, Sourced};
 use common::game::{MAX_LEVEL, xp_for_level};
 use common::static_data::skill;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, ServerMsg};
+use common::world_msg::{ClientMsg, SaveKind, ServerMsg};
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
@@ -192,7 +192,8 @@ impl PlayScreen {
                 source,
             } => {
                 let skill = skill(skill_id).map_or("?", |s| s.name);
-                self.view.float(format!("+{gained_xp} {skill}"));
+                let how = self.view.crystals.describe_own(SaveKind::Training);
+                self.view.float(format!("+{gained_xp} {skill}{how}"));
                 self.world.character = *character;
                 self.source = source;
                 self.message = None;
@@ -209,7 +210,8 @@ impl PlayScreen {
                     self.view.float(format!("+{amount} gold"));
                     format!("{} gave you {amount} gold", self.view.name_of(from))
                 } else {
-                    self.view.float(format!("-{amount} gold"));
+                    let how = self.view.crystals.describe_own(SaveKind::Trade);
+                    self.view.float(format!("-{amount} gold{how}"));
                     format!("You gave {} {amount} gold", self.view.name_of(to))
                 };
                 self.message = Some((false, text));
@@ -229,6 +231,12 @@ impl PlayScreen {
                 self.add_messages(vec![message]);
             }
             ServerMsg::Cluster { realm } => self.view.crystals.update(Some(realm)),
+            ServerMsg::Save {
+                id,
+                character_id,
+                kind,
+                state,
+            } => self.view.save(id, character_id, kind, &state),
             ServerMsg::Notice { text } => self.message = Some((true, text)),
             ServerMsg::Closed { reason } => self.closed = Some(reason),
         }
