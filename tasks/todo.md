@@ -69,6 +69,54 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
   - [x] `scripts/deploy.sh` brings all three sites up and seeds; the egui client on your PC works against `woah-global`
   - [x] scalability demo: stop and start `game-server-na` while EU keeps serving
   - [x] measured on the VMs: `woah-na` powered off → EU play, login and sign-up unaffected, account deletion refused with nothing changed, NA playable 24 s after power-on; Silverpine failover → trading again after 7.3 s, `reset_realm.sh` 20 s, gold and chat kept
+
+## Phase 5: The Town Is the Database (approved 2026-12-26)
+Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **Cut-off for the new version: Sun 27 Dec 14:00.**
+- [ ] **Task 13: Tick loop and map on the server (M)** **Verify:** unit tests for the map (closed border, every training tile reachable) and tick rules; `game-server/tests/tick_world.rs` **Depends on:** none
+  - [ ] holding a direction moves one tile per tick, never faster; a blocked tile is refused; two players can share a tile
+  - [ ] over a real WebSocket, two players on Silverpine get each other's moves and a player on Ironhollow gets none
+  - [ ] a bad token or someone else's character is refused
+- [ ] **Task 14: Walk around in the client (M)** **Verify:** two clients side by side; test for saved positions. **You try the walking here.** **Depends on:** 13
+  - [ ] *Enter World* opens the town; walking is smooth, the camera follows, and you turn towards a blocked tile without moving
+  - [ ] other players have name tags and move smoothly
+  - [ ] a lost connection reconnects; your position survives leaving, and a server restart (at most 10 s old)
+- [ ] **Task 15: Train on tiles (M)** **Verify:** tick-rule tests; existing training and failover tests moved to the world connection with the same checks **Depends on:** 14
+  - [ ] a training tile shows "E  Train Mining"; E starts it, XP comes every 2 s, walking or E stops it
+  - [ ] the server refuses to train on any other tile; the old HTTP train endpoint is removed so the check can't be bypassed
+  - [ ] XP, gold and level match the database; training resumes after a Silverpine failover
+- [ ] **Task 16: Chat in the world (S)** **Verify:** existing chat tests, adapted to the world connection **Depends on:** 14
+  - [ ] messages go through the tick loop and show beside the map and as speech bubbles; WASD and E don't act while typing
+  - [ ] length, ownership and mute rules still hold
+- [ ] **Task 17: Click a player to inspect or trade (M)** **Verify:** test that inspect returns nothing else; existing trade tests; manual trade between two clients **Depends on:** 14
+  - [ ] clicking a player offers *Inspect* (name, guild and total level only: Part 1 lets players see "limited info") and *Trade*
+  - [ ] Trade goes through the tick loop and uses the existing ordered-lock transaction with retry; both see their new gold right after the commit
+  - [ ] a side panel shows your own gold, level and skills
+- [ ] **Task 18: The crowd (M)** **Verify:** integration test with 30 players and one request; tick time stays under 200 ms **Depends on:** 15, 16, 17
+  - [ ] `scripts/crowd.sh silverpine --count 30` logs in seeded players over the normal API and WebSocket, with no database access; they wander and train until it is stopped
+  - [ ] when a player writes "give me money", every one of them trades 10–100 gold to that player
+  - [ ] total gold is the same before and after, with 30 trades landing on one character at once
+- [ ] **Checkpoint E: the game**
+  - [ ] full suite passes, including failover
+  - [ ] you play it locally with the crowd and tell me what to change
+- [ ] **Task 19: On the VMs, with a load test (S)** **Depends on:** E
+  - [ ] I ask you before touching VMs 201–203: the databases there are rebuilt and re-seeded, because the table layout changes
+  - [ ] with the crowd running on `woah-global`, 30 players train and pay you smoothly; I report tick time, trade time and memory
+  - [ ] if it isn't smooth, find the number of players that is, before building anything else
+- [ ] **Task 20: Crystals for admins (M)** **Verify:** test on the messages each role gets; the failover test checks the states **Depends on:** 19
+  - [ ] an admin sees three labelled crystals that follow the real state: healthy, down, promoted, out of date; a key toggles them
+  - [ ] a player's or moderator's connection never receives this data
+- [ ] **Task 21: Sparks and numbers (M)** **Verify:** test for the order of save events, including a failover; manual check with the crowd **Depends on:** 20. **First thing to cut.**
+  - [ ] every save in the town shows as a spark; saves in progress hang; failed ones fade in red
+  - [ ] your own actions show the databases that confirmed them and the measured time
+  - [ ] stopping only the standby makes sparks hang, and they land when it is back
+- [ ] **Task 22: Docs and final deploy (M)** **Depends on:** 19, and 20–21 if done in time
+  - [ ] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
+  - [ ] the final version runs on the VMs; NA-off, Silverpine failover and account deletion re-checked there
+  - [ ] I ask you before merging to `main` and before pushing
+- [ ] **Checkpoint F: ready to record**
+  - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
+
+## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
   - [x] `docs/demo_script.md` (planned 9 min 15 s; terminal commands tried on the VMs)

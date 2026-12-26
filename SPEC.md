@@ -107,6 +107,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 - **Language:** Rust stable (cargo 1.100+), as one Cargo workspace.
 - **Services:** `tokio`, `axum`, `sqlx` (Postgres, **runtime** queries only, with no compile-time `query!` macros), `serde`, `jsonwebtoken` (HS256), `argon2`, `tracing`.
 - **Client:** `eframe`/`egui`. `reqwest` (blocking) runs on a worker thread and sends results to the UI over `std::sync::mpsc`.
+- **World connection:** WebSockets, with axum's `ws` feature on the server and `tungstenite` in the client and the crowd tool (Decision 10).
 - **Tools:** `clap`, plus `fake` and `rand` with a fixed seed.
 - **Errors:** `thiserror` in libraries and services, `anyhow` in binaries and tools.
 - **Containers:** Docker Compose. One multi-stage Rust image (`rust:1` → `debian:trixie-slim`), with the binary chosen by `command`.
@@ -295,8 +296,8 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
 - **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region.** One VM per site stands in for a data centre; all three VMs share one physical host.
 - **GDPR data export, PEGI and DDoS protection (Chapter 5).** Mentioned in the README only.
-- **The 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too.
-- **Cross-realm or region-wide chat, private messages, websockets.** V1 chat is per realm and polled.
+- **A 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too. (A small 2D town is in scope since Decision 10.)
+- **Cross-realm or region-wide chat, private messages.** Chat is per realm.
 
 ## Decisions (answered 2026-12-10)
 
@@ -316,3 +317,13 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 ## Open Questions
 
 None.
+
+## Decisions (2026-12-26)
+
+10. **2D world ("The Town Is the Database", `docs/ideas/town-is-the-database.md`, `tasks/plan.md` Phase 5):** *Enter World* opens a small 2D tile town.
+    - **Ticks:** each realm has one loop that takes the players' inputs, applies the rules and sends updates, 5 times a second. The server decides everything; clients send only inputs, never positions or amounts.
+    - **Rules:** some tiles can't be entered; training is only possible on that skill's tile; players don't block each other.
+    - **Databases:** the tick never waits for one. XP, gold and chat are shown only after the realm primary has committed them. Positions live in memory and are saved every 10 s.
+    - **Inspect** shows another player's name, guild and total level only (Part 1 §2.1: "limited info").
+    - **Admin layer:** the database view inside the town is sent only to admins (Part 1 Table 1: "view database status").
+    - **Unchanged:** a character belongs to one realm, as in Part 1 §3.3. Storing characters per region was considered and rejected because it conflicts with that section.
