@@ -16,9 +16,11 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-S
 	CREATE ROLE replicator WITH REPLICATION LOGIN PASSWORD '${REPLICATION_PASSWORD}';
 SQL
 
+# `true` keeps the WAL from now on instead of from the slot's first use. Without it, a follower
+# that starts to clone during a checkpoint can find its WAL removed and its slot invalidated.
 for slot in ${REPLICATION_SLOTS:-}; do
 	psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-		-c "SELECT pg_create_physical_replication_slot('${slot}');"
+		-c "SELECT pg_create_physical_replication_slot('${slot}', true);"
 done
 
 # Allow followers to connect for streaming replication.

@@ -146,7 +146,7 @@ cargo run -p tools --bin demo_trades -- --ordered      # fixed lock order: no de
 cargo run -p tools --bin demo_trades -- --unordered    # deadlocks, detected and retried
 cargo run -p tools --bin orphan_check                  # characters without an account
 scripts/fail_realm.sh silverpine                       # crash a primary; the standby takes over
-scripts/reset_realm.sh silverpine                      # rebuild the cluster, keeping its data
+scripts/reset_realm.sh silverpine                      # rebuild the cluster, keeping its data; no saves until it is done
 docker compose stop silverpine-standby                 # commits wait for the synchronous standby…
 docker compose start silverpine-standby                # …and finish when it is back
 scripts/check_replication.sh                           # who follows whom, and how

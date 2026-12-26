@@ -77,7 +77,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 - **Do:** stay in the town as Rowan and keep training: `scripts/remote.sh eu fail_realm.sh silverpine`
 - **Do:** wait for the standby's crystal to turn into the primary (~5 s); training goes on by itself, now "primary only"
-- **Do:** `scripts/remote.sh eu reset_realm.sh silverpine` (~20 s): three crystals again
+- **Do:** `scripts/remote.sh eu reset_realm.sh silverpine` (~20 s): three crystals again. Saves turn red meanwhile: the realm refuses them while its data is copied, so none is lost
 - **Point:** people can still walk while no database answers
 - **Point:** the synchronous standby had every committed change, so no XP or gold is lost
 - **Point:** the replica is out of date until the realm is rebuilt

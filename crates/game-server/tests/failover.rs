@@ -160,14 +160,23 @@ async fn failover_keeps_the_realm_playable() {
     let c = h.character("silverpine", &token).await;
     let d = h.character("silverpine", &token).await;
     let handle = h.state.realm("silverpine").unwrap();
+    // More trainees, with the number of sessions each was shown as done.
+    let mut crowd = Vec::new();
+    for _ in 0..10 {
+        let id = h.character("silverpine", &token).await;
+        let player = h.start_training("silverpine", &token, id, 7).await;
+        crowd.push((id, player, 0i64));
+    }
+    let trainees: Vec<i64> = crowd.iter().map(|(id, ..)| *id).chain([c]).collect();
     let realm_gold = || async {
-        // Without the trainee, who earns gold all the time and is checked separately.
-        let total: i64 =
-            sqlx::query_scalar("SELECT sum(gold)::bigint FROM character WHERE character_id <> $1")
-                .bind(c)
-                .fetch_one(&handle.primary().pool)
-                .await
-                .unwrap();
+        // Without the trainees, who earn gold all the time and are checked separately.
+        let total: i64 = sqlx::query_scalar(
+            "SELECT sum(gold)::bigint FROM character WHERE character_id <> ALL($1)",
+        )
+        .bind(&trainees)
+        .fetch_one(&handle.primary().pool)
+        .await
+        .unwrap();
         total
     };
     sqlx::query("UPDATE character SET gold = 1000 WHERE character_id = $1")
@@ -340,6 +349,30 @@ async fn failover_keeps_the_realm_playable() {
             kept, 1,
             "round {round}: writes made after the failover survived the rebuild"
         );
+        // They trained all along, also while the realm was rebuilt: nothing that anybody was
+        // shown as done is missing.
+        for (id, player, shown) in &mut crowd {
+            while let Some(msg) = player.conn.try_recv() {
+                *shown += i64::from(matches!(msg, ServerMsg::Trained { .. }));
+            }
+            let stored: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM activity_log WHERE character_id = $1 AND kind = 'skill_up'",
+            )
+            .bind(*id)
+            .fetch_one(&handle.primary().pool)
+            .await
+            .unwrap();
+            assert!(
+                stored >= *shown,
+                "round {round}: {shown} sessions done, {stored} stored"
+            );
+        }
+        let slots: Vec<String> =
+            sqlx::query_scalar("SELECT wal_status FROM pg_replication_slots ORDER BY slot_name")
+                .fetch_all(&handle.primary().pool)
+                .await
+                .unwrap();
+        assert_eq!(slots, ["reserved", "reserved"], "both can catch up later");
         trader
             .trade(b, 1)
             .unwrap_or_else(|e| panic!("round {round}: trading on the rebuilt primary: {e}"));
