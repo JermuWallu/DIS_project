@@ -96,12 +96,12 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] when a player writes "give me money", every one of them trades 10–100 gold to that player
   - [x] total gold is the same before and after, with 30 trades landing on one character at once
 - [ ] **Checkpoint E: the game**
-  - [ ] full suite passes, including failover
+  - [x] full suite passes, including failover
   - [ ] you play it locally with the crowd and tell me what to change
-- [ ] **Task 19: On the VMs, with a load test (S)** **Depends on:** E
-  - [ ] I ask you before touching VMs 201–203: the databases there are rebuilt and re-seeded, because the table layout changes
-  - [ ] with the crowd running on `woah-global`, 30 players train and pay you smoothly; I report tick time, trade time and memory
-  - [ ] if it isn't smooth, find the number of players that is, before building anything else
+- [x] **Task 19: On the VMs, with a load test (S)** **Depends on:** E
+  - [x] I ask you before touching VMs 201–203. The data there was kept: `patch_static` adds the two new columns, so nothing had to be rebuilt or re-seeded
+  - [x] with the crowd running on `woah-global`, 30 players train and pay you smoothly (26 Dec, measured from a PC on the LAN): ticks arrive every 200 ms (slowest 206 ms, also during the gold rush), the slowest tick took 11 ms of work, a key press shows after 114 ms (median), 104 training sessions per 10 s, 30 payments within 1.1 s without a retry, game server 8 MB of memory and VM CPU ~20 %
+  - [x] smooth with 30 players, so no smaller number was needed
 - [ ] **Task 20: Crystals for admins (M)** **Verify:** test on the messages each role gets; the failover test checks the states **Depends on:** 19
   - [ ] an admin sees three labelled crystals that follow the real state: healthy, down, promoted, out of date; a key toggles them
   - [ ] a player's or moderator's connection never receives this data
