@@ -4,6 +4,9 @@
 //! holds an identical copy (Part 1 Table 3–4). This tool upserts it on each realm primary, in one
 //! transaction per realm, and then compares checksums over all realm primaries.
 //!
+//! Like a game patch, it also adds columns that newer versions need to realm databases that were
+//! created before them ([`SCHEMA_PATCHES`]); nothing is changed when they are already there.
+//!
 //! Usage: `cargo run -p tools --bin patch_static`
 //! Output: one log line per realm and a final checksum; exit code 1 if the copies differ.
 
@@ -16,13 +19,25 @@ use common::topology::Topology;
 use sqlx::PgPool;
 use tracing::info;
 
-/// Upserts all static rows on one realm primary inside a single transaction.
+/// Schema additions since the first deployment. Each is harmless to repeat, and is also part of
+/// `sql/realm.sql` for new databases.
+const SCHEMA_PATCHES: [&str; 1] = [
+    // Phase 5: position in the 2D town.
+    "ALTER TABLE character ADD COLUMN IF NOT EXISTS pos_x integer,
+                           ADD COLUMN IF NOT EXISTS pos_y integer",
+];
+
+/// Applies the schema additions and upserts all static rows on one realm primary inside a single
+/// transaction.
 ///
 /// **Inputs:** `pool` – realm primary; `topo` – source of the region and realm rows.
 /// **Output:** `Ok(())` once committed (the sync standby has it too).
 /// **Errors:** any database error; the transaction is rolled back.
 async fn patch_realm(pool: &PgPool, topo: &Topology) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
+    for sql in SCHEMA_PATCHES {
+        sqlx::query(sql).execute(&mut *tx).await?;
+    }
 
     let (ids, names): (Vec<String>, Vec<String>) = topo
         .regions

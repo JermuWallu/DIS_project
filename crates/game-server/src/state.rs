@@ -18,6 +18,8 @@ use common::extract::AuthState;
 use common::topology::{Realm, Region, Topology};
 use sqlx::PgPool;
 
+use crate::socket::WorldHandle;
+
 /// Server options (from the environment in production, set directly in tests).
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -70,6 +72,8 @@ pub struct RealmHandle {
     failed_over: AtomicBool,
     /// Consecutive failed health checks of the current primary.
     pub failures: AtomicU32,
+    /// The realm's 2D world.
+    pub world: WorldHandle,
 }
 
 impl RealmHandle {
@@ -162,6 +166,7 @@ impl AppState {
                 standby: connect_lazy(&realm.standby, 20)?,
                 replica: connect_lazy(&realm.replica, 5)?,
                 failed_over: AtomicBool::new(false),
+                world: WorldHandle::new(),
                 realm: realm.clone(),
             };
             realms.insert(realm.id.clone(), Arc::new(handle));

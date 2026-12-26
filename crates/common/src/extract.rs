@@ -111,31 +111,39 @@ pub fn check_account_state(
     Ok(())
 }
 
+/// Checks a session token: it must be valid, and its account must still exist, not be banned and
+/// not have been kicked after the token was issued.
+///
+/// **Inputs:** `state` – service state; `token` – JWT.
+/// **Output:** the caller with the role and status now stored in the database.
+/// **Errors:** 401 / 403 as described, 503 if the DB is down.
+pub async fn authenticate<S: AuthState>(state: &S, token: &str) -> Result<AuthUser, AppError> {
+    let claims = state
+        .jwt()
+        .decode(token)
+        .map_err(|_| AppError::Unauthorized("invalid or expired token".into()))?;
+    let (nickname, role, status, kicked) = load_profile(&state.profile_pools(), claims.sub)
+        .await?
+        .ok_or_else(|| AppError::Unauthorized("account no longer exists".into()))?;
+    check_account_state(&claims, &status, kicked)?;
+    let role = Role::parse(&role).ok_or_else(|| AppError::Forbidden("unknown role".into()))?;
+    Ok(AuthUser {
+        account_id: claims.sub,
+        nickname,
+        role,
+        status,
+    })
+}
+
 impl<S: AuthState> FromRequestParts<S> for AuthUser {
     type Rejection = AppError;
 
-    /// Extracts the caller: verifies the token, then checks the account still exists, isn't
-    /// banned and wasn't kicked after the token was issued.
+    /// Extracts the caller from the `Authorization` header with [`authenticate`].
     ///
     /// **Inputs:** `parts` – request head; `state` – service state.
     /// **Output:** the [`AuthUser`]. **Errors:** 401 / 403 as described, 503 if the DB is down.
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<AuthUser, AppError> {
-        let token = bearer(parts)?;
-        let claims = state
-            .jwt()
-            .decode(token)
-            .map_err(|_| AppError::Unauthorized("invalid or expired token".into()))?;
-        let (nickname, role, status, kicked) = load_profile(&state.profile_pools(), claims.sub)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized("account no longer exists".into()))?;
-        check_account_state(&claims, &status, kicked)?;
-        let role = Role::parse(&role).ok_or_else(|| AppError::Forbidden("unknown role".into()))?;
-        Ok(AuthUser {
-            account_id: claims.sub,
-            nickname,
-            role,
-            status,
-        })
+        authenticate(state, bearer(parts)?).await
     }
 }
 

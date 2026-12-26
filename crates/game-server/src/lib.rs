@@ -5,12 +5,14 @@
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
 //! - `POST /realms/{realm}/characters/{id}/train`, `POST /realms/{realm}/trade` – play (S2)
 //! - `GET|POST /realms/{realm}/chat` – realm chat (SPEC Assumption 8)
+//! - `GET /realms/{realm}/world` – WebSocket of the 2D world (SPEC Decision 10)
 //! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
 //! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
 //! - `GET /admin/cluster` – node roles, sync state and lag (Fig 4)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //!
 //! Background jobs: the leaderboard push ([`leaderboard`]) and the failover monitor ([`failover`]).
+//! Each realm's 2D world has its own loop ([`socket`]) that applies the rules in [`tick`].
 
 pub mod chat;
 pub mod failover;
@@ -19,7 +21,9 @@ pub mod moderation;
 pub mod play;
 pub mod realms;
 pub mod social;
+pub mod socket;
 pub mod state;
+pub mod tick;
 pub mod world;
 
 use axum::Router;
@@ -27,10 +31,11 @@ use axum::routing::{get, patch, post};
 
 pub use state::{AppState, Options};
 
-/// Builds the router with every endpoint.
+/// Builds the router with every endpoint and starts the realms' 2D worlds.
 ///
-/// **Inputs:** `state`. **Output:** the axum [`Router`].
+/// **Inputs:** `state`. **Output:** the axum [`Router`]. Must be called inside a tokio runtime.
 pub fn app(state: AppState) -> Router {
+    socket::start_worlds(&state);
     Router::new()
         .route("/health", get(health))
         .route("/realms", get(realms::list_realms))
@@ -44,6 +49,7 @@ pub fn app(state: AppState) -> Router {
             "/realms/{realm}/chat",
             get(chat::read_chat).post(chat::post_chat),
         )
+        .route("/realms/{realm}/world", get(socket::world))
         .route("/mod/accounts/{id}/realms", get(moderation::account_realms))
         .route(
             "/admin/realms/{realm}/entities",

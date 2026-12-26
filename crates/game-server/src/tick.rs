@@ -1,0 +1,311 @@
+//! Rules of the 2D world, one [`World`] per realm (SPEC Decision 10).
+//!
+//! [`World::tick`] takes the inputs that arrived since the last tick, applies them in order, moves
+//! everybody at most one tile and returns what has to be sent or saved. It does no I/O: the loop
+//! in [`crate::socket`] calls it every [`common::world_msg::TICK_MS`] and carries out the effects,
+//! so a slow database never holds up the game and the rules can be tested tick by tick.
+
+use std::collections::{BTreeMap, HashMap};
+
+use common::map::{Dir, Map};
+use common::world_msg::{PlayerView, TICK_MS};
+
+/// Positions are saved every 10 s (and when a player leaves).
+const SAVE_EVERY: u64 = 10_000 / TICK_MS;
+
+/// A character that enters the world.
+#[derive(Debug, Clone)]
+pub struct NewPlayer {
+    pub character_id: i64,
+    pub name: String,
+    /// Position saved in the realm database, if any.
+    pub saved: Option<(i32, i32)>,
+}
+
+/// Something that happened since the last tick.
+#[derive(Debug, Clone)]
+pub enum Input {
+    Enter(NewPlayer),
+    Leave(i64),
+    /// The walking key a player now holds down (`None`: released).
+    Walk(i64, Option<Dir>),
+}
+
+/// Something the loop has to do after a tick.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Send everybody the state of the realm.
+    Players(Vec<PlayerView>),
+    /// Save positions, as `(character_id, x, y)`.
+    Save(Vec<(i64, i32, i32)>),
+}
+
+/// A player in the world.
+#[derive(Debug)]
+struct Player {
+    view: PlayerView,
+    /// Walking key held down.
+    held: Option<Dir>,
+    /// Key pressed since the last tick, so that a short tap still walks one tile.
+    tapped: Option<Dir>,
+    /// Moved since the last save.
+    unsaved: bool,
+}
+
+/// The state of one realm's world.
+pub struct World {
+    map: &'static Map,
+    ticks: u64,
+    players: BTreeMap<i64, Player>,
+    /// Where players stood when they left: newer than the database while the save is under way.
+    left_at: HashMap<i64, (i32, i32)>,
+}
+
+impl World {
+    /// Creates an empty world. **Inputs:** `map`. **Output:** the world.
+    pub fn new(map: &'static Map) -> World {
+        World {
+            map,
+            ticks: 0,
+            players: BTreeMap::new(),
+            left_at: HashMap::new(),
+        }
+    }
+
+    /// Ticks so far. **Inputs:** `self`. **Output:** the count.
+    pub fn ticks(&self) -> u64 {
+        self.ticks
+    }
+
+    /// Advances the world by one tick.
+    ///
+    /// **Inputs:** `inputs` – everything since the last tick, in order of arrival.
+    /// **Output:** what to send and save.
+    pub fn tick(&mut self, inputs: Vec<Input>) -> Vec<Effect> {
+        self.ticks += 1;
+        let mut effects = Vec::new();
+        let mut changed = false;
+        for input in inputs {
+            changed |= self.apply(input, &mut effects);
+        }
+        for p in self.players.values_mut() {
+            changed |= step(self.map, p);
+        }
+        if changed {
+            let views = self.players.values().map(|p| p.view.clone()).collect();
+            effects.push(Effect::Players(views));
+        }
+        if self.ticks.is_multiple_of(SAVE_EVERY) {
+            let moved: Vec<_> = self.players.values_mut().filter_map(to_save).collect();
+            if !moved.is_empty() {
+                effects.push(Effect::Save(moved));
+            }
+        }
+        effects
+    }
+
+    /// Applies one input.
+    ///
+    /// **Inputs:** `input`; `effects` – extended with what it causes.
+    /// **Output:** `true` if the others must be told.
+    fn apply(&mut self, input: Input, effects: &mut Vec<Effect>) -> bool {
+        match input {
+            Input::Enter(new) => {
+                self.enter(new);
+                true
+            }
+            Input::Leave(id) => match self.players.remove(&id) {
+                Some(mut p) => {
+                    self.left_at.insert(id, (p.view.x, p.view.y));
+                    effects.extend(to_save(&mut p).map(|at| Effect::Save(vec![at])));
+                    true
+                }
+                None => false,
+            },
+            Input::Walk(id, dir) => {
+                if let Some(p) = self.players.get_mut(&id) {
+                    p.held = dir;
+                    p.tapped = dir.or(p.tapped);
+                }
+                false
+            }
+        }
+    }
+
+    /// Adds a player at the last known position, or at the spawn if there is none (or the map has
+    /// changed and it is blocked now). A player who is already here stays where they are.
+    ///
+    /// **Inputs:** `new`. **Output:** none.
+    fn enter(&mut self, new: NewPlayer) {
+        if let Some(p) = self.players.get_mut(&new.character_id) {
+            (p.held, p.tapped) = (None, None);
+            return;
+        }
+        let (x, y) = self
+            .left_at
+            .remove(&new.character_id)
+            .or(new.saved)
+            .filter(|(x, y)| self.map.walkable(*x, *y))
+            .unwrap_or(self.map.spawn);
+        let player = Player {
+            view: PlayerView {
+                character_id: new.character_id,
+                name: new.name,
+                x,
+                y,
+                dir: Dir::Down,
+            },
+            held: None,
+            tapped: None,
+            unsaved: false,
+        };
+        self.players.insert(new.character_id, player);
+    }
+}
+
+/// Moves a player one tile in the direction of the key held or tapped. On a blocked tile the
+/// player only turns. Other players are never in the way.
+///
+/// **Inputs:** `map`, `p`. **Output:** `true` if the player moved or turned.
+fn step(map: &Map, p: &mut Player) -> bool {
+    let Some(dir) = p.held.or(p.tapped) else {
+        return false;
+    };
+    p.tapped = None;
+    let turned = p.view.dir != dir;
+    p.view.dir = dir;
+    let (dx, dy) = dir.delta();
+    let (x, y) = (p.view.x + dx, p.view.y + dy);
+    if !map.walkable(x, y) {
+        return turned;
+    }
+    (p.view.x, p.view.y, p.unsaved) = (x, y, true);
+    true
+}
+
+/// Takes a player's position for saving, if it changed since the last save.
+///
+/// **Inputs:** `p` – marked as saved. **Output:** `(character_id, x, y)`.
+fn to_save(p: &mut Player) -> Option<(i64, i32, i32)> {
+    std::mem::take(&mut p.unsaved).then_some((p.view.character_id, p.view.x, p.view.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use common::map::town;
+
+    use super::*;
+
+    /// A world with one player at a position. **Inputs:** `id`, `at`. **Output:** the world.
+    fn world_with(id: i64, at: (i32, i32)) -> World {
+        let mut w = World::new(town());
+        w.tick(vec![enter(id, Some(at))]);
+        w
+    }
+
+    /// An `Enter` input. **Inputs:** `id`, `saved`. **Output:** the input.
+    fn enter(id: i64, saved: Option<(i32, i32)>) -> Input {
+        Input::Enter(NewPlayer {
+            character_id: id,
+            name: format!("P{id}"),
+            saved,
+        })
+    }
+
+    /// Where a player is. **Inputs:** `w`, `id`. **Output:** the position.
+    fn at(w: &World, id: i64) -> (i32, i32) {
+        let v = &w.players[&id].view;
+        (v.x, v.y)
+    }
+
+    /// Holding a key walks one tile per tick until it is released.
+    #[test]
+    fn holding_walks_one_tile_per_tick() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
+        assert_eq!(at(&w, 1), (x - 1, y));
+        w.tick(vec![]);
+        w.tick(vec![]);
+        assert_eq!(at(&w, 1), (x - 3, y));
+        w.tick(vec![Input::Walk(1, None)]);
+        assert_eq!(at(&w, 1), (x - 3, y), "released");
+    }
+
+    /// However many inputs arrive within a tick, a player moves at most one tile.
+    #[test]
+    fn many_inputs_do_not_walk_faster() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        let flood = (0..100)
+            .flat_map(|_| [Input::Walk(1, None), Input::Walk(1, Some(Dir::Left))])
+            .collect();
+        w.tick(flood);
+        assert_eq!(at(&w, 1), (x - 1, y));
+    }
+
+    /// Pressing and releasing a key between two ticks still walks exactly one tile.
+    #[test]
+    fn a_tap_walks_one_tile() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        w.tick(vec![Input::Walk(1, Some(Dir::Up)), Input::Walk(1, None)]);
+        w.tick(vec![]);
+        assert_eq!(at(&w, 1), (x, y - 1));
+    }
+
+    /// Walking into a blocked tile turns the player and changes nothing else.
+    #[test]
+    fn blocked_tiles_are_refused() {
+        // (1, 3) is grass with a tree to the left.
+        let mut w = world_with(1, (1, 3));
+        let effects = w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
+        assert_eq!(at(&w, 1), (1, 3));
+        let Effect::Players(views) = &effects[0] else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(views[0].dir, Dir::Left, "turned towards the tree");
+        assert!(w.tick(vec![]).is_empty(), "nothing new to tell anyone");
+    }
+
+    /// Two players can stand on the same tile.
+    #[test]
+    fn players_do_not_block_each_other() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        w.tick(vec![enter(2, Some((x + 1, y)))]);
+        w.tick(vec![Input::Walk(1, Some(Dir::Right)), Input::Walk(1, None)]);
+        assert_eq!(at(&w, 1), at(&w, 2));
+    }
+
+    /// Without a usable saved position a player starts at the spawn.
+    #[test]
+    fn unusable_positions_become_the_spawn() {
+        for saved in [None, Some((0, 0)), Some((-5, 900))] {
+            let mut w = World::new(town());
+            w.tick(vec![enter(1, saved)]);
+            assert_eq!(at(&w, 1), town().spawn, "{saved:?}");
+        }
+    }
+
+    /// Positions are saved on leaving, and every 10 s for players who moved.
+    #[test]
+    fn positions_are_saved() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        w.tick(vec![Input::Walk(1, Some(Dir::Left)), Input::Walk(1, None)]);
+        let mut saves = Vec::new();
+        for _ in 0..2 * SAVE_EVERY {
+            saves.extend(w.tick(vec![]));
+        }
+        let saved = Effect::Save(vec![(1, x - 1, y)]);
+        assert_eq!(saves, [saved], "once, not again while standing still");
+
+        w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
+        let effects = w.tick(vec![Input::Leave(1)]);
+        assert!(effects.contains(&Effect::Save(vec![(1, x - 2, y)])));
+        // Coming back before the save has reached the database.
+        w.tick(vec![enter(1, Some((x, y)))]);
+        assert_eq!(at(&w, 1), (x - 2, y));
+    }
+}

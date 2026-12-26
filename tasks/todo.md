@@ -72,10 +72,10 @@ Spec: `SPEC.md`. See `tasks/plan.md` for the architecture, decisions and schedul
 
 ## Phase 5: The Town Is the Database (approved 2026-12-26)
 Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **Cut-off for the new version: Sun 27 Dec 14:00.**
-- [ ] **Task 13: Tick loop and map on the server (M)** **Verify:** unit tests for the map (closed border, every training tile reachable) and tick rules; `game-server/tests/tick_world.rs` **Depends on:** none
-  - [ ] holding a direction moves one tile per tick, never faster; a blocked tile is refused; two players can share a tile
-  - [ ] over a real WebSocket, two players on Silverpine get each other's moves and a player on Ironhollow gets none
-  - [ ] a bad token or someone else's character is refused
+- [x] **Task 13: Tick loop and map on the server (M)** **Verify:** unit tests for the map (closed border, every training tile reachable) and tick rules; `game-server/tests/tick_world.rs` **Depends on:** none
+  - [x] holding a direction moves one tile per tick, never faster; a blocked tile is refused; two players can share a tile
+  - [x] over a real WebSocket, two players on Silverpine get each other's moves and a player on Ironhollow gets none
+  - [x] a bad token or someone else's character is refused
 - [ ] **Task 14: Walk around in the client (M)** **Verify:** two clients side by side; test for saved positions. **You try the walking here.** **Depends on:** 13
   - [ ] *Enter World* opens the town; walking is smooth, the camera follows, and you turn towards a blocked tile without moving
   - [ ] other players have name tags and move smoothly

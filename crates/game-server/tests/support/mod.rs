@@ -5,11 +5,16 @@
 //! seeded demo data and can run in parallel.
 #![allow(dead_code)]
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
 use common::topology::Topology;
+use common::world_client::WorldConn;
+use common::world_msg::{ClientMsg, PlayerView, ServerMsg};
 use game_server::{AppState, Options, app};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -23,6 +28,8 @@ pub struct Harness {
     pub global: PgPool,
     pub jwt: JwtKeys,
     pub state: AppState,
+    /// Token used to enter with each character (see [`Harness::last_token`]).
+    tokens: Mutex<HashMap<i64, String>>,
 }
 
 /// Starts the game server of a region with background jobs disabled.
@@ -59,6 +66,7 @@ pub async fn start_with(region: &str, opts: Options) -> Harness {
         global,
         jwt,
         state,
+        tokens: Mutex::new(HashMap::new()),
     }
 }
 
@@ -66,11 +74,14 @@ pub async fn start_with(region: &str, opts: Options) -> Harness {
 ///
 /// **Inputs:** `prefix`, `max`. **Output:** the name.
 pub fn unique(prefix: &str, max: usize) -> String {
+    // Tests run in parallel and can read the same clock value, so add a counter.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed) % 0x100;
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let s = format!("{prefix}{:x}", nanos % 0xffff_ffff_ffff);
+    let s = format!("{prefix}{n:02x}{:x}", nanos / 1000 % 0xff_ffff_ffff);
     s.chars().take(max).collect()
 }
 
@@ -168,5 +179,88 @@ impl Harness {
         connect(&self.topo.realm(realm).unwrap().1.primary, 2)
             .await
             .unwrap()
+    }
+
+    /// Enters a realm's 2D world with a character over a WebSocket.
+    ///
+    /// **Inputs:** `realm`, `token`, `id` – character. **Output:** the open connection.
+    pub fn enter(&self, realm: &str, token: &str, id: i64) -> Player {
+        self.tokens.lock().unwrap().insert(id, token.to_string());
+        Player {
+            conn: WorldConn::open(&self.base, realm, token, id, || {}),
+        }
+    }
+
+    /// The token last used to enter with a character. **Inputs:** `id`. **Output:** the token.
+    pub fn last_token(&self, id: i64) -> String {
+        self.tokens.lock().unwrap()[&id].clone()
+    }
+}
+
+/// How long the helpers of [`Player`] wait before they fail the test.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+/// A player connected to the 2D world.
+pub struct Player {
+    pub conn: WorldConn,
+}
+
+impl Player {
+    /// Sends an input. **Inputs:** `msg`. **Output:** none.
+    pub fn send(&self, msg: ClientMsg) {
+        self.conn.send(msg);
+    }
+
+    /// Waits for a message that matches; other messages are skipped.
+    ///
+    /// **Inputs:** `want` – predicate. **Output:** the message. Panics after [`PATIENCE`].
+    pub fn wait(&self, want: impl Fn(&ServerMsg) -> bool) -> ServerMsg {
+        let end = Instant::now() + PATIENCE;
+        let mut last = None;
+        while Instant::now() < end {
+            if let Some(m) = self.conn.recv(Duration::from_millis(100)) {
+                if want(&m) {
+                    return m;
+                }
+                last = Some(m);
+            }
+        }
+        panic!("message did not arrive; last was {last:?}");
+    }
+
+    /// Waits until a player is seen in a certain state.
+    ///
+    /// **Inputs:** `id` – character; `want` – predicate. **Output:** the player as seen.
+    pub fn wait_player(&self, id: i64, want: impl Fn(&PlayerView) -> bool) -> PlayerView {
+        let find = |m: &ServerMsg| match m {
+            ServerMsg::Players { players, .. } => players
+                .iter()
+                .find(|p| p.character_id == id && want(p))
+                .cloned(),
+            _ => None,
+        };
+        find(&self.wait(|m| find(m).is_some())).unwrap()
+    }
+
+    /// Collects every player seen for a while. **Inputs:** `time`. **Output:** the views, in order.
+    pub fn drain_players(&self, time: Duration) -> Vec<PlayerView> {
+        let end = Instant::now() + time;
+        let mut out = Vec::new();
+        while Instant::now() < end {
+            if let Some(ServerMsg::Players { players, .. }) =
+                self.conn.recv(Duration::from_millis(50))
+            {
+                out.extend(players);
+            }
+        }
+        out
+    }
+
+    /// Waits for the server to end the session. **Inputs:** `self`. **Output:** the reason.
+    pub fn wait_closed(&self) -> String {
+        match self.wait(|m| matches!(m, ServerMsg::Closed { .. })) {
+            ServerMsg::Closed { reason } => reason,
+            _ => unreachable!(),
+        }
     }
 }

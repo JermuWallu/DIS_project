@@ -9,6 +9,9 @@
 //! - [`extract`]: the `AuthUser` axum extractor
 //! - [`error`]: `AppError`, the HTTP error type of every service
 //! - [`api`]: JSON request/response bodies shared with the client
+//! - [`map`]: the 2D town's tiles
+//! - [`world_msg`]: WebSocket messages of the 2D world
+//! - [`world_client`]: the player's side of that WebSocket
 
 pub mod api;
 pub mod auth;
@@ -16,6 +19,9 @@ pub mod db;
 pub mod error;
 pub mod extract;
 pub mod game;
+pub mod map;
 pub mod password;
 pub mod static_data;
 pub mod topology;
+pub mod world_client;
+pub mod world_msg;

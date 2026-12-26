@@ -53,6 +53,10 @@ CREATE TABLE character (
     -- (Part 1 §3.2). The game server updates both in the same transaction.
     total_xp     bigint      NOT NULL DEFAULT 0 CHECK (total_xp >= 0),
     created_at   timestamptz NOT NULL DEFAULT now(),
+    -- Last saved position in the 2D town; NULL = start at the spawn. Databases created before
+    -- Phase 5 get these columns from the patch_static tool.
+    pos_x        integer,
+    pos_y        integer,
     UNIQUE (realm_id, name)
 );
 CREATE INDEX character_account ON character (account_id);

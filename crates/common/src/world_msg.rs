@@ -1,0 +1,50 @@
+//! Messages of the 2D world, sent as JSON over one WebSocket per player
+//! (`GET /realms/{realm}/world`, SPEC Decision 10).
+//!
+//! Clients send only *inputs*. Positions and every other result come from the server, which
+//! collects inputs and answers once per tick.
+
+use serde::{Deserialize, Serialize};
+
+use crate::map::Dir;
+
+/// Length of one tick in milliseconds: a player walks at most one tile per tick.
+pub const TICK_MS: u64 = 200;
+
+/// Client → server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    /// Must be the first message: who is playing. The token travels here and not in the URL, so it
+    /// can't end up in a log.
+    Join { token: String, character_id: i64 },
+    /// The walking key now held down, or `None` when it was released.
+    Walk { dir: Option<Dir> },
+}
+
+/// One player as everybody in the realm sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerView {
+    pub character_id: i64,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub dir: Dir,
+}
+
+/// Server → client.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    /// The session has started.
+    Welcome {
+        character_id: i64,
+        tick_ms: u64,
+        /// Database node the character was read from.
+        source: String,
+    },
+    /// Everybody in the realm; sent after each tick in which something changed.
+    Players { tick: u64, players: Vec<PlayerView> },
+    /// The session has ended and the client must not reconnect by itself.
+    Closed { reason: String },
+}
