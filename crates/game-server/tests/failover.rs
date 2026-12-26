@@ -15,7 +15,6 @@ use common::map::Dir;
 use common::world_msg::{ClientMsg, ServerMsg};
 use game_server::Options;
 use reqwest::StatusCode;
-use serde_json::json;
 use support::{start, start_with, unique};
 
 /// Runs a script from `scripts/`; on failure the test fails with the script's output.
@@ -73,7 +72,9 @@ async fn failover_keeps_the_realm_playable() {
         .execute(&handle.primary().pool)
         .await
         .unwrap();
-    let trade = json!({"from_character_id": a, "to_character_id": b, "amount": 1});
+    let trader = h.enter("silverpine", &token, a);
+    let _partner = h.enter("silverpine", &token, b);
+    trader.wait_player(b, |_| true);
     let trainee = h.start_training("silverpine", &token, c, 7).await;
     let walker = h.enter("silverpine", &token, d);
     let mut walker_x = walker.wait_player(d, |_| true).x;
@@ -94,16 +95,10 @@ async fn failover_keeps_the_realm_playable() {
             "silverpine-primary",
             "round {round}: walked before the failover"
         );
-        loop {
-            let (s, _) = h
-                .post("/realms/silverpine/trade", &token, trade.clone())
-                .await;
-            if s == StatusCode::OK {
-                break;
-            }
+        while let Err(last) = trader.trade(b, 1) {
             assert!(
                 started.elapsed() < Duration::from_secs(20),
-                "round {round}: no trade within 20 s (last {s})"
+                "round {round}: no trade within 20 s (last: {last})"
             );
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
@@ -224,13 +219,8 @@ async fn failover_keeps_the_realm_playable() {
             kept, 1,
             "round {round}: writes made after the failover survived the rebuild"
         );
-        let (s, _) = h
-            .post("/realms/silverpine/trade", &token, trade.clone())
-            .await;
-        assert_eq!(
-            s,
-            StatusCode::OK,
-            "round {round}: trading on the rebuilt primary"
-        );
+        trader
+            .trade(b, 1)
+            .unwrap_or_else(|e| panic!("round {round}: trading on the rebuilt primary: {e}"));
     }
 }

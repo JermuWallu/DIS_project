@@ -23,8 +23,8 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::chat::store_chat;
-use crate::play::train;
-use crate::realms::load_characters;
+use crate::play::{Trade, TradeMode, trade_with_retry, train};
+use crate::realms::{load_characters, public_character};
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
 
@@ -90,11 +90,10 @@ enum Event {
     },
     /// A database job has finished.
     Done {
-        character_id: i64,
-        /// For the player, if there is news.
-        reply: Option<ServerMsg>,
-        /// For the rules.
-        input: Input,
+        /// News for players, by character.
+        replies: Vec<(i64, ServerMsg)>,
+        /// For the rules, if they have to know.
+        input: Option<Input>,
     },
 }
 
@@ -173,6 +172,12 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
                 } => {
                     tokio::spawn(run_training(realm.clone(), character_id, skill_id));
                 }
+                Effect::Trade { from, to, amount } => {
+                    tokio::spawn(run_trade(realm.clone(), from, to, amount));
+                }
+                Effect::Inspect { by, id } => {
+                    tokio::spawn(run_inspect(realm.clone(), by, id));
+                }
                 Effect::StoreChat(id, body) => {
                     tokio::spawn(run_chat(realm.clone(), id, body));
                 }
@@ -217,7 +222,7 @@ fn explain(e: &AppError) -> String {
 /// **Inputs:** `realm`, `character_id`, `skill_id`. **Output:** none.
 async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16) {
     let primary = realm.primary();
-    let (reply, result) = match train(&primary.pool, character_id, skill_id).await {
+    let (replies, result) = match train(&primary.pool, character_id, skill_id).await {
         Ok((character, gained_xp)) => {
             let reply = ServerMsg::Trained {
                 skill_id,
@@ -225,14 +230,69 @@ async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16)
                 character: Box::new(character),
                 source: primary.name,
             };
-            (Some(reply), Ok(()))
+            (vec![(character_id, reply)], Ok(()))
         }
-        Err(e) => (None, Err(explain(&e))),
+        Err(e) => (Vec::new(), Err(explain(&e))),
     };
     let done = Event::Done {
-        character_id,
-        reply,
-        input: Input::Trained(character_id, result),
+        replies,
+        input: Some(Input::Trained(character_id, result)),
+    };
+    let _ = realm.world.events.send(done).await;
+}
+
+/// Moves gold between two players (ordered locks and retries, Part 1 §4.3) and tells both.
+///
+/// **Inputs:** `realm`; `from`, `to` – characters in the world; `amount` – more than 0.
+/// **Output:** none.
+async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
+    let primary = realm.primary();
+    let trade = Trade {
+        // The connection already proved that `from` belongs to the player.
+        owner: None,
+        from,
+        to,
+        amount,
+    };
+    let (result, _) = trade_with_retry(&primary.pool, trade, TradeMode::game()).await;
+    let replies = match result {
+        Ok(r) => [(from, r.from_gold), (to, r.to_gold)]
+            .map(|(id, gold)| {
+                let msg = ServerMsg::Traded {
+                    from,
+                    to,
+                    amount,
+                    gold,
+                    attempts: r.attempts,
+                    source: primary.name.clone(),
+                };
+                (id, msg)
+            })
+            .into(),
+        Err(e) => vec![(from, ServerMsg::Notice { text: explain(&e) })],
+    };
+    let done = Event::Done {
+        replies,
+        input: None,
+    };
+    let _ = realm.world.events.send(done).await;
+}
+
+/// Reads another player's public details and sends them.
+///
+/// **Inputs:** `realm`; `by` – who asks; `id` – whom about. **Output:** none.
+async fn run_inspect(realm: Arc<RealmHandle>, by: i64, id: i64) {
+    let primary = realm.primary();
+    let msg = match public_character(&primary.pool, id).await {
+        Ok(character) => ServerMsg::Inspected {
+            character,
+            source: primary.name,
+        },
+        Err(e) => ServerMsg::Notice { text: explain(&e) },
+    };
+    let done = Event::Done {
+        replies: vec![(by, msg)],
+        input: None,
     };
     let _ = realm.world.events.send(done).await;
 }
@@ -243,9 +303,11 @@ async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16)
 async fn run_chat(realm: Arc<RealmHandle>, character_id: i64, body: String) {
     let stored = store_chat(&realm.primary().pool, character_id, &body).await;
     let done = Event::Done {
-        character_id,
-        reply: None,
-        input: Input::ChatStored(character_id, stored.map_err(|e| explain(&e))),
+        replies: Vec::new(),
+        input: Some(Input::ChatStored(
+            character_id,
+            stored.map_err(|e| explain(&e)),
+        )),
     };
     let _ = realm.world.events.send(done).await;
 }
@@ -294,18 +356,23 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
                 ClientMsg::Walk { dir } => Some(Input::Walk(character_id, dir)),
                 ClientMsg::Interact => Some(Input::Interact(character_id)),
                 ClientMsg::Chat { body } => Some(Input::Chat(character_id, body)),
+                ClientMsg::Trade { to, amount } => Some(Input::Trade {
+                    from: character_id,
+                    to,
+                    amount,
+                }),
+                ClientMsg::Inspect { character_id: id } => Some(Input::Inspect {
+                    by: character_id,
+                    id,
+                }),
                 ClientMsg::Join { .. } => None,
             }
         }
-        Event::Done {
-            character_id,
-            reply,
-            input,
-        } => {
-            if let Some(msg) = reply {
-                tell(conns, character_id, &msg);
+        Event::Done { replies, input } => {
+            for (id, msg) in replies {
+                tell(conns, id, &msg);
             }
-            Some(input)
+            input
         }
     }
 }

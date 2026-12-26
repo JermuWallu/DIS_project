@@ -11,20 +11,17 @@
 //!   deadlocks) cancels a transaction that waits too long (55P03); it is retried as well.
 //!
 //! All of it runs on the realm's synchronous primary, so a committed trade is also on the standby.
+//! Players trade and train through the 2D world ([`crate::socket`]).
 
 use std::time::Duration;
 
-use axum::Json;
-use axum::extract::{Path, State};
-use common::api::{CharacterInfo, Sourced, TradeRequest, TradeResult};
+use common::api::{CharacterInfo, TradeResult};
 use common::error::{AppError, sqlstate};
-use common::extract::AuthUser;
 use common::game::{gold_for_training, level_for_xp};
 use common::static_data::skill;
 use sqlx::PgPool;
 
 use crate::realms::load_characters;
-use crate::state::AppState;
 
 /// In which order a trade locks its two character rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,58 +286,6 @@ pub async fn run_trades(
         total.add(&r.expect("trade task"));
     }
     total
-}
-
-/// `POST /realms/{realm}/trade`: sends gold from one of the caller's characters to another
-/// character on the same realm (by id or name), with ordered locking and automatic retry.
-///
-/// **Inputs:** realm id; JSON [`TradeRequest`]; bearer token.
-/// **Output:** [`TradeResult`] with the realm primary as source.
-/// **Errors:** 400 bad amount / same character / no target; 403 not your character; 404 unknown
-/// character; 422 not enough gold; 503 realm DB down.
-pub async fn trade(
-    State(st): State<AppState>,
-    Path(realm): Path<String>,
-    user: AuthUser,
-    Json(req): Json<TradeRequest>,
-) -> Result<Json<Sourced<TradeResult>>, AppError> {
-    if req.amount <= 0 {
-        return Err(AppError::BadRequest("amount must be positive".into()));
-    }
-    let primary = st.realm(&realm)?.primary();
-    let to = match (req.to_character_id, req.to_name.as_deref().map(str::trim)) {
-        (Some(id), _) => id,
-        (None, Some(name)) if !name.is_empty() => {
-            sqlx::query_scalar::<_, i64>("SELECT character_id FROM character WHERE name = $1")
-                .bind(name)
-                .fetch_optional(&primary.pool)
-                .await?
-                .ok_or_else(|| {
-                    AppError::NotFound(format!("no character named {name} on this realm"))
-                })?
-        }
-        _ => {
-            return Err(AppError::BadRequest(
-                "give to_character_id or to_name".into(),
-            ));
-        }
-    };
-    if to == req.from_character_id {
-        return Err(AppError::BadRequest(
-            "can't trade with the same character".into(),
-        ));
-    }
-    let t = Trade {
-        owner: Some(user.account_id),
-        from: req.from_character_id,
-        to,
-        amount: req.amount,
-    };
-    let (result, _) = trade_with_retry(&primary.pool, t, TradeMode::game()).await;
-    Ok(Json(Sourced {
-        source: primary.name,
-        data: result?,
-    }))
 }
 
 /// XP gained by one training session: grows a little with the skill's level.

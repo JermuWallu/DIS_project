@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{CharacterInfo, ChatMessage};
+use crate::api::{CharacterInfo, ChatMessage, PublicCharacter};
 use crate::map::Dir;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
@@ -25,6 +25,10 @@ pub enum ClientMsg {
     Interact,
     /// Say something to everybody in the realm (1–200 characters).
     Chat { body: String },
+    /// Send gold to another player in the realm.
+    Trade { to: i64, amount: i64 },
+    /// Look at another player in the realm.
+    Inspect { character_id: i64 },
 }
 
 /// One player as everybody in the realm sees it.
@@ -60,6 +64,25 @@ pub enum ServerMsg {
         gained_xp: i64,
         character: Box<CharacterInfo>,
         /// Database node that committed it.
+        source: String,
+    },
+    /// A trade with this player has been committed; sent to both sides.
+    Traded {
+        from: i64,
+        to: i64,
+        amount: i64,
+        /// The receiving player's own gold after this trade. When several trades finish at once,
+        /// a later message can carry an older amount.
+        gold: i64,
+        /// Attempts it took (> 1 after a deadlock or lock timeout was retried).
+        attempts: u32,
+        /// Database node that committed it.
+        source: String,
+    },
+    /// Answer to [`ClientMsg::Inspect`].
+    Inspected {
+        character: PublicCharacter,
+        /// Database node it was read from.
         source: String,
     },
     /// Somebody said something; it is stored in the realm database.

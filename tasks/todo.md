@@ -87,10 +87,10 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
 - [x] **Task 16: Chat in the world (S)** **Verify:** existing chat tests, adapted to the world connection **Depends on:** 14
   - [x] messages go through the tick loop and show beside the map and as speech bubbles; WASD and E don't act while typing
   - [x] length, ownership and mute rules still hold
-- [ ] **Task 17: Click a player to inspect or trade (M)** **Verify:** test that inspect returns nothing else; existing trade tests; manual trade between two clients **Depends on:** 14
-  - [ ] clicking a player offers *Inspect* (name, guild and total level only: Part 1 lets players see "limited info") and *Trade*
-  - [ ] Trade goes through the tick loop and uses the existing ordered-lock transaction with retry; both see their new gold right after the commit
-  - [ ] a side panel shows your own gold, level and skills
+- [x] **Task 17: Click a player to inspect or trade (M)** **Verify:** test that inspect returns nothing else; existing trade tests; manual trade between two clients **Depends on:** 14
+  - [x] clicking a player offers *Inspect* (name, guild and total level only: Part 1 lets players see "limited info") and *Trade*
+  - [x] Trade goes through the tick loop and uses the existing ordered-lock transaction with retry; both see their new gold right after the commit
+  - [x] a side panel shows your own gold, level and skills
 - [ ] **Task 18: The crowd (M)** **Verify:** integration test with 30 players and one request; tick time stays under 200 ms **Depends on:** 15, 16, 17
   - [ ] `scripts/crowd.sh silverpine --count 30` logs in seeded players over the normal API and WebSocket, with no database access; they wander and train until it is stopped
   - [ ] when a player writes "give me money", every one of them trades 10–100 gold to that player

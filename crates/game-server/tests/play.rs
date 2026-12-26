@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::auth::Role;
 use common::world_msg::{ClientMsg, ServerMsg};
-use game_server::play::{LockOrder, TradeMode, run_trades};
+use game_server::play::{LockOrder, Trade, TradeMode, run_trades, trade_with_retry};
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
@@ -111,8 +111,8 @@ async fn training_rules() {
     assert_eq!(xp, 0);
 }
 
-/// A trade moves gold between two characters on the same realm; bad trades change nothing.
-#[tokio::test]
+/// A trade moves gold between two players in a realm and tells both; bad trades change nothing.
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the running stack"]
 async fn trade_moves_gold_and_rejects_bad_trades() {
     let h = start("eu").await;
@@ -123,80 +123,79 @@ async fn trade_moves_gold_and_rejects_bad_trades() {
     let b = h.character("silverpine", &bob).await;
     set_gold(&db, a, 100).await;
     set_gold(&db, b, 0).await;
+    let alice_in = h.enter("silverpine", &alice, a);
+    let bob_in = h.enter("silverpine", &bob, b);
+    alice_in.wait_player(b, |_| true);
 
-    let (s, body) = h
-        .post(
-            "/realms/silverpine/trade",
-            &alice,
-            json!({"from_character_id": a, "to_character_id": b, "amount": 40}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["from_gold"], 60);
-    assert_eq!(body["data"]["to_gold"], 40);
+    assert_eq!(alice_in.trade(b, 40), Ok(60));
+    let got = bob_in.wait(|m| matches!(m, ServerMsg::Traded { .. }));
+    let ServerMsg::Traded {
+        from,
+        amount,
+        gold: bobs,
+        source,
+        ..
+    } = got
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (from, amount, bobs, source.as_str()),
+        (a, 40, 40, "silverpine-primary")
+    );
 
-    // Would make gold negative: 422, and nothing changes.
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/trade",
-            &alice,
-            json!({"from_character_id": a, "to_character_id": b, "amount": 61}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    // Would make gold negative: refused, and nothing changes.
+    let why = alice_in.trade(b, 61).unwrap_err();
+    assert!(why.contains("not enough gold"), "{why}");
     assert_eq!((gold(&db, a).await, gold(&db, b).await), (60, 40));
 
-    // Bob can't send Alice's gold; no zero/negative amounts; no trading with yourself; unknown target.
+    // No zero or negative amounts, no trading with yourself or with somebody who isn't there.
+    for (to, amount) in [(b, 0), (b, -5), (a, 1), (i64::MAX, 1)] {
+        alice_in.trade(to, amount).unwrap_err();
+    }
+    assert_eq!((gold(&db, a).await, gold(&db, b).await), (60, 40));
+    // Nobody can send Alice's gold: a trade always comes from the character that entered, and only
+    // Alice can enter with hers. The old HTTP endpoint, which named the sender, is gone.
+    let reason = h.enter("silverpine", &bob, a).wait_closed();
+    assert!(reason.contains("not your character"), "{reason}");
     let (s, _) = h
         .post(
             "/realms/silverpine/trade",
-            &bob,
+            &alice,
             json!({"from_character_id": a, "to_character_id": b, "amount": 1}),
         )
         .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    for amount in [0, -5] {
-        let (s, _) = h
-            .post(
-                "/realms/silverpine/trade",
-                &alice,
-                json!({"from_character_id": a, "to_character_id": b, "amount": amount}),
-            )
-            .await;
-        assert_eq!(s, StatusCode::BAD_REQUEST);
-    }
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/trade",
-            &alice,
-            json!({"from_character_id": a, "to_character_id": a, "amount": 1}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, _) = h
-        .post(
-            "/realms/silverpine/trade",
-            &alice,
-            json!({"from_character_id": a, "to_name": "No Such Hero", "amount": 1}),
-        )
-        .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    // The rule is also enforced below the world, for every other caller.
+    let trade = Trade {
+        owner: Some(-1),
+        from: a,
+        to: b,
+        amount: 1,
+    };
+    let (result, _) = trade_with_retry(&db, trade, TradeMode::game()).await;
+    assert_eq!(result.unwrap_err().status(), StatusCode::FORBIDDEN);
+}
 
-    // The target can be given by name (as in the client).
-    let name: String = sqlx::query_scalar("SELECT name FROM character WHERE character_id = $1")
-        .bind(b)
-        .fetch_one(&db)
-        .await
-        .unwrap();
-    let (s, body) = h
-        .post(
-            "/realms/silverpine/trade",
-            &alice,
-            json!({"from_character_id": a, "to_name": name, "amount": 10}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{body}");
-    assert_eq!((gold(&db, a).await, gold(&db, b).await), (50, 50));
+/// Inspecting somebody shows name, guild and total level, and nothing else (Part 1 §2.1).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn inspect_shows_only_limited_info() {
+    let h = start("eu").await;
+    let (_, alice) = h.account(Role::Player).await;
+    let (_, bob) = h.account(Role::Player).await;
+    let a = h.character("silverpine", &alice).await;
+    let b = h.character("silverpine", &bob).await;
+    let alice_in = h.enter("silverpine", &alice, a);
+    let _bob_in = h.enter("silverpine", &bob, b);
+    alice_in.wait_player(b, |_| true);
+    alice_in.send(ClientMsg::Inspect { character_id: b });
+    let msg = alice_in.wait(|m| matches!(m, ServerMsg::Inspected { .. }));
+    let json = serde_json::to_value(&msg).unwrap();
+    let mut keys: Vec<_> = json["character"].as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["character_id", "guild", "name", "total_level"]);
+    assert_eq!(json["character"]["total_level"], 10, "10 skills at level 1");
 }
 
 /// Lock order and pause for the concurrency test.

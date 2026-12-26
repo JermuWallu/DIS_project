@@ -39,6 +39,17 @@ pub enum Input {
     Trained(i64, Result<(), String>),
     /// A chat message from a player.
     Chat(i64, String),
+    /// Send gold to another player.
+    Trade {
+        from: i64,
+        to: i64,
+        amount: i64,
+    },
+    /// Look at another player.
+    Inspect {
+        by: i64,
+        id: i64,
+    },
     /// The database's answer to [`Effect::StoreChat`].
     ChatStored(i64, Result<ChatMessage, String>),
 }
@@ -54,6 +65,10 @@ pub enum Effect {
     Train { character_id: i64, skill_id: i16 },
     /// Store a chat message, then answer with [`Input::ChatStored`].
     StoreChat(i64, String),
+    /// Move gold between two players in one transaction and tell both.
+    Trade { from: i64, to: i64, amount: i64 },
+    /// Read what `by` may know about a player and send it.
+    Inspect { by: i64, id: i64 },
     /// Send everybody a stored chat message.
     Chat(ChatMessage),
     /// Tell a player that something was refused, and why.
@@ -183,6 +198,26 @@ impl World {
                 if self.players.contains_key(&id) {
                     effects.push(Effect::StoreChat(id, body));
                 }
+                false
+            }
+            Input::Trade { from, to, amount } => {
+                effects.push(if amount <= 0 {
+                    Effect::Refuse(from, "the amount must be more than 0".into())
+                } else if from == to {
+                    Effect::Refuse(from, "you can't trade with yourself".into())
+                } else if !self.players.contains_key(&to) {
+                    Effect::Refuse(from, "that player has left".into())
+                } else {
+                    Effect::Trade { from, to, amount }
+                });
+                false
+            }
+            Input::Inspect { by, id } => {
+                effects.push(if self.players.contains_key(&id) {
+                    Effect::Inspect { by, id }
+                } else {
+                    Effect::Refuse(by, "that player has left".into())
+                });
                 false
             }
             Input::ChatStored(id, stored) => {
@@ -489,5 +524,33 @@ mod tests {
         let effects = w.tick(vec![Input::ChatStored(1, Err("too long".into()))]);
         assert_eq!(effects, [Effect::Refuse(1, "too long".into())]);
         assert!(w.tick(vec![Input::Chat(2, "not here".into())]).is_empty());
+    }
+
+    /// Trades and inspections work between players who are in the world; amounts are checked.
+    #[test]
+    fn trades_need_two_players_and_a_sensible_amount() {
+        let mut w = world_with(1, town().spawn);
+        w.tick(vec![enter(2, None)]);
+        let trade = |to, amount| Input::Trade {
+            from: 1,
+            to,
+            amount,
+        };
+        assert_eq!(
+            w.tick(vec![trade(2, 50)]),
+            [Effect::Trade {
+                from: 1,
+                to: 2,
+                amount: 50
+            }]
+        );
+        for bad in [trade(1, 5), trade(3, 5), trade(2, 0), trade(2, -5)] {
+            let effects = w.tick(vec![bad.clone()]);
+            assert!(matches!(&effects[..], [Effect::Refuse(1, _)]), "{bad:?}");
+        }
+        let inspect = |id| Input::Inspect { by: 1, id };
+        assert_eq!(w.tick(vec![inspect(2)]), [Effect::Inspect { by: 1, id: 2 }]);
+        let effects = w.tick(vec![inspect(3)]);
+        assert!(matches!(&effects[..], [Effect::Refuse(1, _)]));
     }
 }

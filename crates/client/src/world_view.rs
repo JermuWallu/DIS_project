@@ -178,6 +178,8 @@ pub struct WorldView {
     said: HashMap<i64, (Instant, String)>,
     /// Texts rising above the player's own character, e.g. "+150 Mining".
     floats: Vec<(Instant, String)>,
+    /// Texts so far; spreads them out sideways.
+    floated: usize,
 }
 
 impl WorldView {
@@ -191,6 +193,7 @@ impl WorldView {
             started: Instant::now(),
             said: HashMap::new(),
             floats: Vec::new(),
+            floated: 0,
         }
     }
 
@@ -234,11 +237,24 @@ impl WorldView {
     /// Lets a text rise above the player's own character. **Inputs:** `text`. **Output:** none.
     pub fn float(&mut self, text: String) {
         self.floats.push((Instant::now(), text));
+        self.floated += 1;
     }
 
     /// Shows what a player said in a bubble. **Inputs:** `id`, `body`. **Output:** none.
     pub fn say(&mut self, id: i64, body: &str) {
         self.said.insert(id, (Instant::now(), bubble_text(body)));
+    }
+
+    /// A player's name. **Inputs:** `id`. **Output:** the name, or "someone" who has left.
+    pub fn name_of(&self, id: i64) -> String {
+        self.avatars
+            .get(&id)
+            .map_or("someone".into(), |a| a.view.name.clone())
+    }
+
+    /// Whether a player is in the realm. **Inputs:** `id`. **Output:** `true` if so.
+    pub fn is_here(&self, id: i64) -> bool {
+        self.avatars.contains_key(&id)
     }
 
     /// How many players are here. **Inputs:** `self`. **Output:** the count.
@@ -248,10 +264,12 @@ impl WorldView {
 
     /// Draws the town in all the space of `ui`.
     ///
-    /// **Inputs:** `ui`. **Output:** none.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    /// **Inputs:** `ui`; `selected` – a player to mark.
+    /// **Output:** after a click, the other player who was clicked, or `Some(None)` for a click on
+    /// the ground.
+    pub fn show(&mut self, ui: &mut egui::Ui, selected: Option<i64>) -> Option<Option<i64>> {
         let now = Instant::now();
-        let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click());
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, Color32::BLACK);
         let map = town();
@@ -308,10 +326,22 @@ impl WorldView {
             let key = |p: &Pos2, a: &Avatar| (p.y, a.view.character_id == self.me);
             key(p, a).partial_cmp(&key(q, b)).expect("no NaN positions")
         });
+        let pointer = response
+            .interact_pointer_pos()
+            .filter(|_| response.clicked());
+        let mut clicked = pointer.map(|_| None);
         for (at, a) in &order {
             // Feet stand in the middle of the tile, so the head reaches into the one above.
             let mut body = square(at.x, at.y).translate(vec2(0.0, -tile * 0.25));
             self.tiles.draw_shadow(&painter, body);
+            let id = a.view.character_id;
+            // Those in front are drawn, and therefore found, last.
+            if id != self.me && pointer.is_some_and(|p| body.contains(p)) {
+                clicked = Some(Some(id));
+            }
+            if selected == Some(id) {
+                painter.rect_stroke(body, 6.0, (2.0, theme::GOLD), egui::StrokeKind::Outside);
+            }
             if a.view.training.is_some() {
                 // Working: bob up and down, each player in a rhythm of their own.
                 let beat = now.duration_since(self.started).as_millis() as i64 / 220;
@@ -348,13 +378,18 @@ impl WorldView {
                 let below = place.center_bottom() + vec2(0.0, tile * 0.6);
                 label(&painter, below, &text, 15.0, theme::GOLD);
             }
-            for (since, text) in &self.floats {
+            let first = self.floated - self.floats.len();
+            for (i, (since, text)) in self.floats.iter().enumerate() {
                 let t = since.elapsed().as_secs_f32() / FLOAT_TIME.as_secs_f32();
-                let above = place.center_top() - vec2(0.0, tile * (0.8 + t));
+                // One alone rises straight up; in a rush they fan out.
+                let fan = [0.0, -1.6, 1.6, -0.8, 0.8][(first + i) % 5];
+                let fan = if self.floats.len() > 1 { fan } else { 0.0 };
+                let above = place.center_top() + vec2(fan, -0.8 - 1.4 * t) * tile;
                 label(&painter, above, text, 15.0, theme::GREEN);
             }
         }
         ui.ctx().request_repaint();
+        clicked
     }
 }
 

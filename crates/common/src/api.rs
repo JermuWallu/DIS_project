@@ -144,16 +144,14 @@ pub struct Leaderboard {
     pub me: Option<LeaderboardRow>,
 }
 
-/// `POST /realms/{realm}/trade` body: send gold from one of your characters to another
-/// character on the same realm, given by id or by name.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TradeRequest {
-    pub from_character_id: i64,
-    #[serde(default)]
-    pub to_character_id: Option<i64>,
-    #[serde(default)]
-    pub to_name: Option<String>,
-    pub amount: i64,
+/// What players may know about somebody else's character: "limited info" (Part 1 §2.1), so no
+/// gold, no skills and no account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicCharacter {
+    pub character_id: i64,
+    pub name: String,
+    pub guild: Option<String>,
+    pub total_level: i64,
 }
 
 /// Result of a committed trade.

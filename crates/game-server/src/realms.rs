@@ -5,7 +5,9 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use common::api::{CharacterInfo, CreateCharacterRequest, RealmStatus, SkillLevel, Sourced};
+use common::api::{
+    CharacterInfo, CreateCharacterRequest, PublicCharacter, RealmStatus, SkillLevel, Sourced,
+};
 use common::error::{AppError, constraint};
 use common::extract::AuthUser;
 use sqlx::PgPool;
@@ -115,6 +117,33 @@ pub async fn load_characters(
             }
         })
         .collect())
+}
+
+/// Reads what other players may know about a character (Part 1 §2.1: "limited info").
+///
+/// **Inputs:** `pool` – realm node; `id`. **Output:** name, guild and total level.
+/// **Errors:** 404 unknown character; database errors.
+pub async fn public_character(pool: &PgPool, id: i64) -> Result<PublicCharacter, AppError> {
+    let row: Option<(String, Option<String>, i64)> = sqlx::query_as(
+        "SELECT c.name, g.name,
+                (SELECT coalesce(sum(level), 0) FROM character_skill s
+                  WHERE s.character_id = c.character_id)::bigint
+           FROM character c
+           LEFT JOIN guild_member gm USING (character_id)
+           LEFT JOIN guild g USING (guild_id)
+          WHERE c.character_id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let (name, guild, total_level) =
+        row.ok_or_else(|| AppError::NotFound(format!("character {id} not found on this realm")))?;
+    Ok(PublicCharacter {
+        character_id: id,
+        name,
+        guild,
+        total_level,
+    })
 }
 
 /// `GET /realms/{realm}/characters`: the caller's characters on one realm (realm primary).

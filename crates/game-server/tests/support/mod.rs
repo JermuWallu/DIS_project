@@ -291,6 +291,21 @@ impl Player {
         out
     }
 
+    /// Sends gold to a player and waits for the answer.
+    ///
+    /// **Inputs:** `to`, `amount`. **Output:** this player's gold afterwards, or the refusal.
+    pub fn trade(&self, to: i64, amount: i64) -> Result<i64, String> {
+        self.send(ClientMsg::Trade { to, amount });
+        match self.wait(|m| match m {
+            ServerMsg::Traded { to: t, .. } => *t == to,
+            m => matches!(m, ServerMsg::Notice { .. }),
+        }) {
+            ServerMsg::Traded { gold, .. } => Ok(gold),
+            ServerMsg::Notice { text } => Err(text),
+            _ => unreachable!(),
+        }
+    }
+
     /// Says something in the realm chat and waits until it is stored and sent to everybody.
     ///
     /// **Inputs:** `body`. **Output:** the message as everybody gets it.
