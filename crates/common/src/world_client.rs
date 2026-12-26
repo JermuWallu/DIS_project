@@ -179,3 +179,45 @@ fn session(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    /// After the server drops the connection the client joins again by itself; after `Closed` it
+    /// stays away.
+    #[test]
+    fn reconnects_until_the_server_says_closed() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let game = format!("http://{}", listener.local_addr().unwrap());
+        let conn = WorldConn::open(&game, "silverpine", "secret", 7, || {});
+        let join = |ws: &mut WebSocket<TcpStream>| -> ClientMsg {
+            serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
+        };
+        let expected = ClientMsg::Join {
+            token: "secret".into(),
+            character_id: 7,
+        };
+
+        let mut first = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        assert_eq!(join(&mut first), expected);
+        drop(first);
+
+        let mut second = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+        assert_eq!(join(&mut second), expected, "joined again");
+        let closed = ServerMsg::Closed {
+            reason: "bye".into(),
+        };
+        let text = serde_json::to_string(&closed).unwrap();
+        second.send(Message::text(text)).unwrap();
+        let got = conn.recv(Duration::from_secs(5));
+        assert!(matches!(got, Some(ServerMsg::Closed { .. })), "{got:?}");
+
+        listener.set_nonblocking(true).unwrap();
+        std::thread::sleep(RECONNECT + Duration::from_millis(300));
+        assert!(listener.accept().is_err(), "no third attempt");
+        assert!(!conn.online());
+    }
+}

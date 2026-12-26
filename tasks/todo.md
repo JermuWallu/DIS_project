@@ -76,10 +76,10 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] holding a direction moves one tile per tick, never faster; a blocked tile is refused; two players can share a tile
   - [x] over a real WebSocket, two players on Silverpine get each other's moves and a player on Ironhollow gets none
   - [x] a bad token or someone else's character is refused
-- [ ] **Task 14: Walk around in the client (M)** **Verify:** two clients side by side; test for saved positions. **You try the walking here.** **Depends on:** 13
-  - [ ] *Enter World* opens the town; walking is smooth, the camera follows, and you turn towards a blocked tile without moving
-  - [ ] other players have name tags and move smoothly
-  - [ ] a lost connection reconnects; your position survives leaving, and a server restart (at most 10 s old)
+- [x] **Task 14: Walk around in the client (M)** **Verify:** two clients side by side; test for saved positions. **You try the walking here.** **Depends on:** 13
+  - [x] *Enter World* opens the town; walking is smooth, the camera follows, and you turn towards a blocked tile without moving
+  - [x] other players have name tags and move smoothly
+  - [x] a lost connection reconnects; your position survives leaving, and a server restart (at most 10 s old)
 - [ ] **Task 15: Train on tiles (M)** **Verify:** tick-rule tests; existing training and failover tests moved to the world connection with the same checks **Depends on:** 14
   - [ ] a training tile shows "E  Train Mining"; E starts it, XP comes every 2 s, walking or E stops it
   - [ ] the server refuses to train on any other tile; the old HTTP train endpoint is removed so the check can't be bypassed

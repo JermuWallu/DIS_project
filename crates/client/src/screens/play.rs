@@ -1,21 +1,29 @@
-//! In-world screen (SPEC S2): the character sheet with *train* buttons, a gold *trade* form and
-//! the realm chat (polled every 2 s).
+//! In-world screen (SPEC S2, Decision 10): the 2D town, and beside it the character sheet with
+//! *train* buttons, a gold *trade* form and the realm chat (polled every 2 s).
 //! Every write goes to the realm primary; the badge shows which node answered.
 
 use std::time::{Duration, Instant};
 
 use common::api::{CharacterInfo, ChatMessage, Sourced, TradeResult};
 use common::game::{MAX_LEVEL, xp_for_level};
+use common::world_client::WorldConn;
+use common::world_msg::{ClientMsg, ServerMsg};
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
 use crate::theme;
+use crate::world_view::{WalkKeys, WorldView, label, read_keys};
 
 /// State of the play screen.
 pub struct PlayScreen {
     world: EnterWorld,
+    conn: WorldConn,
+    view: WorldView,
+    keys: WalkKeys,
+    /// Why the server ended the session, once it has.
+    closed: Option<String>,
     /// Node that served the last read or write of the character.
     source: String,
     trade_to: String,
@@ -37,12 +45,30 @@ const CHAT_POLL: Duration = Duration::from_secs(2);
 /// Messages kept on screen.
 const CHAT_KEEP: usize = 100;
 
+/// Width of the panel beside the town.
+const PANEL: f32 = 380.0;
+
 impl PlayScreen {
-    /// Creates the screen for the character that entered the world.
+    /// Enters the world with a character: connects and creates the screen. The connection closes
+    /// when the screen is left.
     ///
-    /// **Inputs:** `world` – character, realm and game server. **Output:** the screen.
-    pub fn new(world: EnterWorld) -> PlayScreen {
+    /// **Inputs:** `ctx`; `api` – for the session token; `world` – character, realm and server.
+    /// **Output:** the screen.
+    pub fn new(ctx: &egui::Context, api: &Api, world: EnterWorld) -> PlayScreen {
+        let id = world.character.character_id;
+        let wake = ctx.clone();
+        let conn = WorldConn::open(
+            &world.game,
+            &world.realm_id,
+            api.token().unwrap_or_default(),
+            id,
+            move || wake.request_repaint(),
+        );
         PlayScreen {
+            conn,
+            view: WorldView::new(ctx, id),
+            keys: WalkKeys::default(),
+            closed: None,
             source: world.realm_primary.clone(),
             world,
             trade_to: String::new(),
@@ -140,6 +166,37 @@ impl PlayScreen {
         }
     }
 
+    /// Takes messages from the world connection and sends the walking keys.
+    ///
+    /// **Inputs:** `ctx`. **Output:** none.
+    fn play(&mut self, ctx: &egui::Context) {
+        while let Some(msg) = self.conn.try_recv() {
+            match msg {
+                ServerMsg::Welcome { .. } => self.keys.reset(),
+                ServerMsg::Players { players, .. } => self.view.update(players, Instant::now()),
+                ServerMsg::Closed { reason } => self.closed = Some(reason),
+            }
+        }
+        let (pressed, down) = read_keys(ctx);
+        for dir in self.keys.update(&pressed, &down) {
+            self.conn.send(ClientMsg::Walk { dir });
+        }
+    }
+
+    /// Draws the town, with a notice when the connection is down.
+    ///
+    /// **Inputs:** `ui`. **Output:** none.
+    fn town(&mut self, ui: &mut egui::Ui) {
+        self.view.show(ui);
+        let notice = match &self.closed {
+            Some(reason) => format!("{reason} (choose Realms to enter again)"),
+            None if !self.conn.online() => "Connecting to the realm…".to_string(),
+            None => return,
+        };
+        let middle = ui.min_rect().center();
+        label(ui.painter(), middle, &notice, 20.0, theme::AMBER);
+    }
+
     /// Appends new chat messages (skipping ones already shown) and trims old ones.
     ///
     /// **Inputs:** `msgs` – oldest first. **Output:** none.
@@ -186,7 +243,7 @@ impl PlayScreen {
                 egui::TextEdit::singleline(&mut self.chat_input)
                     .hint_text("Say something (max 200 characters)")
                     .char_limit(200)
-                    .desired_width(320.0),
+                    .desired_width(250.0),
             );
             let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let busy = self.t_chat_post.is_some();
@@ -226,8 +283,25 @@ impl PlayScreen {
     pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, api);
-        let ch = self.world.character.clone();
+        self.play(&ctx);
+        egui::Panel::right("sheet")
+            .exact_size(PANEL)
+            .resizable(false)
+            .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(12.0))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_max_width(PANEL - 40.0);
+                    self.side(ui, &ctx, api)
+                });
+            });
+        egui::CentralPanel::no_frame().show(ui, |ui| self.town(ui));
+    }
 
+    /// Draws the panel beside the town: character, skills, trade and chat.
+    ///
+    /// **Inputs:** `ui`, `ctx`, `api`. **Output:** none.
+    fn side(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, api: &Api) {
+        let ch = self.world.character.clone();
         ui.horizontal(|ui| {
             ui.label(theme::title(&ch.name));
             ui.label(format!(
@@ -240,7 +314,7 @@ impl PlayScreen {
                 .on_hover_text("Reload from the realm primary")
                 .clicked()
             {
-                self.reload(&ctx, api);
+                self.reload(ctx, api);
             }
         });
         ui.label(format!(
@@ -256,92 +330,85 @@ impl PlayScreen {
         theme::message(ui, &self.message);
         ui.add_space(8.0);
 
-        ui.columns(2, |cols| {
-            theme::card(&mut cols[0], |ui| {
-                ui.label(theme::section("Skills"));
-                let busy = self.t_train.is_some();
-                egui::Grid::new("skills")
-                    .striped(true)
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        for h in ["SKILL", "LEVEL", "XP", "PROGRESS", ""] {
-                            ui.label(RichText::new(h).small().strong());
-                        }
-                        ui.end_row();
-                        for s in &ch.skills {
-                            ui.label(&s.name);
-                            ui.label(RichText::new(s.level.to_string()).strong());
-                            ui.label(s.xp.to_string());
-                            let progress = if s.level >= MAX_LEVEL {
-                                1.0
-                            } else {
-                                let lo = xp_for_level(s.level);
-                                let hi = xp_for_level(s.level + 1);
-                                (s.xp - lo) as f32 / (hi - lo).max(1) as f32
-                            };
-                            ui.add(egui::ProgressBar::new(progress).desired_width(120.0));
-                            if ui.add_enabled(!busy, egui::Button::new("Train")).clicked() {
-                                let (a, game, realm) = (
-                                    api.clone(),
-                                    self.world.game.clone(),
-                                    self.world.realm_id.clone(),
-                                );
-                                let (id, skill) = (ch.character_id, s.skill_id);
-                                self.t_train = Some(Task::spawn(&ctx, move || {
-                                    a.train(&game, &realm, id, skill)
-                                }));
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
-
-            theme::card(&mut cols[1], |ui| {
-                ui.label(theme::section("💰 Trade gold"));
-                ui.label(format!(
-                    "Send gold to another character on {}. Both rows are locked in a fixed order, \
-                     so concurrent trades can't deadlock.",
-                    self.world.realm_name
-                ));
-                ui.add_space(4.0);
-                egui::Grid::new("trade").show(ui, |ui| {
-                    ui.label("To character");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.trade_to).hint_text("e.g. Kelvorn"),
-                    );
+        theme::card(ui, |ui| {
+            ui.label(theme::section("Skills"));
+            let busy = self.t_train.is_some();
+            egui::Grid::new("skills")
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for h in ["SKILL", "LEVEL", "PROGRESS", ""] {
+                        ui.label(RichText::new(h).small().strong());
+                    }
                     ui.end_row();
-                    ui.label("Amount");
-                    ui.add(egui::TextEdit::singleline(&mut self.trade_amount).desired_width(80.0));
-                    ui.end_row();
-                });
-                let busy = self.t_trade.is_some();
-                if ui
-                    .add_enabled(!busy, egui::Button::new("Send gold"))
-                    .clicked()
-                {
-                    match self.trade_amount.trim().parse::<i64>() {
-                        Ok(amount) if !self.trade_to.trim().is_empty() => {
+                    for s in &ch.skills {
+                        ui.label(&s.name);
+                        ui.label(RichText::new(s.level.to_string()).strong());
+                        let progress = if s.level >= MAX_LEVEL {
+                            1.0
+                        } else {
+                            let lo = xp_for_level(s.level);
+                            let hi = xp_for_level(s.level + 1);
+                            (s.xp - lo) as f32 / (hi - lo).max(1) as f32
+                        };
+                        ui.add(egui::ProgressBar::new(progress).desired_width(90.0));
+                        if ui.add_enabled(!busy, egui::Button::new("Train")).clicked() {
                             let (a, game, realm) = (
                                 api.clone(),
                                 self.world.game.clone(),
                                 self.world.realm_id.clone(),
                             );
-                            let (from, to) = (ch.character_id, self.trade_to.trim().to_string());
-                            self.t_trade = Some(Task::spawn(&ctx, move || {
-                                a.trade(&game, &realm, from, &to, amount)
-                            }));
+                            let (id, skill) = (ch.character_id, s.skill_id);
+                            self.t_train =
+                                Some(Task::spawn(ctx, move || a.train(&game, &realm, id, skill)));
                         }
-                        _ => {
-                            self.message = Some((
-                                true,
-                                "Enter a character name and a whole number of gold".into(),
-                            ))
-                        }
+                        ui.end_row();
+                    }
+                });
+        });
+
+        theme::card(ui, |ui| {
+            ui.label(theme::section("💰 Trade gold"));
+            ui.label(format!(
+                "Send gold to someone on {}.",
+                self.world.realm_name
+            ));
+            ui.add_space(4.0);
+            egui::Grid::new("trade").show(ui, |ui| {
+                ui.label("To character");
+                ui.add(egui::TextEdit::singleline(&mut self.trade_to).hint_text("e.g. Kelvorn"));
+                ui.end_row();
+                ui.label("Amount");
+                ui.add(egui::TextEdit::singleline(&mut self.trade_amount).desired_width(80.0));
+                ui.end_row();
+            });
+            let busy = self.t_trade.is_some();
+            if ui
+                .add_enabled(!busy, egui::Button::new("Send gold"))
+                .clicked()
+            {
+                match self.trade_amount.trim().parse::<i64>() {
+                    Ok(amount) if !self.trade_to.trim().is_empty() => {
+                        let (a, game, realm) = (
+                            api.clone(),
+                            self.world.game.clone(),
+                            self.world.realm_id.clone(),
+                        );
+                        let (from, to) = (ch.character_id, self.trade_to.trim().to_string());
+                        self.t_trade = Some(Task::spawn(ctx, move || {
+                            a.trade(&game, &realm, from, &to, amount)
+                        }));
+                    }
+                    _ => {
+                        self.message = Some((
+                            true,
+                            "Enter a character name and a whole number of gold".into(),
+                        ))
                     }
                 }
-            });
+            }
         });
         ui.add_space(8.0);
-        theme::card(ui, |ui| self.chat_panel(ui, &ctx, api));
+        theme::card(ui, |ui| self.chat_panel(ui, ctx, api));
     }
 }

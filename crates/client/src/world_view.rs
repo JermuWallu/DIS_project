@@ -1,0 +1,407 @@
+//! Draws the 2D town and its players, and turns WASD into walking inputs.
+//!
+//! The server moves players one tile per tick; this module only animates between the positions it
+//! sends. It never decides where anybody is.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use common::map::{Dir, Tile, town};
+use common::world_msg::{PlayerView, TICK_MS};
+use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
+
+use crate::sprites::{CharacterSheet, TileSet};
+use crate::theme;
+
+/// Time to walk one tile on screen: a tick plus a little, so that an update that arrives slightly
+/// late doesn't make players stop between tiles.
+const STEP: Duration = Duration::from_millis(TICK_MS + 20);
+
+/// The walking keys.
+const KEYS: [(Key, Dir); 4] = [
+    (Key::W, Dir::Up),
+    (Key::A, Dir::Left),
+    (Key::S, Dir::Down),
+    (Key::D, Dir::Right),
+];
+
+/// Which walking keys are down, the latest last: pressing a second key turns at once, and
+/// releasing it continues in the first direction.
+#[derive(Default)]
+pub struct WalkKeys {
+    down: Vec<Dir>,
+    /// What the server was last told.
+    told: Option<Dir>,
+}
+
+impl WalkKeys {
+    /// Compares the keys with the last frame.
+    ///
+    /// **Inputs:** `pressed` – keys that went down since then, also if already released; `down` –
+    /// keys held now. **Output:** the walking inputs to send, in order.
+    pub fn update(&mut self, pressed: &[Dir], down: &[Dir]) -> Vec<Option<Dir>> {
+        let mut out = Vec::new();
+        self.down.retain(|d| down.contains(d));
+        for d in down {
+            if !self.down.contains(d) {
+                self.down.push(*d);
+            }
+        }
+        // A tap that was over before this frame still walks one tile.
+        for d in pressed.iter().filter(|d| !down.contains(d)) {
+            out.push(Some(*d));
+            self.told = Some(*d);
+        }
+        let now = self.down.last().copied();
+        if now != self.told {
+            out.push(now);
+            self.told = now;
+        }
+        out
+    }
+
+    /// Forgets what the server was told (after a reconnect). **Inputs:** `self`. **Output:** none.
+    pub fn reset(&mut self) {
+        self.told = None;
+    }
+}
+
+/// Reads the walking keys, unless something else (such as the chat) has the keyboard.
+///
+/// **Inputs:** `ctx`. **Output:** `(pressed, down)` for [`WalkKeys::update`].
+pub fn read_keys(ctx: &egui::Context) -> (Vec<Dir>, Vec<Dir>) {
+    if ctx.egui_wants_keyboard_input() {
+        return (Vec::new(), Vec::new());
+    }
+    ctx.input(|i| {
+        let pick = |f: &dyn Fn(Key) -> bool| {
+            KEYS.iter()
+                .filter(|(k, _)| f(*k))
+                .map(|(_, d)| *d)
+                .collect()
+        };
+        let down = if i.focused {
+            pick(&|k| i.key_down(k))
+        } else {
+            Vec::new()
+        };
+        (pick(&|k| i.key_pressed(k)), down)
+    })
+}
+
+/// A player on screen.
+struct Avatar {
+    view: PlayerView,
+    /// Where the current step started, in tiles.
+    from: Pos2,
+    since: Instant,
+    /// Alternates the leading foot.
+    steps: usize,
+}
+
+impl Avatar {
+    /// Where the player is drawn now. **Inputs:** `now`. **Output:** the position in tiles.
+    fn at(&self, now: Instant) -> Pos2 {
+        let t = now.duration_since(self.since).as_secs_f32() / STEP.as_secs_f32();
+        let to = pos2(self.view.x as f32, self.view.y as f32);
+        self.from.lerp(to, t.min(1.0))
+    }
+
+    /// The walking frame to show. **Inputs:** `now`. **Output:** 0 standing, 1 or 2 mid-step.
+    fn phase(&self, now: Instant) -> usize {
+        let t = now.duration_since(self.since).as_secs_f32() / STEP.as_secs_f32();
+        let walking = self.from != pos2(self.view.x as f32, self.view.y as f32);
+        if walking && t < 0.6 {
+            1 + self.steps % 2
+        } else {
+            0
+        }
+    }
+}
+
+/// The town on screen.
+pub struct WorldView {
+    me: i64,
+    avatars: BTreeMap<i64, Avatar>,
+    tiles: TileSet,
+    sheets: HashMap<i64, CharacterSheet>,
+    started: Instant,
+}
+
+impl WorldView {
+    /// Creates the view. **Inputs:** `ctx`; `me` – the player's own character. **Output:** the view.
+    pub fn new(ctx: &egui::Context, me: i64) -> WorldView {
+        WorldView {
+            me,
+            avatars: BTreeMap::new(),
+            tiles: TileSet::new(ctx),
+            sheets: HashMap::new(),
+            started: Instant::now(),
+        }
+    }
+
+    /// Takes over the players the server sent.
+    ///
+    /// **Inputs:** `players` – everybody in the realm; `now`. **Output:** none.
+    pub fn update(&mut self, players: Vec<PlayerView>, now: Instant) {
+        let mut old = std::mem::take(&mut self.avatars);
+        for view in players {
+            let to = pos2(view.x as f32, view.y as f32);
+            let avatar = match old.remove(&view.character_id) {
+                Some(a) if (a.view.x, a.view.y) == (view.x, view.y) => Avatar { view, ..a },
+                Some(a) => {
+                    let at = a.at(now);
+                    // Further than two tiles away is not a step: don't slide across the map.
+                    let from = if at.distance(to) > 2.0 { to } else { at };
+                    Avatar {
+                        view,
+                        from,
+                        since: now,
+                        steps: a.steps + 1,
+                    }
+                }
+                None => Avatar {
+                    view,
+                    from: to,
+                    since: now,
+                    steps: 0,
+                },
+            };
+            self.avatars.insert(avatar.view.character_id, avatar);
+        }
+        self.sheets.retain(|id, _| self.avatars.contains_key(id));
+    }
+
+    /// The player's own character as the server last sent it. **Inputs:** `self`. **Output:** it.
+    pub fn my_view(&self) -> Option<&PlayerView> {
+        self.avatars.get(&self.me).map(|a| &a.view)
+    }
+
+    /// How many players are here. **Inputs:** `self`. **Output:** the count.
+    pub fn population(&self) -> usize {
+        self.avatars.len()
+    }
+
+    /// Draws the town in all the space of `ui`.
+    ///
+    /// **Inputs:** `ui`. **Output:** none.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
+        let now = Instant::now();
+        let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, Color32::BLACK);
+        let map = town();
+        // Whole multiples of 16 keep the pixels square; about 19 tiles fit across.
+        let tile = (16.0 * (area.width() / 19.0 / 16.0).round()).max(32.0);
+        let eye = self
+            .avatars
+            .get(&self.me)
+            .map_or(pos2(map.spawn.0 as f32, map.spawn.1 as f32), |a| a.at(now));
+        let camera = camera(
+            eye,
+            area.size() / tile,
+            vec2(map.width as f32, map.height as f32),
+        );
+        let ppp = ui.ctx().pixels_per_point();
+        // Tiles sit on whole screen pixels, or thin lines would show between them.
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let corner = |x: f32, y: f32| {
+            pos2(
+                snap(area.min.x + (x - camera.x) * tile),
+                snap(area.min.y + (y - camera.y) * tile),
+            )
+        };
+        let square = |x: f32, y: f32| Rect::from_min_max(corner(x, y), corner(x + 1.0, y + 1.0));
+
+        let frame = (now.duration_since(self.started).as_millis() / 600 % 2) as usize;
+        let (w, h) = (area.width() / tile, area.height() / tile);
+        for y in camera.y.floor() as i32..=(camera.y + h).ceil() as i32 {
+            for x in camera.x.floor() as i32..=(camera.x + w).ceil() as i32 {
+                let rect = square(x as f32, y as f32);
+                let kind = map.tile(x, y);
+                self.tiles.draw(&painter, rect, kind, (x, y), frame);
+                // Where the ground changes, a thin edge separates the two.
+                let edge = match kind {
+                    Tile::Water => Some((0.14, Color32::from_rgb(0xDC, 0xC4, 0x8C))),
+                    Tile::Path => Some((0.07, Color32::from_rgb(0x8F, 0x8A, 0x4A))),
+                    _ => None,
+                };
+                if let Some((width, colour)) = edge {
+                    for d in Dir::ALL {
+                        let (dx, dy) = d.delta();
+                        if differs(kind, map.tile(x + dx, y + dy)) {
+                            painter.rect_filled(side(rect, d, tile * width), 0.0, colour);
+                        }
+                    }
+                }
+            }
+        }
+
+        // From back to front, with the own character last among those on the same row.
+        let mut order: Vec<(Pos2, &Avatar)> =
+            self.avatars.values().map(|a| (a.at(now), a)).collect();
+        order.sort_by(|(p, a), (q, b)| {
+            let key = |p: &Pos2, a: &Avatar| (p.y, a.view.character_id == self.me);
+            key(p, a).partial_cmp(&key(q, b)).expect("no NaN positions")
+        });
+        for (at, a) in &order {
+            // Feet stand in the middle of the tile, so the head reaches into the one above.
+            let body = square(at.x, at.y).translate(vec2(0.0, -tile * 0.25));
+            self.tiles.draw_shadow(&painter, body);
+            self.sheets
+                .entry(a.view.character_id)
+                .or_insert_with(|| CharacterSheet::new(ui.ctx(), a.view.character_id))
+                .draw(&painter, body, a.view.dir, a.phase(now));
+        }
+        for (at, a) in &order {
+            let colour = if a.view.character_id == self.me {
+                theme::GOLD
+            } else {
+                Color32::WHITE
+            };
+            let top = square(at.x, at.y).center_top() - vec2(0.0, tile * 0.3);
+            label(&painter, top, &a.view.name, 13.0, colour);
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Whether the ground changes between two neighbouring tiles.
+///
+/// **Inputs:** `kind` – path or water; `next` – its neighbour. **Output:** `true` for an edge.
+fn differs(kind: Tile, next: Tile) -> bool {
+    match kind {
+        Tile::Water => next != Tile::Water,
+        // Doors, pedestals and training tiles stand on the path themselves.
+        _ => matches!(
+            next,
+            Tile::Grass | Tile::TallGrass | Tile::Flowers | Tile::Tree | Tile::Rock | Tile::Fence
+        ),
+    }
+}
+
+/// A strip along one side of a tile. **Inputs:** `rect`, `d` – side, `width`. **Output:** the strip.
+fn side(rect: Rect, d: Dir, width: f32) -> Rect {
+    match d {
+        Dir::Up => rect.with_max_y(rect.min.y + width),
+        Dir::Down => rect.with_min_y(rect.max.y - width),
+        Dir::Left => rect.with_max_x(rect.min.x + width),
+        Dir::Right => rect.with_min_x(rect.max.x - width),
+    }
+}
+
+/// Where the top left corner of the screen is on the map: the player in the middle, but never
+/// further out than the edge of the map.
+///
+/// **Inputs:** `eye` – the player's tile; `view` – screen size in tiles; `map` – map size.
+/// **Output:** the corner, in tiles.
+fn camera(eye: Pos2, view: Vec2, map: Vec2) -> Pos2 {
+    let axis = |eye: f32, view: f32, map: f32| {
+        if view >= map {
+            (map - view) / 2.0
+        } else {
+            (eye + 0.5 - view / 2.0).clamp(0.0, map - view)
+        }
+    };
+    pos2(axis(eye.x, view.x, map.x), axis(eye.y, view.y, map.y))
+}
+
+/// Writes text with a dark plate behind it, so it is readable on any tile.
+///
+/// **Inputs:** `painter`; `bottom` – centre of the text's lower edge; `text`; `size`; `colour`.
+/// **Output:** the space used.
+pub fn label(
+    painter: &egui::Painter,
+    bottom: Pos2,
+    text: &str,
+    size: f32,
+    colour: Color32,
+) -> Rect {
+    let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(size), colour);
+    let rect = Align2::CENTER_BOTTOM.anchor_size(bottom, galley.size());
+    painter.rect_filled(
+        rect.expand2(vec2(4.0, 1.0)),
+        4.0,
+        Color32::from_black_alpha(150),
+    );
+    painter.galley(rect.min, galley, colour);
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A player view. **Inputs:** `x`, `y`. **Output:** character 1 there.
+    fn view(x: i32, y: i32) -> PlayerView {
+        PlayerView {
+            character_id: 1,
+            name: "Aria".into(),
+            x,
+            y,
+            dir: Dir::Right,
+        }
+    }
+
+    /// The latest key wins, releasing it returns to the one before, and nothing is sent twice.
+    #[test]
+    fn latest_key_wins() {
+        let mut k = WalkKeys::default();
+        assert_eq!(k.update(&[Dir::Up], &[Dir::Up]), [Some(Dir::Up)]);
+        assert_eq!(k.update(&[], &[Dir::Up]), []);
+        let both = [Dir::Up, Dir::Left];
+        assert_eq!(k.update(&[Dir::Left], &both), [Some(Dir::Left)]);
+        assert_eq!(k.update(&[], &[Dir::Up]), [Some(Dir::Up)]);
+        assert_eq!(k.update(&[], &[]), [None]);
+        assert_eq!(k.update(&[], &[]), []);
+    }
+
+    /// A key that went down and up between two frames is still a tap.
+    #[test]
+    fn short_taps_count() {
+        let mut k = WalkKeys::default();
+        assert_eq!(k.update(&[Dir::Down], &[]), [Some(Dir::Down), None]);
+    }
+
+    /// After a reconnect a key that is still held is sent again.
+    #[test]
+    fn held_keys_are_sent_again_after_a_reconnect() {
+        let mut k = WalkKeys::default();
+        k.update(&[Dir::Up], &[Dir::Up]);
+        k.reset();
+        assert_eq!(k.update(&[], &[Dir::Up]), [Some(Dir::Up)]);
+    }
+
+    /// Players glide from tile to tile, and jump when they are suddenly somewhere else.
+    #[test]
+    fn players_glide_between_tiles() {
+        let ctx = egui::Context::default();
+        let mut w = WorldView::new(&ctx, 1);
+        let t0 = Instant::now();
+        w.update(vec![view(5, 5)], t0);
+        assert_eq!(w.avatars[&1].at(t0), pos2(5.0, 5.0));
+        w.update(vec![view(6, 5)], t0);
+        assert_eq!(w.avatars[&1].at(t0), pos2(5.0, 5.0));
+        assert!((w.avatars[&1].at(t0 + STEP / 2).x - 5.5).abs() < 0.01);
+        assert_ne!(w.avatars[&1].phase(t0 + STEP / 4), 0, "legs move");
+        assert_eq!(w.avatars[&1].at(t0 + STEP), pos2(6.0, 5.0));
+        assert_eq!(w.avatars[&1].phase(t0 + STEP), 0, "standing again");
+        w.update(vec![view(20, 5)], t0 + STEP);
+        assert_eq!(w.avatars[&1].at(t0 + STEP), pos2(20.0, 5.0));
+        w.update(vec![], t0 + STEP);
+        assert_eq!(w.population(), 0);
+    }
+
+    /// The camera follows the player and stops at the edges of the map.
+    #[test]
+    fn camera_stays_on_the_map() {
+        let (view, map) = (vec2(16.0, 12.0), vec2(40.0, 28.0));
+        assert_eq!(camera(pos2(20.0, 14.0), view, map), pos2(12.5, 8.5));
+        assert_eq!(camera(pos2(1.0, 1.0), view, map), pos2(0.0, 0.0));
+        assert_eq!(camera(pos2(39.0, 27.0), view, map), pos2(24.0, 16.0));
+        assert_eq!(
+            camera(pos2(3.0, 3.0), vec2(50.0, 30.0), map),
+            pos2(-5.0, -1.0)
+        );
+    }
+}

@@ -117,6 +117,11 @@ impl eframe::App for WoahApp {
             }
             None => {}
         }
+        // The town fills the window; every other screen is a page that can scroll.
+        if let Screen::Play(play) = &mut self.screen {
+            play.show(ui, &self.api);
+            return;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match &mut self.screen {
                 Screen::Login(login) => {
@@ -129,10 +134,10 @@ impl eframe::App for WoahApp {
                 }
                 Screen::RealmSelect(rs) => {
                     if let RealmOutcome::Enter(e) = rs.show(ui, &self.api) {
-                        self.screen = Screen::Play(Box::new(PlayScreen::new(*e)));
+                        self.screen = Screen::Play(Box::new(PlayScreen::new(&ctx, &self.api, *e)));
                     }
                 }
-                Screen::Play(play) => play.show(ui, &self.api),
+                Screen::Play(_) => {}
                 Screen::Moderator(m) => m.show(ui, &self.api),
                 Screen::Admin(a) => a.show(ui, &self.api),
             });
