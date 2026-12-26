@@ -117,6 +117,9 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
     - NA off: Europe played on, deletion refused after 6 s with nothing changed; NA back 25 s after power-on, deletion done, 0 orphans
     - found and fixed there: `reset_realm.sh` lost what was saved while it copied the data; a new replication slot could be invalidated; too few connections for 31 players
   - [x] I ask you before merging to `main` and before pushing
+- [x] **Task 23: Emails to choose from on the login page (S)** (asked for on 26 Dec)
+  - [x] a list beside the email field: emails that logged in on this computer, newest first, then the four demo logins
+  - [x] picking one fills it in and moves on to the password; passwords are never stored, refused logins aren't remembered
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 

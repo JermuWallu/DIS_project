@@ -25,7 +25,7 @@ cargo run -p client -- --account-url http://localhost:8080
 
 ### Demo logins
 
-The password of every seeded account is `woah-demo`.
+The password of every seeded account is `woah-demo`. The arrow beside the email field on the login page lists the emails that have logged in on your computer (kept in `~/.local/share/woah/emails.txt`, never with a password) and the logins used in the demo.
 
 | Email | Nickname | Role |
 |---|---|---|

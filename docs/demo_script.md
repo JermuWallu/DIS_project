@@ -10,7 +10,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - Open two clients: `cargo run -p client -- --account-url http://192.168.1.61:8080`
 - Try the window size: standing at the campfire on the square, all three pedestals should be visible
 - Open a terminal in the repository, large font, `deploy.env` not visible
-- Every password is `woah-demo`
+- Every password is `woah-demo`; pick the email from the arrow beside the email field
 
 | Login | Role |
 |---|---|

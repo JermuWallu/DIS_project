@@ -159,7 +159,7 @@ crates/game-server/        regional layer, --region eu|na: realms, characters, f
                            /mod/characters, /admin/entities, /admin/cluster; the 2D world
                            (/realms/:realm/world: walk, train, trade, chat, inspect);
                            background tasks: world loop per realm, leaderboard push, failover monitor
-crates/client/             eframe/egui: Login (with sign-up form), RealmSelect, town, Moderator, Admin screens
+crates/client/             eframe/egui: Login (with sign-up form and a list of used emails), RealmSelect, town, Moderator, Admin screens
 crates/tools/              bins: patch_static, seed, demo_trades, orphan_check, crowd
 crates/*/tests/            integration tests (#[ignore], need the running stack)
 sql/global.sql             global primary schema (account_login + profile tables + audit_log)

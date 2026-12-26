@@ -6,8 +6,12 @@ use common::api::AccountInfo;
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
+use crate::emails::EmailHistory;
 use crate::task::{Task, take};
 use crate::theme;
+
+/// The button that opens the list of emails.
+const DROP_DOWN: &str = "⏷";
 
 /// Which form is shown.
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -23,7 +27,8 @@ pub struct LoginScreen {
     nickname: String,
     password: String,
     message: Option<(bool, String)>,
-    login_task: Option<Task<(Api, AccountInfo)>>,
+    emails: EmailHistory,
+    login_task: Option<Task<(Api, AccountInfo, String)>>,
     signup_task: Option<Task<AccountInfo>>,
 }
 
@@ -46,6 +51,7 @@ impl LoginScreen {
             nickname: String::new(),
             password: String::new(),
             message,
+            emails: EmailHistory::open(EmailHistory::default_path()),
             login_task: None,
             signup_task: None,
         }
@@ -71,7 +77,10 @@ impl LoginScreen {
         }
         if let Some(r) = take(&mut self.login_task) {
             match r {
-                Ok((api, acc)) => return LoginOutcome::LoggedIn(api, acc),
+                Ok((api, acc, email)) => {
+                    self.emails.remember(&email);
+                    return LoginOutcome::LoggedIn(api, acc);
+                }
                 Err(e) => self.message = Some((true, e)),
             }
         }
@@ -103,11 +112,7 @@ impl LoginScreen {
                 ui.add_space(10.0);
 
                 ui.label("Email");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.email)
-                        .hint_text("aria@woah.test")
-                        .desired_width(f32::INFINITY),
-                );
+                let picked = self.email_field(ui);
                 if self.mode == Mode::SignUp {
                     ui.label("Nickname (3–16 letters, digits or _)");
                     ui.add(
@@ -120,6 +125,9 @@ impl LoginScreen {
                         .password(true)
                         .desired_width(f32::INFINITY),
                 );
+                if picked {
+                    pw.request_focus();
+                }
                 let enter = pw.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.add_space(8.0);
 
@@ -145,7 +153,7 @@ impl LoginScreen {
                         self.login_task = Some(Task::spawn(&ctx, move || {
                             let mut api = api;
                             let acc = api.login(&email, &pw)?;
-                            Ok((api, acc))
+                            Ok((api, acc, email))
                         }));
                     } else {
                         self.signup_task =
@@ -179,5 +187,210 @@ impl LoginScreen {
             });
         });
         LoginOutcome::Stay
+    }
+
+    /// Draws the email field, with a list of known emails when signing in.
+    ///
+    /// **Inputs:** `ui`. **Output:** true in the frame in which an email was picked from the list.
+    fn email_field(&mut self, ui: &mut egui::Ui) -> bool {
+        let field = egui::TextEdit::singleline(&mut self.email)
+            .hint_text("aria@woah.test")
+            .desired_width(f32::INFINITY);
+        if self.mode == Mode::SignUp {
+            ui.add(field);
+            return false;
+        }
+        // Right to left, so that Tab still goes from the email to the password.
+        let row_size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let row = ui.allocate_ui_with_layout(row_size, layout, |ui| {
+            let open = ui.button(DROP_DOWN).on_hover_text("Choose an email");
+            ui.add(field);
+            open
+        });
+        let mut picked = None;
+        egui::Popup::menu(&row.inner)
+            .anchor(row.response.rect)
+            .width(row.response.rect.width())
+            .show(|ui| {
+                // As wide as the field, whatever the longest email is.
+                let margin = ui.spacing().menu_margin.sum().x;
+                ui.set_min_width(row.response.rect.width() - margin);
+                for email in self.emails.choices() {
+                    if ui.selectable_label(email == self.email, &email).clicked() {
+                        picked = Some(email);
+                    }
+                }
+            });
+        match picked {
+            Some(email) => {
+                self.email = email;
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emails::{
+        DEMO_EMAILS,
+        tests::{temp_file, temp_file_path},
+    };
+    use common::auth::Role;
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape, vec2};
+
+    /// A login screen that keeps its emails in a file of its own.
+    ///
+    /// **Inputs:** `name` – unique per test. **Output:** the screen.
+    fn screen(name: &str) -> LoginScreen {
+        LoginScreen {
+            emails: EmailHistory::open(Some(temp_file(name))),
+            ..LoginScreen::new(None)
+        }
+    }
+
+    /// Draws one frame. **Inputs:** `ctx`, `s`; `events` – what the user does.
+    /// **Output:** the texts on the screen with the centre of each.
+    fn frame(ctx: &egui::Context, s: &mut LoginScreen, events: Vec<Event>) -> Vec<(String, Pos2)> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let api = Api::new("http://localhost:1");
+        let mut out = ctx.run_ui(input, |ui| {
+            s.show(ui, &api);
+        });
+        out.textures_delta.clear(); // nothing is painted
+        let mut texts = vec![];
+        for clipped in out.shapes {
+            let shapes = match clipped.shape {
+                Shape::Vec(v) => v,
+                one => vec![one],
+            };
+            for shape in shapes {
+                if let Shape::Text(t) = shape {
+                    texts.push((
+                        t.galley.text().to_string(),
+                        t.visual_bounding_rect().center(),
+                    ));
+                }
+            }
+        }
+        texts
+    }
+
+    /// Clicks on a text and lets the screen settle. **Inputs:** `ctx`, `s`; `text` – exact text.
+    /// **Output:** the texts on the screen afterwards. **Errors:** panics if it isn't there.
+    fn click(ctx: &egui::Context, s: &mut LoginScreen, text: &str) -> Vec<(String, Pos2)> {
+        let texts = frame(ctx, s, vec![]);
+        let pos = texts.iter().rfind(|(t, _)| t == text);
+        let pos = pos.unwrap_or_else(|| panic!("no {text:?} in {texts:?}")).1;
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(ctx, s, vec![Event::PointerMoved(pos), button(true)]);
+        frame(ctx, s, vec![button(false)]);
+        frame(ctx, s, vec![]);
+        frame(ctx, s, vec![])
+    }
+
+    /// Picking an email fills it in, closes the list and moves on to the password.
+    #[test]
+    fn picking_an_email_leaves_only_the_password() {
+        let (ctx, mut s) = (egui::Context::default(), screen("pick"));
+        let has = |texts: &[(String, Pos2)], text: &str| texts.iter().any(|(t, _)| t == text);
+        let closed = frame(&ctx, &mut s, vec![]);
+        assert!(!has(&closed, "rowan@woah.test"), "closed at first");
+        let open = click(&ctx, &mut s, DROP_DOWN);
+        for email in DEMO_EMAILS {
+            assert!(has(&open, email), "{email} is offered");
+        }
+        let after = click(&ctx, &mut s, "rowan@woah.test");
+        assert_eq!(s.email, "rowan@woah.test");
+        assert!(!has(&after, "eira@woah.test"), "closed again");
+        frame(&ctx, &mut s, vec![Event::Text("woah-demo".into())]);
+        assert_eq!(s.password, "woah-demo");
+    }
+
+    /// Tab goes from the email straight to the password, as before the list existed.
+    #[test]
+    fn tab_goes_from_email_to_password() {
+        let (ctx, mut s) = (egui::Context::default(), screen("tab"));
+        click(&ctx, &mut s, "aria@woah.test"); // the hint text of the empty email field
+        frame(&ctx, &mut s, vec![Event::Text("a@b.test".into())]);
+        let tab = |pressed| Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut s, vec![tab(true), tab(false)]);
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::Text("secret".into())]);
+        assert_eq!(
+            (s.email.as_str(), s.password.as_str()),
+            ("a@b.test", "secret")
+        );
+    }
+
+    /// A new account needs a new email, so the sign-up form has no list.
+    #[test]
+    fn sign_up_has_no_list() {
+        let (ctx, mut s) = (egui::Context::default(), screen("signup"));
+        assert!(
+            frame(&ctx, &mut s, vec![])
+                .iter()
+                .any(|(t, _)| t == DROP_DOWN)
+        );
+        s.mode = Mode::SignUp;
+        assert!(
+            !frame(&ctx, &mut s, vec![])
+                .iter()
+                .any(|(t, _)| t == DROP_DOWN)
+        );
+    }
+
+    /// An email is remembered when its login succeeds, and not when it is refused.
+    #[test]
+    fn only_successful_logins_are_remembered() {
+        let ctx = egui::Context::default();
+        let account = AccountInfo {
+            account_id: 2,
+            nickname: "Kelvorn".into(),
+            role: Role::Player,
+            status: "active".into(),
+        };
+        for (name, ok) in [("accepted", true), ("refused", false)] {
+            let mut s = screen(name);
+            let account = account.clone();
+            s.email = "typed-later@woah.test".into();
+            s.login_task = Some(Task::spawn(&ctx, move || match ok {
+                true => Ok((
+                    Api::new("http://localhost:1"),
+                    account,
+                    "kelvorn@woah.test".into(),
+                )),
+                false => Err("invalid email or password".into()),
+            }));
+            while s.login_task.is_some() {
+                frame(&ctx, &mut s, vec![]);
+            }
+            let stored = EmailHistory::open(Some(temp_file_path(name))).choices();
+            assert_eq!(
+                stored.contains(&"kelvorn@woah.test".to_string()),
+                ok,
+                "{name}"
+            );
+            assert!(!stored.contains(&"typed-later@woah.test".to_string()));
+        }
     }
 }
