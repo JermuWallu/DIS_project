@@ -1,6 +1,6 @@
 # Spec: World of Amazing Heroes (WOAH), Part 2 prototype (V1)
 
-Status: proposed
+Status: implemented
 Sources: `Part-1/DIS_project_part1_FINAL.pdf` (the Part 1 design; chapter and table numbers below refer to it) and the Moodle "Instructions for Part 2" (condensed into M1–M7 below).
 Plan and tasks: `tasks/plan.md`, `tasks/todo.md`.
 
@@ -34,17 +34,19 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 | # | Scenario | Reads | Modifies |
 |---|---|---|---|
 | S1 | Sign up, then log in (Fig 1) | `account_login` on the global primary | `account_login` + `account_profile` (new account, one transaction), `audit_log` (sign-up and each login attempt) |
-| S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, train, trade gold, chat on the realm (Fig 2 + play) | realm primary, regional profile replica | `character`, `character_skill`, `activity_log`, `chat_message`; `leaderboard_entry` through the push |
+| S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`; `leaderboard_entry` through the push |
 | S3 | Moderator looks up a player, reads their characters, activity and chat, and warns, mutes or kicks them (Fig 3) | regional profile replica, realm async replica | `account_profile.status`, `audit_log` |
-| S4 | Admin spawns, edits or deletes world entities, bans an account, changes a role, deletes an account with 2PC, and watches cluster status (Fig 4) | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
+| S4 | Admin spawns, edits or deletes world entities, bans an account, changes a role, deletes an account with 2PC, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
 
 ## Assumptions (correct any of these before approving)
 
-1. **Scope:** an MVP. The 3D game world and payments are not built. "Play" means four actions:
-   - *train*: add XP to a skill, which can raise its level and grants some gold
-   - *trade*: a one-way gold transfer from one of your characters to another character on the same realm (no two-sided trade window)
+1. **Scope:** an MVP. The 3D game world and payments are not built. Each realm has a small 2D town instead (Decision 10). "Play" means these actions:
    - *create character*
-   - *realm chat*: post a message as one of your characters to everyone on that realm (see 8 below)
+   - *walk*: one tile per tick, on tiles that can be entered
+   - *train*: on a skill's training tile, a session every 2 s adds XP, which can raise the level, and grants some gold
+   - *trade*: a one-way gold transfer to another player in the town (no two-sided trade window)
+   - *inspect*: another player's name, guild and total level
+   - *realm chat*: a message to everyone on that realm (see 8 below)
 2. **Topology:** 2 regions; for the demo each region runs on its own VM (Decision 8):
    - EU: **Silverpine** and **Ironhollow**
    - NA: **Stonebrook** only. It is kept small, but it still shows a second regional replica of the global DB, region switching (Fig 2) and region isolation (stop NA, EU keeps playing).
@@ -90,12 +92,12 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 
 8. **Realm chat** (an addition to Part 1: Table 2 has no chat entity, but §2.1 mute and Chapter 5 chat moderation need something to act on):
    - **Storage:** `chat_message(message_id, realm_id, character_id, account_id, body, sent_at)` in each realm DB. It is fragmented horizontally by `realm_id` like the other realm data (`CHECK realm_id = '<realm>'`, FK to `character`), and replicated the same way (sync standby + async replica). One chat per realm; there is no cross-realm chat, so the global DB stays small and rarely written (§3.1).
-   - **Post:** `POST /realms/:realm/chat {character_id, body}` writes to the realm primary.
-     - The character must belong to the caller.
-     - `body` is 1–200 characters after trimming, else 400.
-     - Muted or banned accounts get 403.
+   - **Post:** a `chat` message on the world connection (Decision 10); it is written to the realm primary first and then sent to everybody in the realm.
+     - The connection has already proved that the character belongs to the caller.
+     - `body` is 1–200 characters after trimming, else it is refused.
+     - Muted accounts are refused; banned accounts lose the connection.
    - **Read:** `GET /realms/:realm/chat?after=<message_id>` returns up to 50 newer messages (with character names), read from the realm primary so a player sees their own message at once.
-   - **Client:** the realm screen polls every ~2 s, so no websockets are needed. Two clients on the same realm see each other's messages within a few seconds; clients on another realm see none of them.
+   - **Client:** new messages arrive over the world connection and show in the side panel and as speech bubbles. The `GET` fills in older ones after entering or reconnecting. Clients on another realm see none of them.
    - **Moderation:** the moderator console shows a player's recent chat messages from the realm **async replica**, next to the activity log.
    - **Mock data:** the seed adds ≥ 2,000 chat messages over the 3 realms.
 
@@ -135,6 +137,7 @@ cargo run -p tools --bin patch_static       # copies static data to every realm 
 cargo run -p tools --bin seed -- --reset    # deterministic mock data
 cargo run -p tools --bin demo_trades -- --ordered|--unordered --trades 200
 cargo run -p tools --bin orphan_check       # §4.1 cross-DB account_id check
+scripts/crowd.sh silverpine --count 30      # 30 players that walk, train and trade; `stop` ends it
 
 # Demo
 cargo run -p client -- --account-url http://localhost:8080
@@ -149,13 +152,15 @@ scripts/remote.sh eu fail_realm.sh silverpine   # run a script on one of the VMs
 ```
 Cargo.toml                 workspace
 topology.toml              regions → realms → node DSNs; read by every service and tool
-crates/common/             topology loader, JWT sign/verify, Role, DTOs, error type, email masking
+crates/common/             topology loader, JWT sign/verify, Role, DTOs, error type, email masking,
+                           town map, world messages and world connection (client side)
 crates/account-service/    global layer: /register /login /me /regions /mod/* /admin/accounts/* (2PC delete)
-crates/game-server/        regional layer, --region eu|na: realms, characters, train, trade, realm chat,
-                           friends/leaderboard, /mod/characters, /admin/entities, /admin/cluster;
-                           background tasks: leaderboard push, failover monitor
-crates/client/             eframe/egui: Login (with sign-up form), RealmSelect, Moderator, Admin screens
-crates/tools/              bins: patch_static, seed, demo_trades, orphan_check
+crates/game-server/        regional layer, --region eu|na: realms, characters, friends/leaderboard,
+                           /mod/characters, /admin/entities, /admin/cluster; the 2D world
+                           (/realms/:realm/world: walk, train, trade, chat, inspect);
+                           background tasks: world loop per realm, leaderboard push, failover monitor
+crates/client/             eframe/egui: Login (with sign-up form), RealmSelect, town, Moderator, Admin screens
+crates/tools/              bins: patch_static, seed, demo_trades, orphan_check, crowd
 crates/*/tests/            integration tests (#[ignore], need the running stack)
 sql/global.sql             global primary schema (account_login + profile tables + audit_log)
 sql/global_profile.sql     subscriber schema: published profile tables only
@@ -211,8 +216,8 @@ pub async fn trade_gold(pool: &PgPool, from: i64, to: i64, amount: i64) -> Resul
 
 | Level | What it covers | Where | How it's run |
 |---|---|---|---|
-| Unit | pure logic: JWT round trip and tamper, role ordering and gates, sign-up validation, email masking, lock ordering, topology parsing, XP → level | `#[cfg(test)]` in each crate | `cargo test --workspace` |
-| Integration | real behaviour against the running stack: sign-up and login cases, cross-realm isolation, gold conservation over 200 concurrent trades, deadlock retry, 403s, 2PC rollback, failover | `crates/*/tests/*.rs`, `#[ignore]` | `cargo test --workspace -- --ignored` |
+| Unit | pure logic: the town's map and tick rules, how sparks and crystals behave, JWT round trip and tamper, role ordering and gates, sign-up validation, email masking, lock ordering, topology parsing, XP → level | `#[cfg(test)]` in each crate | `cargo test --workspace` |
+| Integration | real behaviour against the running stack: sign-up and login cases, cross-realm isolation, gold conservation over 200 concurrent trades, deadlock retry, 403s, 2PC rollback, the world connection, 30 players at once, failover | `crates/*/tests/*.rs`, `#[ignore]` | `cargo test --workspace -- --ignored` |
 | Infrastructure acceptance | replication states, read-only followers, blocking sync commit, container health, logical slots, fragment placement | `scripts/test_*.sh` | run directly; exit 0 = pass |
 | Manual | egui screens against the mock-ups, the whole demo flow | `docs/demo_script.md` | click through before each checkpoint |
 
@@ -277,16 +282,22 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
    - The login cases work: a good login, a bad password and a banned account. Each attempt is audited.
    - A tampered or expired JWT gets 401.
    - A player on a moderator endpoint gets 403, and a moderator on an admin endpoint gets 403.
-   - Muted and banned accounts get 403 when posting to realm chat.
+   - Muted accounts can't post to realm chat, and a ban ends an open session within ~5 s.
    - The role rule holds: a moderator acting on another moderator or an admin gets 403; an admin can mute a moderator; nobody can act on an admin or on themselves.
    - A kicked player's old token is rejected.
    - Every staff action writes an audit row.
    - Moderators only see masked emails.
 8. **M2:** scenarios S1–S4 work end to end in the egui client, against the stack on the VMs. The video shows sign-up and login briefly.
 9. **M4/M5:** every function in `crates/` and every script has an inputs/outputs comment, and clippy is clean. The README lists every library used and references any complete function adapted from elsewhere.
-10. **Realm chat:** a message posted on Silverpine shows up in a second client on Silverpine within ~5 s and never on Ironhollow; chat works again after a Silverpine failover; a moderator sees the message from the async replica.
+10. **Realm chat:** a message posted on Silverpine shows up in a second client on Silverpine within ~1 s and never on Ironhollow; chat works again after a Silverpine failover; a moderator sees the message from the async replica.
 11. **Scalability:** stopping `game-server-na`, or shutting down the whole `woah-na` VM, doesn't affect EU play or login; NA comes back when it's started again, and its profile replica catches up.
 12. **Docs:** the README has setup, demo logins, an architecture → containers map, a Part 1 traceability table (section → file/test), limitations and library references. `docs/demo_script.md` exists and fits in 10 minutes.
+13. **2D town:**
+    - Two players in one realm see each other walk; other realms don't. A blocked tile, training on the wrong tile and somebody else's character are refused.
+    - With 30 players and all of them trading with one player at once, every trade is applied exactly once, the total gold is unchanged, and ticks stay at 200 ms.
+    - Walking goes on during a realm failover, and training resumes by itself on the promoted standby.
+    - Only admins receive the state of the databases and the progress of saves.
+    - While only the synchronous standby is down, saves wait and nothing is promoted; they finish when it is back.
 
 ## Out of Scope (Deferred to V2)
 
@@ -296,7 +307,7 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
 - **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region.** One VM per site stands in for a data centre; all three VMs share one physical host.
 - **GDPR data export, PEGI and DDoS protection (Chapter 5).** Mentioned in the README only.
-- **A 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too. (A small 2D town is in scope since Decision 10.)
+- **A 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too. (A small 2D town is in scope since Decision 10.) World entities are not shown on the map.
 - **Cross-realm or region-wide chat, private messages.** Chat is per realm.
 
 ## Decisions (answered 2026-12-10)
@@ -325,5 +336,7 @@ None.
     - **Rules:** some tiles can't be entered; training is only possible on that skill's tile; players don't block each other.
     - **Databases:** the tick never waits for one. XP, gold and chat are shown only after the realm primary has committed them. Positions live in memory and are saved every 10 s.
     - **Inspect** shows another player's name, guild and total level only (Part 1 §2.1: "limited info").
-    - **Admin layer:** the database view inside the town is sent only to admins (Part 1 Table 1: "view database status").
+    - **Connection:** one WebSocket per player, `GET /realms/:realm/world`. The first message carries the token and the character. The account is checked again every 5 s, and a mute at every chat message.
+    - **Admin layer:** the database view inside the town is sent only to admins (Part 1 Table 1: "view database status"). Three crystals show the state of the realm's primary, standby and replica. Every training session, trade and chat message is a spark: gold to the primary and the standby once committed, blue to the replica when `pg_stat_replication` shows it arrived, circling while it waits, red if it failed. The events are real; only the animation is slowed down. C hides it all.
+    - **Crowd:** `crowd` logs in seeded players over the normal API; "give me money" in the chat makes all of them trade with the speaker.
     - **Unchanged:** a character belongs to one realm, as in Part 1 §3.3. Storing characters per region was considered and rejected because it conflicts with that section.

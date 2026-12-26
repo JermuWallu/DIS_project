@@ -6,7 +6,9 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 - Start the VMs if they are off: `ssh r710`, then `qm start 201`, `202`, `203`
 - Reset the data (deletes everything in the VM databases): `scripts/deploy.sh --seed`
+- Fill Silverpine with players: `scripts/remote.sh global crowd.sh silverpine --count 30`
 - Open two clients: `cargo run -p client -- --account-url http://192.168.1.61:8080`
+- Try the window size: standing at the campfire on the square, all three pedestals should be visible
 - Open a terminal in the repository, large font, `deploy.env` not visible
 - Every password is `woah-demo`
 
@@ -17,76 +19,88 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 | `eira@woah.test` | moderator |
 | `rowan@woah.test` | admin |
 
-## 1. Architecture (~50 s)
+## 1. Architecture (~45 s)
 
 - **Do:** show the architecture part of `README.md`
 - **Do:** `scripts/remote.sh global check_replication.sh`
 - **Point:** 13 PostgreSQL servers on three VMs: global, EU, NA
 - **Point:** synchronous standby, asynchronous regional copies
 
-## 2. Sign-up and split account data (~45 s)
+## 2. Sign-up and split account data (~40 s)
 
 - **Do:** create the account `hero@example.test` / `DemoHero`, sign in
 - **Do:** `scripts/remote.sh eu compose exec -T global-replica-eu psql -U postgres -d global -c '\dt'`
 - **Point:** email and password hash stay in the global database
 - **Point:** regions only get the public profile (vertical fragment)
 
-## 3. Realms and characters (~45 s)
+## 3. Realms and characters (~40 s)
 
 - **Do:** create `Demo Hero` on Silverpine (Europe)
 - **Do:** switch to Stonebrook (North America): no character there, create one
 - **Point:** characters are split by realm (horizontal fragments)
 - **Point:** the panel labels show which database answered
 
-## 4. Training, chat and trade (~45 s)
+## 4. The town (~75 s)
 
-- **Do:** Aria and Demo Hero both enter Silverpine in separate clients
-- **Do:** Aria trains a skill, sends 100 gold to `Demo Hero`, writes in the chat
-- **Point:** the chat message shows up in the other client
-- **Point:** a trade is one transaction: both sides change or neither does
+- **Do:** Demo Hero enters Silverpine: walk with WASD, walk into a tree, press E at the campfire
+- **Do:** press E somewhere else: refused ("there is nothing to do here")
+- **Do:** Enter, write `give me money`: 30 players pay at once
+- **Do:** click somebody: *Inspect*, then give 100 gold
+- **Point:** clients send only key presses; the server decides everything, 5 times a second
+- **Point:** XP and gold show only after the realm's primary has committed them
+- **Point:** 30 transactions change the same row at once, and each one counts exactly once
+- **Point:** *Inspect* shows only name, guild and level: Part 1 allows limited info
 
-## 5. Deadlock handling (~35 s)
+## 5. Deadlock handling (~30 s)
 
 - **Do:** `scripts/remote.sh eu compose run --rm --no-deps -T game-server-eu demo_trades --unordered --trades 50`
 - **Point:** normal trades lock characters in a fixed order; this run turns that off
 - **Point:** PostgreSQL detects the deadlocks, the service retries, total gold is unchanged
 
-## 6. Moderator tools (~70 s)
+## 6. Moderator tools (~55 s)
 
 - **Do:** sign in as Eira, *Moderator console*, search for `DemoHero`
-- **Do:** write a reason and mute; then try to chat as Demo Hero
+- **Do:** write a reason and mute; then try to chat as Demo Hero: refused at once
 - **Point:** the email is masked
 - **Point:** characters, activity and chat are read from the async replica, so the game isn't slowed down
 
-## 7. Admin tools (~30 s)
+## 7. The databases in the town (~75 s)
 
-- **Do:** sign in as Rowan, *World editor*, Silverpine: spawn an entity, edit its level, delete it
-- **Point:** the lower part shows the live state of each cluster
+- **Do:** sign in as Rowan, enter Silverpine, train at the campfire; press C twice
+- **Do:** `scripts/remote.sh eu compose stop silverpine-standby`: saves circle the primary
+- **Do:** `scripts/remote.sh eu compose start silverpine-standby`: they all finish
+- **Point:** only admins get this view (Part 1 Table 1); each crystal is a real PostgreSQL server
+- **Point:** gold = saved on primary and standby, blue = has reached the async replica; the times shown are real, only the flight is slowed down
+- **Point:** synchronous replication: without the standby nothing counts as saved
 
-## 8. Database failover (~100 s)
+## 8. Database failover (~80 s)
 
-- **Do:** `scripts/remote.sh eu fail_realm.sh silverpine`, watch the cluster status
-- **Do:** train a skill as Demo Hero: it works again in under 10 s
-- **Do:** `scripts/remote.sh eu reset_realm.sh silverpine` (~20 s), status returns to *healthy*
-- **Point:** the synchronous standby had every committed change, so no gold is lost
+- **Do:** stay in the town as Rowan and keep training: `scripts/remote.sh eu fail_realm.sh silverpine`
+- **Do:** wait for the standby's crystal to turn into the primary (~5 s); training goes on by itself, now "primary only"
+- **Do:** `scripts/remote.sh eu reset_realm.sh silverpine` (~20 s): three crystals again
+- **Point:** people can still walk while no database answers
+- **Point:** the synchronous standby had every committed change, so no XP or gold is lost
+- **Point:** the replica is out of date until the realm is rebuilt
 
-## 9. NA region off, and account deletion (~105 s)
+## 9. NA region off, and account deletion (~100 s)
 
-- **Do:** `ssh r710 qm shutdown 203` (~20 s), then train on Silverpine: Europe still works
+- **Do:** `ssh r710 qm shutdown 203` (~20 s), then look at the town: Europe still plays
 - **Do:** *Moderator console*, delete `DemoHero`: refused after a few seconds
 - **Do:** `ssh r710 qm start 203` (~25 s), delete again: succeeds
 - **Do:** `scripts/remote.sh global compose run --rm --no-deps -T account-service orphan_check`
 - **Point:** deletion uses two-phase commit, so every database deletes or none does
 - **Point:** no character is left without an account
 
-## 10. Closing (~30 s)
+## 10. Closing (~25 s)
 
 - **Do:** show the limitations in `README.md`
 - **Point:** designed but not built: encryption, backups, automatic failover of the global database
 
 ## If something goes wrong
 
-- Running late: skip the `\dt` command (2) and the entity edit (7)
+- Running late: skip the `\dt` command (2) and stopping the standby (7)
+- Time left: *World editor* as Rowan: spawn an entity, edit its level, delete it (Fig 4)
+- The crowd is gone or stuck: `scripts/remote.sh global crowd.sh silverpine --count 30`
 - Silverpine doesn't recover: `scripts/remote.sh eu reset_realm.sh silverpine`
 - NA isn't back after a minute: `scripts/remote.sh na compose up -d --wait`
 - Data is in a mess: `scripts/deploy.sh --seed`

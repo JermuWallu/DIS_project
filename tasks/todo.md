@@ -110,7 +110,7 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] your own actions show the databases that confirmed them and the measured time
   - [x] stopping only the standby makes sparks hang, and they land when it is back
 - [ ] **Task 22: Docs and final deploy (M)** **Depends on:** 19, and 20–21 if done in time
-  - [ ] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
+  - [x] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
   - [ ] the final version runs on the VMs; NA-off, Silverpine failover and account deletion re-checked there
   - [ ] I ask you before merging to `main` and before pushing
 - [ ] **Checkpoint F: ready to record**
@@ -119,6 +119,6 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
 ## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [x] `docs/demo_script.md` (planned 9 min 15 s; terminal commands tried on the VMs)
+  - [x] `docs/demo_script.md` (planned 9 min 25 s with the town; terminal commands tried on the VMs in the old version, again in Task 22)
   - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle

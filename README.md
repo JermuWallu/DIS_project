@@ -4,7 +4,8 @@ A working prototype of the distributed database designed in Part 1 for LUT cours
 
 - **Databases:** 13 PostgreSQL 17 servers. One global cluster holds the accounts, every realm has its own cluster, and each region has its own copy of the account profiles.
 - **Back end:** a global account service and one game server per region, in Rust.
-- **Front end:** a desktop client (egui) with the four screens from Part 1 and a simple play screen. Most panels show which database they were read from.
+- **Front end:** a desktop client (egui) with the four screens from Part 1 and a small 2D town for every realm, where players walk, train, trade and chat. Most panels show which database they were read from.
+- **For admins, the town shows the databases at work:** each database node is a crystal, and every save flies through them as a spark.
 
 The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the demo notes in [`docs/demo_script.md`](docs/demo_script.md).
 
@@ -38,6 +39,27 @@ These passwords, and the defaults for `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD
 
 The seed creates about 2,100 accounts, 6,300 characters, 63,000 skill rows, 450 world entities, 25,000 activity rows and 2,400 chat messages.
 
+### Play
+
+Sign in, pick a realm and choose *Enter World*.
+
+| Key | Action |
+|---|---|
+| W A S D | walk |
+| E | train, on a plate with golden corners; again to stop |
+| Enter | chat |
+| click a player | inspect or give gold |
+| C | admins: show or hide the databases |
+
+Fill the town with players that walk, train and trade by themselves, then write "give me money" in the chat:
+
+```bash
+scripts/crowd.sh silverpine --count 30
+scripts/crowd.sh stop
+```
+
+**What an admin sees:** the crystals are the realm's primary, standby and replica. A gold spark is a save on its way to the primary and, once committed, to the standby. A blue one is the same save reaching the replica. A save that can't finish circles the primary, and a failed one turns red. The events are real; only the animation is slowed down.
+
 ## Run it on three machines
 
 In the demo every site runs on its own virtual machine, so a whole region can be switched off.
@@ -61,7 +83,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 
 ```
                     client (egui)
-          login, staff │        │ realms, play, chat
+          login, staff │        │ realms (HTTP), 2D town (WebSocket)
                        ▼        ▼
              account-service   game-server-eu / -na
                   │                 │            │
@@ -75,6 +97,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 - **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby.
 - **Regional profile replicas:** nicknames, roles, friends and the leaderboard, copied with logical replication.
 - **Realm primaries:** all writes of a realm. A commit waits for the synchronous standby. Moderators read from the asynchronous replica.
+- **The town** of each realm is one loop in the game server that runs 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and sends everybody the result. The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them.
 - **`topology.toml`** lists which node holds what. Every service and tool reads it.
 
 ### Code layout
@@ -83,11 +106,11 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 |---|---|
 | `sql/` | table definitions of the global, profile replica and realm databases |
 | `docker/`, `compose*.yml` | replication setup and containers |
-| `crates/common` | topology, roles and tokens, password hashing, errors, API types |
+| `crates/common` | topology, roles and tokens, password hashing, errors, API types, town map, world connection |
 | `crates/account-service` | sign-up, login, staff actions, account deletion with two-phase commit |
-| `crates/game-server` | characters, training, trading, chat, leaderboard push, world editor, failover |
+| `crates/game-server` | characters, the 2D world (`tick.rs` rules, `socket.rs` connections, `saves.rs` reports to admins), training, trading, chat, leaderboard push, world editor, failover |
 | `crates/client` | the desktop client |
-| `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check` |
+| `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check`, `crowd` |
 | `scripts/` | tests, failover demo and deployment |
 
 Every function has a comment that describes its inputs and outputs; `scripts/check_docs.sh` checks that none is missing.
@@ -99,8 +122,10 @@ Every function has a comment that describes its inputs and outputs; `scripts/che
 | §2.1, Table 1, §4.2: roles and rights | `common/src/auth.rs`, `common/src/extract.rs` | `account-service/tests/moderation.rs`, `admin.rs` |
 | Fig 1: login | `account-service/src/lib.rs`, `client/src/screens/login.rs` | `account-service/tests/api.rs` |
 | Fig 2: region and realm selection | `game-server/src/realms.rs`, `social.rs`, `client/src/screens/realm_select.rs` | `game-server/tests/realms.rs` |
+| §2.1: players see limited info about others | `game-server/src/realms.rs` (`public_character`) | `game-server/tests/play.rs` |
 | Fig 3: moderator console | `account-service/src/moderation.rs`, `game-server/src/moderation.rs`, `client/src/screens/moderator.rs` | `moderation.rs` tests of both services |
 | Fig 4: administrator console | `game-server/src/world.rs`, `failover.rs`, `client/src/screens/admin.rs` | `game-server/tests/admin.rs` |
+| Table 1: only admins see the database status | `game-server/src/socket.rs`, `saves.rs`, `client/src/crystals.rs`, `sparks.rs` | `game-server/tests/tick_world.rs` |
 | §3.2, Table 2: data model | `sql/*.sql` | `scripts/test_schema.sh` |
 | §3.3, Table 3: horizontal and vertical fragments | `sql/realm.sql` (`CHECK realm_id = …`), `sql/global.sql` | `scripts/test_schema.sh`, `tools/tests/seed.rs` |
 | §3.4, Table 4: synchronous standby, asynchronous replica | `docker/postgres/init-primary.sh`, `follower-entrypoint.sh` | `scripts/test_replication.sh` |
@@ -122,8 +147,12 @@ cargo run -p tools --bin demo_trades -- --unordered    # deadlocks, detected and
 cargo run -p tools --bin orphan_check                  # characters without an account
 scripts/fail_realm.sh silverpine                       # crash a primary; the standby takes over
 scripts/reset_realm.sh silverpine                      # rebuild the cluster, keeping its data
+docker compose stop silverpine-standby                 # commits wait for the synchronous standby…
+docker compose start silverpine-standby                # …and finish when it is back
 scripts/check_replication.sh                           # who follows whom, and how
 ```
+
+Enter Silverpine as the admin first to watch the last four happen in the town.
 
 ## Tests
 
@@ -134,12 +163,14 @@ scripts/test_all.sh          # everything; needs the running stack
 
 `test_all.sh` **resets the mock data** of the local stack, and stops and rebuilds some of its databases.
 
+**Load test** on the three VMs, with 30 crowd players and one person on the local network: about 10 training sessions a second, each committed on two nodes. The town kept its 200 ms rhythm (slowest update 206 ms), and when all 30 players paid the same person at once, every trade went through on the first attempt within 1.1 s.
+
 ## Limitations and differences from Part 1
 
 **Not built**
 - **Encryption and backups (§4.1):** no TLS, encryption at rest, daily backups or point-in-time recovery.
 - **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in.
-- **Gameplay:** no 3D world or combat. Playing means training skills, trading gold and chatting. Friends and guilds come from the seed and can't be changed.
+- **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold and chatting. World entities are not on the map. Friends and guilds come from the seed and can't be changed.
 - **Chapter 5:** no GDPR data export, age rating or DDoS protection. Account deletion is an admin action.
 
 **Simplified**
@@ -148,12 +179,15 @@ scripts/test_all.sh          # everything; needs the running stack
 - **Failover is decided by the realm's game server alone.** If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
 - **After a failover** the realm runs without a synchronous standby, and its asynchronous replica stops updating, until `reset_realm.sh` has rebuilt the cluster. Until then a second crash could lose data, and moderators see old data for that realm.
 - **Deleting an account needs every realm database.** If one is down, the deletion is refused and nothing changes.
+- **Positions are saved every 10 s** and when a player leaves, so a crash of the game server can move players back a few steps. XP, gold and chat are saved one by one.
+- **A save that is interrupted by a crash** is reported as failed even if the standby had already received it. It is never applied twice.
 - **`orphan_check` is started by hand** or from cron; Part 1 describes a regular background job.
 - **The services connect as the PostgreSQL superuser.** Roles are enforced in the services, and the audit log is protected by offering no way to edit it there, not by database privileges.
 - **Database addresses are in `topology.toml`,** not in the Realm table.
 
 **Added**
 - Sign-up form, a chat for each realm, and an activity log table.
+- The 2D town, with the database view for admins. Its map and pictures are drawn in code; no image files are used.
 - Staff can only act on accounts with a strictly lower role, and admins can grant only the player and moderator roles.
 
 ## Libraries and references
@@ -168,6 +202,7 @@ No complete function or module was copied from another project. The prototype us
 | [sqlx](https://github.com/launchbadge/sqlx) | database access | MIT or Apache-2.0 |
 | [eframe / egui](https://github.com/emilk/egui) | desktop client | MIT or Apache-2.0 |
 | [reqwest](https://github.com/seanmonstar/reqwest) | HTTP client | MIT or Apache-2.0 |
+| [tungstenite](https://github.com/snapview/tungstenite-rs) | WebSocket client | MIT or Apache-2.0 |
 | [jsonwebtoken](https://github.com/Keats/jsonwebtoken) | login tokens | MIT |
 | [argon2](https://github.com/RustCrypto/password-hashes) | password hashing | MIT or Apache-2.0 |
 | [serde](https://github.com/serde-rs/serde), [serde_json](https://github.com/serde-rs/json), [toml](https://github.com/toml-rs/toml) | JSON and configuration files | MIT or Apache-2.0 |
