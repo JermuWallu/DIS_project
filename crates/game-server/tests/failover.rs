@@ -71,7 +71,7 @@ async fn a_stopped_standby_causes_no_failover() {
     crystals([Healthy; 3]);
     let (_, token) = h.account(Role::Player).await;
     let mut trainees = Vec::new();
-    for _ in 0..36 {
+    for _ in 0..46 {
         let id = h.character("silverpine", &token).await;
         trainees.push(h.start_training("silverpine", &token, id, 7).await);
     }
@@ -108,7 +108,7 @@ async fn a_stopped_standby_causes_no_failover() {
     // A save without a connection is given up after 3 s; the others are waiting for the standby.
     waiting.retain(|_, started| started.elapsed() > Duration::from_secs(4));
     println!("{} saves wait for the standby", waiting.len());
-    assert!(waiting.len() >= 20);
+    assert!(waiting.len() >= 36, "a full town has a connection each");
     assert!(!handle.is_failed_over());
 
     standby("start");

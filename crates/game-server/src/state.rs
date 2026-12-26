@@ -59,8 +59,9 @@ pub struct PrimaryNode {
 }
 
 /// Connections to each node of a realm that can be the primary. Enough for everybody in a full
-/// town to have a save waiting at once, e.g. while the synchronous standby is away.
-const REALM_CONNECTIONS: u32 = 30;
+/// town (the crowd of 30 and a few people) to have a save waiting at once, e.g. while the
+/// synchronous standby is away. PostgreSQL itself accepts 60 (`compose.base.yml`).
+const REALM_CONNECTIONS: u32 = 40;
 
 /// Connections per node that are kept for looking at its state.
 const CHECK_CONNECTIONS: u32 = 3;
