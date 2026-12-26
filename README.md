@@ -6,7 +6,7 @@ A working prototype of the distributed database designed in Part 1 for LUT cours
 - **Back end:** a global account service and one game server per region, in Rust.
 - **Front end:** a desktop client (egui) with the four screens from Part 1 and a simple play screen. Most panels show which database they were read from.
 
-The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the video script in [`docs/demo_script.md`](docs/demo_script.md).
+The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the demo notes in [`docs/demo_script.md`](docs/demo_script.md).
 
 ## Run it on one machine
 

@@ -163,7 +163,7 @@ docker/postgres/           init + follower entrypoint scripts
 docker/rust.Dockerfile     image for all Rust services
 scripts/                   check/test/failover/reset/deploy shell scripts
 tasks/                     plan.md, todo.md
-docs/demo_script.md        script for the video
+docs/demo_script.md        notes for the video
 README.md                  setup, logins, architecture → containers, Part 1 traceability, limitations
 ```
 
