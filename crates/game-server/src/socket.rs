@@ -6,15 +6,20 @@
 //! - **one loop per realm** runs [`World::tick`] every [`TICK_MS`] and never waits for a database.
 //! - **one saver per realm** writes positions to the realm primary, and keeps them for later while
 //!   the database is down.
+//!
+//! Admins also get the state of the realm's databases ([`ServerMsg::Cluster`]), and nobody else
+//! does. While no admin is here, it isn't even read.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
+use common::api::ClusterGroup;
+use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
@@ -23,6 +28,7 @@ use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::chat::store_chat;
+use crate::failover::realm_group;
 use crate::play::{Trade, TradeMode, trade_with_retry, train};
 use crate::realms::{load_characters, public_character};
 use crate::state::{AppState, RealmHandle};
@@ -30,6 +36,9 @@ use crate::tick::{Effect, Input, NewPlayer, World};
 
 /// How often an open connection's account is checked again.
 const RECHECK: Duration = Duration::from_secs(5);
+
+/// How often the state of the realm's databases is read while an admin is in the town.
+const WATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// Time a new connection has to say who it is.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -69,6 +78,8 @@ struct Conn {
     /// Tells connections of the same character apart.
     id: u64,
     out: mpsc::Sender<Outgoing>,
+    /// May see the databases.
+    admin: bool,
 }
 
 /// What connection tasks send to the loop.
@@ -95,6 +106,8 @@ enum Event {
         /// For the rules, if they have to know.
         input: Option<Input>,
     },
+    /// The state of the realm's databases, for admins.
+    Cluster(ClusterGroup),
 }
 
 /// A realm's way into its world loop.
@@ -102,6 +115,8 @@ pub struct WorldHandle {
     events: mpsc::Sender<Event>,
     /// Taken by the loop when it starts.
     inbox: Mutex<Option<mpsc::Receiver<Event>>>,
+    /// Admins in the town now.
+    admins: AtomicUsize,
 }
 
 impl WorldHandle {
@@ -113,6 +128,7 @@ impl WorldHandle {
         WorldHandle {
             events,
             inbox: Mutex::new(Some(inbox)),
+            admins: AtomicUsize::new(0),
         }
     }
 }
@@ -131,6 +147,30 @@ pub fn start_worlds(st: &AppState) {
     for realm in st.realms_in_order() {
         if let Some(inbox) = realm.world.inbox.lock().expect("world inbox").take() {
             tokio::spawn(run_world(realm.clone(), inbox));
+            tokio::spawn(watch_databases(st.clone(), realm.clone()));
+        }
+    }
+}
+
+/// Reads the state of a realm's databases again and again while an admin is in its town.
+///
+/// **Inputs:** `st`, `realm`. **Output:** returns when the world loop is gone.
+async fn watch_databases(st: AppState, realm: Arc<RealmHandle>) {
+    let mut clock = interval(WATCH_EVERY);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        clock.tick().await;
+        if realm.world.admins.load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        let primary = realm.primary().name;
+        let state = Event::Cluster(realm_group(&st, &realm).await);
+        // Read half before and half after a failover, it would make no sense; read it again.
+        if realm.primary().name != primary {
+            continue;
+        }
+        if realm.world.events.send(state).await.is_err() {
+            return;
         }
     }
 }
@@ -153,6 +193,8 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
         while let Ok(event) = inbox.try_recv() {
             inputs.extend(accept(&mut conns, event));
         }
+        let admins = conns.values().filter(|c| c.admin).count();
+        realm.world.admins.store(admins, Ordering::Relaxed);
         for effect in world.tick(inputs) {
             match effect {
                 Effect::Players(players) => {
@@ -202,6 +244,16 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
 fn tell(conns: &HashMap<i64, Conn>, id: i64, msg: &ServerMsg) {
     if let Some(c) = conns.get(&id) {
         let _ = c.out.try_send(Outgoing::new(msg));
+    }
+}
+
+/// Sends a message to the admins in the town, and to nobody else.
+///
+/// **Inputs:** `conns`, `msg`. **Output:** none.
+fn tell_admins(conns: &HashMap<i64, Conn>, msg: &ServerMsg) {
+    let msg = Outgoing::new(msg);
+    for c in conns.values().filter(|c| c.admin) {
+        let _ = c.out.try_send(msg.clone());
     }
 }
 
@@ -374,6 +426,10 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
             }
             input
         }
+        Event::Cluster(realm) => {
+            tell_admins(conns, &ServerMsg::Cluster { realm });
+            None
+        }
     }
 }
 
@@ -448,14 +504,14 @@ async fn send(ws: &mut WebSocket, msg: Outgoing) -> bool {
 /// Reads the join message and checks the token and the character.
 ///
 /// **Inputs:** `st`, `realm`, `ws`.
-/// **Output:** the session token, the player and the welcome message.
+/// **Output:** the session token, the account's role, the player and the welcome message.
 /// **Errors:** 400 no join message; 401/403 token or account; 403 someone else's character;
 /// 404 unknown character; 503 database down.
 async fn admit(
     st: &AppState,
     realm: &RealmHandle,
     ws: &mut WebSocket,
-) -> Result<(String, NewPlayer, ServerMsg), AppError> {
+) -> Result<(String, Role, NewPlayer, ServerMsg), AppError> {
     let first = timeout(JOIN_TIMEOUT, ws.recv()).await;
     let Ok(Some(Ok(Message::Text(text)))) = first else {
         return Err(AppError::BadRequest("no join message".into()));
@@ -498,7 +554,7 @@ async fn admit(
         character: Box::new(character),
         source: primary.name,
     };
-    Ok((token, player, welcome))
+    Ok((token, user.role, player, welcome))
 }
 
 /// Why a session must end for good, if the error is the player's and not the database's.
@@ -521,7 +577,7 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
 /// **Inputs:** `st`, `realm`, `ws`. **Output:** none.
 async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
-    let (token, player, welcome) = match admit(&st, &realm, &mut ws).await {
+    let (token, role, player, welcome) = match admit(&st, &realm, &mut ws).await {
         Ok(ok) => ok,
         Err(e) => {
             if let Some(msg) = refusal(&e) {
@@ -538,7 +594,11 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     let events = &realm.world.events;
     let enter = Event::Enter {
         player,
-        conn: Conn { id: conn, out },
+        conn: Conn {
+            id: conn,
+            out,
+            admin: role == Role::Admin,
+        },
         welcome,
     };
     if events.send(enter).await.is_err() {
@@ -546,7 +606,7 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     }
     if let Some(msg) = play(
         &st,
-        &token,
+        (&token, role),
         character_id,
         conn,
         events,
@@ -562,12 +622,13 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
 
 /// Passes messages between a player and the world loop.
 ///
-/// **Inputs:** `st`; `token` – checked again every [`RECHECK`]; `character_id`, `conn` – who this
-/// is; `events` – to the loop; `ws` – the player; `outbox` – from the loop.
+/// **Inputs:** `st`; `token`, `role` – checked again every [`RECHECK`]; when the role has changed,
+/// the connection is dropped and the client enters again with the new one; `character_id`, `conn` –
+/// who this is; `events` – to the loop; `ws` – the player; `outbox` – from the loop.
 /// **Output:** when the session ends, a last message to send, if any.
 async fn play(
     st: &AppState,
-    token: &str,
+    (token, role): (&str, Role),
     character_id: i64,
     conn: u64,
     events: &mpsc::Sender<Event>,
@@ -624,8 +685,12 @@ async fn play(
             }
             _ = recheck.tick() => {
                 let checked: Result<AuthUser, AppError> = authenticate(st, token).await;
-                if let Some(msg) = checked.err().as_ref().and_then(refusal) {
-                    return Some(msg);
+                match checked {
+                    Ok(user) if user.role != role => return None,
+                    Ok(_) => {}
+                    Err(e) => if let Some(msg) = refusal(&e) {
+                        return Some(msg);
+                    },
                 }
             }
         }

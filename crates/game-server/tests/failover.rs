@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use common::api::NodeHealth::{self, Down, Healthy, OutOfDate, Promoted};
 use common::auth::Role;
 use common::map::Dir;
 use common::world_msg::{ClientMsg, ServerMsg};
@@ -39,7 +40,8 @@ fn script(name: &str, arg: &str) {
 /// realm is back on its primary, and the whole cycle works a second time.
 ///
 /// A player in the 2D world keeps the connection through all of it, can walk while no database
-/// answers, and goes on training on the new primary without pressing anything.
+/// answers, and goes on training on the new primary without pressing anything. An admin in the
+/// town sees each node's state change: the crystals.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "disruptive: kills and rebuilds the Silverpine cluster"]
 async fn failover_keeps_the_realm_playable() {
@@ -78,6 +80,13 @@ async fn failover_keeps_the_realm_playable() {
     let trainee = h.start_training("silverpine", &token, c, 7).await;
     let walker = h.enter("silverpine", &token, d);
     let mut walker_x = walker.wait_player(d, |_| true).x;
+    let (_, admin_token) = h.account(Role::Admin).await;
+    let e = h.character("silverpine", &admin_token).await;
+    let admin = h.enter("silverpine", &admin_token, e);
+    let crystals = |states: [NodeHealth; 3]| {
+        admin.wait_cluster(|c| c.nodes.iter().map(|n| c.health(n)).eq(states));
+    };
+    crystals([Healthy; 3]);
 
     for round in 1..=2 {
         let before = realm_gold().await;
@@ -118,6 +127,7 @@ async fn failover_keeps_the_realm_playable() {
             .unwrap();
         assert_eq!(silver["status"], "failover");
         assert_eq!(silver["primary_node"], "silverpine-standby");
+        crystals([Down, Promoted, OutOfDate]);
         assert_eq!(
             realm_gold().await,
             before,
@@ -183,6 +193,7 @@ async fn failover_keeps_the_realm_playable() {
                 "silverpine-standby",
                 "running server stays on the standby"
             );
+            crystals([OutOfDate, Promoted, OutOfDate]);
             // A game server started now must also pick the promoted standby.
             let fresh = start_with("eu", opts.clone()).await;
             let fresh_handle = fresh.state.realm("silverpine").unwrap();
@@ -205,6 +216,7 @@ async fn failover_keeps_the_realm_playable() {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         assert_eq!(handle.primary().name, "silverpine-primary");
+        crystals([Healthy; 3]);
         assert_eq!(
             realm_gold().await,
             before,

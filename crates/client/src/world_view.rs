@@ -11,6 +11,7 @@ use common::static_data::skill;
 use common::world_msg::{PlayerView, TICK_MS};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
+use crate::crystals::{CRYSTAL_KEY, Crystals};
 use crate::sprites::{CharacterSheet, TileSet};
 use crate::theme;
 
@@ -97,11 +98,25 @@ const ACTION_KEY: Key = Key::E;
 ///
 /// **Inputs:** `ctx`. **Output:** `true` once per press.
 pub fn action_pressed(ctx: &egui::Context) -> bool {
-    // Key repeat must not switch training on and off.
+    pressed_once(ctx, ACTION_KEY)
+}
+
+/// Whether the key that shows or hides the crystals was pressed, and not into a text field.
+///
+/// **Inputs:** `ctx`. **Output:** `true` once per press.
+pub fn crystals_pressed(ctx: &egui::Context) -> bool {
+    pressed_once(ctx, CRYSTAL_KEY)
+}
+
+/// Whether a key was pressed, and not into a text field.
+///
+/// **Inputs:** `ctx`, `wanted`. **Output:** `true` once per press.
+fn pressed_once(ctx: &egui::Context, wanted: Key) -> bool {
+    // Key repeat must not switch things on and off.
     !ctx.egui_wants_keyboard_input()
         && ctx.input(|i| {
             i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == ACTION_KEY)
+                matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted)
             })
         })
 }
@@ -183,6 +198,8 @@ pub struct WorldView {
     floats: Vec<(Instant, String)>,
     /// Texts so far; spreads them out sideways.
     floated: usize,
+    /// The realm's databases, for admins.
+    pub crystals: Crystals,
 }
 
 impl WorldView {
@@ -197,6 +214,7 @@ impl WorldView {
             said: HashMap::new(),
             floats: Vec::new(),
             floated: 0,
+            crystals: Crystals::new(ctx),
         }
     }
 
@@ -339,7 +357,13 @@ impl WorldView {
             .interact_pointer_pos()
             .filter(|_| response.clicked());
         let mut clicked = pointer.map(|_| None);
+        let mut crystals = self.crystals.standing().into_iter().peekable();
+        let base = |(x, y): (i32, i32)| square(x as f32, y as f32);
         for (at, a) in &order {
+            // Players behind a crystal are hidden by it, those in front of it are not.
+            while let Some((place, i)) = crystals.next_if(|((_, y), _)| (*y as f32) < at.y) {
+                self.crystals.draw(&painter, i, base(place));
+            }
             // Feet stand in the middle of the tile, so the head reaches into the one above.
             let mut body = square(at.x, at.y).translate(vec2(0.0, -tile * 0.25));
             self.tiles.draw_shadow(&painter, body);
@@ -363,6 +387,9 @@ impl WorldView {
                 .or_insert_with(|| CharacterSheet::new(ui.ctx(), a.view.character_id))
                 .draw(&painter, body, a.view.dir, a.phase(now));
         }
+        for (place, i) in crystals {
+            self.crystals.draw(&painter, i, base(place));
+        }
         for (at, a) in &order {
             let colour = if a.view.character_id == self.me {
                 theme::GOLD
@@ -371,6 +398,9 @@ impl WorldView {
             };
             let top = square(at.x, at.y).center_top() - vec2(0.0, tile * 0.3);
             label(&painter, top, &a.view.name, 13.0, colour);
+        }
+        for (place, i) in self.crystals.standing() {
+            self.crystals.draw_label(&painter, i, base(place));
         }
         self.said.retain(|_, (t, _)| t.elapsed() < BUBBLE_TIME);
         for (at, a) in &order {

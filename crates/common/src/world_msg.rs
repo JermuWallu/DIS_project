@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{CharacterInfo, ChatMessage, PublicCharacter};
+use crate::api::{CharacterInfo, ChatMessage, ClusterGroup, PublicCharacter};
 use crate::map::Dir;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
@@ -87,6 +87,9 @@ pub enum ServerMsg {
     },
     /// Somebody said something; it is stored in the realm database.
     Chat { message: ChatMessage },
+    /// State of the realm's database nodes, sent again and again. **Admins only** (Part 1
+    /// Table 1: "see database cluster status").
+    Cluster { realm: ClusterGroup },
     /// An input was refused or could not be saved.
     Notice { text: String },
     /// The session has ended and the client must not reconnect by itself.

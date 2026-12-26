@@ -102,9 +102,9 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] I ask you before touching VMs 201–203. The data there was kept: `patch_static` adds the two new columns, so nothing had to be rebuilt or re-seeded
   - [x] with the crowd running on `woah-global`, 30 players train and pay you smoothly (26 Dec, measured from a PC on the LAN): ticks arrive every 200 ms (slowest 206 ms, also during the gold rush), the slowest tick took 11 ms of work, a key press shows after 114 ms (median), 104 training sessions per 10 s, 30 payments within 1.1 s without a retry, game server 8 MB of memory and VM CPU ~20 %
   - [x] smooth with 30 players, so no smaller number was needed
-- [ ] **Task 20: Crystals for admins (M)** **Verify:** test on the messages each role gets; the failover test checks the states **Depends on:** 19
-  - [ ] an admin sees three labelled crystals that follow the real state: healthy, down, promoted, out of date; a key toggles them
-  - [ ] a player's or moderator's connection never receives this data
+- [x] **Task 20: Crystals for admins (M)** **Verify:** test on the messages each role gets; the failover test checks the states **Depends on:** 19
+  - [x] an admin sees three labelled crystals that follow the real state: healthy, down, promoted, out of date; a key toggles them
+  - [x] a player's or moderator's connection never receives this data
 - [ ] **Task 21: Sparks and numbers (M)** **Verify:** test for the order of save events, including a failover; manual check with the crowd **Depends on:** 20. **First thing to cut.**
   - [ ] every save in the town shows as a spark; saves in progress hang; failed ones fade in red
   - [ ] your own actions show the databases that confirmed them and the measured time

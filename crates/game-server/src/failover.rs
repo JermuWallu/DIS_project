@@ -163,7 +163,7 @@ async fn replication(topo: &Topology, pool: &PgPool) -> Vec<ReplRow> {
            FROM pg_stat_replication",
     )
     .fetch_all(pool);
-    match tokio::time::timeout(PROBE_TIMEOUT * 2, q).await {
+    match tokio::time::timeout(PROBE_TIMEOUT, q).await {
         Ok(Ok(rows)) => rows
             .into_iter()
             .map(|(app, s, ms, b)| (node_for_app(topo, &app), s, ms, b))
@@ -190,13 +190,14 @@ fn follower(service: &str, role: &str, up: bool, repl: &[ReplRow]) -> NodeStatus
 /// Status of one realm's three nodes.
 ///
 /// **Inputs:** `st`, `h`. **Output:** the group.
-async fn realm_group(st: &AppState, h: &RealmHandle) -> ClusterGroup {
+pub async fn realm_group(st: &AppState, h: &RealmHandle) -> ClusterGroup {
     let current = h.primary();
-    let repl = replication(&st.topo, &current.pool).await;
-    let (p, s, r) = (
-        probe(&h.original().pool).await,
-        probe(&h.standby).await,
-        probe(&h.replica).await,
+    // At the same time: a node that is down only answers by timing out.
+    let (repl, p, s, r) = tokio::join!(
+        replication(&st.topo, &current.pool),
+        probe(&h.original().pool),
+        probe(&h.standby),
+        probe(&h.replica),
     );
     let role_of = |service: &str, configured: &str, state: Option<bool>| {
         if service == current.name {

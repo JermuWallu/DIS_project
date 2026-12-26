@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::api::{CharacterInfo, ChatMessage};
+use common::api::{CharacterInfo, ChatMessage, ClusterGroup};
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
 use common::map::town;
@@ -341,6 +341,16 @@ impl Player {
                 assert_eq!(skill_id, skill);
                 *character
             }
+            _ => unreachable!(),
+        }
+    }
+
+    /// Waits until an admin sees the realm's databases in a certain state.
+    ///
+    /// **Inputs:** `want` – predicate. **Output:** the state.
+    pub fn wait_cluster(&self, want: impl Fn(&ClusterGroup) -> bool) -> ClusterGroup {
+        match self.wait(|m| matches!(m, ServerMsg::Cluster { realm } if want(realm))) {
+            ServerMsg::Cluster { realm } => realm,
             _ => unreachable!(),
         }
     }

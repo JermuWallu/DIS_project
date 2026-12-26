@@ -17,7 +17,7 @@ use crate::api::Api;
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
 use crate::theme;
-use crate::world_view::{WalkKeys, WorldView, action_pressed, label, read_keys};
+use crate::world_view::{WalkKeys, WorldView, action_pressed, crystals_pressed, label, read_keys};
 
 /// Messages kept on screen.
 const CHAT_KEEP: usize = 100;
@@ -160,6 +160,9 @@ impl PlayScreen {
         if action_pressed(ctx) {
             self.conn.send(ClientMsg::Interact);
         }
+        if crystals_pressed(ctx) {
+            self.view.crystals.toggle();
+        }
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
         if enter && !ctx.egui_wants_keyboard_input() {
             self.focus_chat = true;
@@ -175,6 +178,8 @@ impl PlayScreen {
                 character, source, ..
             } => {
                 self.keys.reset();
+                // The server sends it again if this is (still) an admin.
+                self.view.crystals.update(None);
                 self.catch_up_chat(ctx, api);
                 self.world.character = *character;
                 self.source = source;
@@ -223,6 +228,7 @@ impl PlayScreen {
                 self.view.say(message.character_id, &message.body);
                 self.add_messages(vec![message]);
             }
+            ServerMsg::Cluster { realm } => self.view.crystals.update(Some(realm)),
             ServerMsg::Notice { text } => self.message = Some((true, text)),
             ServerMsg::Closed { reason } => self.closed = Some(reason),
         }
@@ -411,6 +417,13 @@ impl PlayScreen {
             ui.label(
                 RichText::new("WASD: walk · E on a golden plate: train · click a player").small(),
             );
+            if self.view.crystals.allowed() {
+                ui.label(
+                    RichText::new("Admin · C: show or hide the databases")
+                        .small()
+                        .color(theme::GOLD),
+                );
+            }
         });
         ui.add_space(6.0);
         theme::card(ui, |ui| {

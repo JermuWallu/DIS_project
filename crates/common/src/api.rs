@@ -324,3 +324,130 @@ pub struct ClusterGroup {
     pub status: String,
     pub nodes: Vec<NodeStatus>,
 }
+
+/// What a node's state means for the realm; the crystals in the town show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeHealth {
+    /// The primary, or a follower that receives everything the primary writes.
+    Healthy,
+    /// The former standby, now the primary.
+    Promoted,
+    /// A follower that is fine, but there is no primary to follow at the moment.
+    Waiting,
+    Down,
+    /// Running, but not following the current primary: its data is getting old.
+    OutOfDate,
+}
+
+impl ClusterGroup {
+    /// Works out what the state of one of the group's nodes means.
+    ///
+    /// **Inputs:** `node` – one of `self.nodes`. **Output:** its health.
+    pub fn health(&self, node: &NodeStatus) -> NodeHealth {
+        if !node.up {
+            NodeHealth::Down
+        } else if node.role == "primary" {
+            if self.status == "failover" {
+                NodeHealth::Promoted
+            } else {
+                NodeHealth::Healthy
+            }
+        } else if self.status == "down" {
+            NodeHealth::Waiting
+        } else if node.sync_state.is_some() {
+            NodeHealth::Healthy
+        } else {
+            NodeHealth::OutOfDate
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A realm's health from `(role, up, sync_state)` per node. **Inputs:** `status`, `nodes`.
+    /// **Output:** the health of each node.
+    fn health(status: &str, nodes: [(&str, bool, Option<&str>); 3]) -> Vec<NodeHealth> {
+        let group = ClusterGroup {
+            name: "silverpine".into(),
+            status: status.into(),
+            nodes: nodes
+                .map(|(role, up, sync)| NodeStatus {
+                    service: "x".into(),
+                    role: role.into(),
+                    up,
+                    sync_state: sync.map(Into::into),
+                    lag_ms: None,
+                    lag_bytes: None,
+                })
+                .into(),
+        };
+        group.nodes.iter().map(|n| group.health(n)).collect()
+    }
+
+    /// The states of a realm's nodes through a failover and back.
+    #[test]
+    fn health_follows_a_failover() {
+        use NodeHealth::*;
+        let (sync, repl) = (Some("sync"), Some("async"));
+        assert_eq!(
+            health(
+                "healthy",
+                [
+                    ("primary", true, None),
+                    ("standby", true, sync),
+                    ("replica", true, repl)
+                ]
+            ),
+            [Healthy, Healthy, Healthy]
+        );
+        assert_eq!(
+            health(
+                "healthy",
+                [
+                    ("primary", true, None),
+                    ("standby", false, None),
+                    ("replica", true, repl)
+                ]
+            ),
+            [Healthy, Down, Healthy],
+            "only the standby is stopped"
+        );
+        assert_eq!(
+            health(
+                "down",
+                [
+                    ("primary", false, None),
+                    ("standby", true, None),
+                    ("replica", true, None)
+                ]
+            ),
+            [Down, Waiting, Waiting],
+            "killed, and nothing promoted yet"
+        );
+        assert_eq!(
+            health(
+                "failover",
+                [
+                    ("failed primary", false, None),
+                    ("primary", true, None),
+                    ("replica", true, None)
+                ]
+            ),
+            [Down, Promoted, OutOfDate]
+        );
+        assert_eq!(
+            health(
+                "failover",
+                [
+                    ("stale primary", true, None),
+                    ("primary", true, None),
+                    ("replica", true, None)
+                ]
+            ),
+            [OutOfDate, Promoted, OutOfDate],
+            "the old primary was started again"
+        );
+    }
+}

@@ -5,6 +5,7 @@ mod support;
 
 use std::time::Duration;
 
+use common::api::NodeHealth;
 use common::auth::Role;
 use common::map::{Dir, town};
 use common::world_msg::{ClientMsg, ServerMsg};
@@ -177,4 +178,65 @@ async fn welcome_describes_the_session() {
         (character_id, tick_ms, source.as_str()),
         (id, 200, "silverpine-primary")
     );
+}
+
+/// Only an admin gets the state of the databases (Part 1 Table 1): three healthy nodes here. A
+/// player and a moderator in the same town never get it, and an admin who loses the role stops
+/// getting it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn only_admins_get_the_database_state() {
+    let h = start("eu").await;
+    let mut others = Vec::new();
+    for role in [Role::Player, Role::Moderator] {
+        let (_, token) = h.account(role).await;
+        let id = h.character("ironhollow", &token).await;
+        others.push(h.enter("ironhollow", &token, id));
+    }
+    let (account, token) = h.account(Role::Admin).await;
+    let id = h.character("ironhollow", &token).await;
+    let admin = h.enter("ironhollow", &token, id);
+
+    let states = [
+        ("ironhollow-primary", NodeHealth::Healthy),
+        ("ironhollow-standby", NodeHealth::Healthy),
+        ("ironhollow-replica", NodeHealth::Healthy),
+    ];
+    admin.wait_cluster(|c| {
+        let seen: Vec<_> = c
+            .nodes
+            .iter()
+            .map(|n| (&n.service[..], c.health(n)))
+            .collect();
+        seen == states
+    });
+    // It keeps coming, so the crystals follow what happens.
+    for _ in 0..3 {
+        admin.wait_cluster(|_| true);
+    }
+
+    sqlx::query("UPDATE account_profile SET role = 'player' WHERE account_id = $1")
+        .bind(account)
+        .execute(&h.global)
+        .await
+        .unwrap();
+    // The role is checked again every 5 s; replication to the region takes a moment too.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    while admin.conn.try_recv().is_some() {}
+    others.push(admin);
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let mut updates = 0;
+    while std::time::Instant::now() < end {
+        for o in &others {
+            match o.conn.recv(Duration::from_millis(10)) {
+                Some(ServerMsg::Cluster { realm }) => panic!("not for this player: {realm:?}"),
+                Some(_) => updates += 1,
+                None => {}
+            }
+        }
+    }
+    println!("{updates} other messages");
+    // The first two were connected all the time, so everything they ever got has been checked.
+    others[2].send(ClientMsg::Walk { dir: Some(Dir::Up) });
+    others[2].wait_player(id, |p| p.dir == Dir::Up);
 }
