@@ -15,6 +15,7 @@ use common::world_msg::{ClientMsg, SaveKind, ServerMsg};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2, pos2};
 
 use crate::api::Api;
+use crate::entities::NPC_NAME;
 use crate::screens::moderator::PlayerRef;
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
@@ -45,6 +46,15 @@ struct PlayerCard {
     owner: Option<CharacterOwner>,
     /// Where the popup is; `None` until its size is known.
     rect: Option<Rect>,
+}
+
+/// Something an NPC said to this player. It appears in the chat panel only here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NpcLine {
+    /// The last chat message there was at that moment.
+    after: i64,
+    name: String,
+    text: String,
 }
 
 /// What was clicked in the popup.
@@ -211,6 +221,7 @@ pub struct PlayScreen {
     reload_at: Option<Instant>,
     t_reload: Option<Task<Sourced<Vec<CharacterInfo>>>>,
     chat: Vec<ChatMessage>,
+    npc_lines: Vec<NpcLine>,
     chat_source: String,
     chat_input: String,
     /// Put the cursor into the chat field (Enter was pressed in the town).
@@ -246,6 +257,7 @@ impl PlayScreen {
             reload_at: None,
             t_reload: None,
             chat: Vec::new(),
+            npc_lines: Vec::new(),
             chat_source: String::new(),
             chat_input: String::new(),
             focus_chat: false,
@@ -391,6 +403,21 @@ impl PlayScreen {
             ServerMsg::Chat { message } => {
                 self.view.say(message.character_id, &message.body);
                 self.add_messages(vec![message]);
+            }
+            ServerMsg::NpcSays {
+                entity_id,
+                name,
+                text,
+            } => {
+                self.view.answer(entity_id, &text);
+                self.npc_lines.push(NpcLine {
+                    after: self.chat.last().map_or(0, |m| m.message_id),
+                    name,
+                    text,
+                });
+                if self.npc_lines.len() > CHAT_KEEP {
+                    self.npc_lines.remove(0);
+                }
             }
             ServerMsg::Cluster { realm } => self.view.crystals.update(Some(realm)),
             ServerMsg::Save {
@@ -588,18 +615,7 @@ impl PlayScreen {
             .auto_shrink(false)
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                for m in &self.chat {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&m.time).small().weak());
-                        let color = if m.character_id == me {
-                            theme::GOLD
-                        } else {
-                            theme::BADGE
-                        };
-                        ui.label(RichText::new(&m.character_name).color(color).strong());
-                        ui.label(&m.body);
-                    });
-                }
+                messages(ui, &self.chat, &self.npc_lines, me);
             });
         ui.horizontal(|ui| {
             let input = ui.add(
@@ -620,6 +636,37 @@ impl PlayScreen {
             }
         });
     }
+}
+
+/// Lists the chat, with what NPCs said to this player in between, where it was said.
+///
+/// **Inputs:** `ui`; `chat` – by message id; `npc_lines` – oldest first; `me` – the own character.
+/// **Output:** none.
+fn messages(ui: &mut egui::Ui, chat: &[ChatMessage], npc_lines: &[NpcLine], me: i64) {
+    let npc = |ui: &mut egui::Ui, line: &NpcLine| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("only you").small().weak());
+            ui.label(RichText::new(&line.name).color(NPC_NAME).strong());
+            ui.label(&line.text);
+        });
+    };
+    let mut lines = npc_lines.iter().peekable();
+    for m in chat {
+        while let Some(line) = lines.next_if(|l| l.after < m.message_id) {
+            npc(ui, line);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&m.time).small().weak());
+            let color = if m.character_id == me {
+                theme::GOLD
+            } else {
+                theme::BADGE
+            };
+            ui.label(RichText::new(&m.character_name).color(color).strong());
+            ui.label(&m.body);
+        });
+    }
+    lines.for_each(|line| npc(ui, line));
 }
 
 #[cfg(test)]
@@ -667,6 +714,34 @@ mod tests {
         assert!(has(&texts, "AriaStormvale"));
         click(&ctx, &mut draw, MODERATE);
         assert_eq!(clicked, Some(CardAction::Moderate(3)));
+    }
+
+    /// NPC lines stand between the chat messages where they were said, also when older or newer
+    /// messages arrive later.
+    #[test]
+    fn npc_lines_keep_their_place_in_the_chat() {
+        let said = |message_id: i64, body: &str| ChatMessage {
+            message_id,
+            character_id: 1,
+            character_name: "Aria".into(),
+            body: body.into(),
+            time: "12:00:00".into(),
+        };
+        let line = |after, text: &str| NpcLine {
+            after,
+            name: "Soldier".into(),
+            text: text.into(),
+        };
+        let chat = [said(5, "five"), said(8, "eight")];
+        let lines = [line(0, "early"), line(5, "between"), line(8, "last")];
+        let ctx = egui::Context::default();
+        let texts = frame(&ctx, &mut |ui| messages(ui, &chat, &lines, 1), vec![]);
+        let mut found: Vec<_> = ["last", "eight", "early", "between", "five"]
+            .map(|t| texts.iter().find(|(x, _)| x == t).unwrap())
+            .into();
+        found.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        let order: Vec<&str> = found.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(order, ["early", "five", "between", "eight", "last"]);
     }
 
     /// The amount is typed into a field that takes only digits, and only gold you have can be given.

@@ -21,7 +21,8 @@ pub enum ClientMsg {
     Join { token: String, character_id: i64 },
     /// The walking key now held down, or `None` when it was released.
     Walk { dir: Option<Dir> },
-    /// The action key: starts or stops what can be done on this tile (training).
+    /// The action key: stops training, or talks to the NPC in front, or starts training on this
+    /// tile.
     Interact,
     /// Say something to everybody in the realm (1–200 characters).
     Chat { body: String },
@@ -128,6 +129,12 @@ pub enum ServerMsg {
     },
     /// Somebody said something; it is stored in the realm database.
     Chat { message: ChatMessage },
+    /// An NPC answers this player. Nobody else gets it, and it isn't stored.
+    NpcSays {
+        entity_id: i64,
+        name: String,
+        text: String,
+    },
     /// State of the realm's database nodes, sent again and again. **Admins only** (Part 1
     /// Table 1: "see database cluster status").
     Cluster { realm: ClusterGroup },

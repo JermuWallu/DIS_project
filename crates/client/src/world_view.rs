@@ -12,7 +12,7 @@ use common::world_msg::{EntityView, PlayerView, SaveKind, SaveState, TICK_MS};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::crystals::{CRYSTAL_KEY, Crystals};
-use crate::entities::EntityArt;
+use crate::entities::{EntityArt, kind};
 use crate::sprites::{CharacterSheet, TileSet};
 use crate::theme;
 
@@ -122,10 +122,19 @@ fn pressed_once(ctx: &egui::Context, wanted: Key) -> bool {
         })
 }
 
-/// What the action key does where the player stands.
+/// What the action key does where the player stands, in the order the server decides it.
 ///
-/// **Inputs:** `me` – the player. **Output:** the prompt, or `None` if there is nothing to do.
-fn prompt(me: &PlayerView) -> Option<String> {
+/// **Inputs:** `me` – the player; `entities` – in the town. **Output:** the prompt, or `None` if
+/// there is nothing to do.
+fn prompt(me: &PlayerView, entities: &[EntityView]) -> Option<String> {
+    let (dx, dy) = me.dir.delta();
+    let front = (me.x + dx, me.y + dy);
+    let npc = entities
+        .iter()
+        .find(|e| (e.x, e.y) == front && kind(e) == "npc");
+    if let (Some(npc), None) = (npc, me.training) {
+        return Some(format!("{}  Talk to {}", ACTION_KEY.name(), npc.name));
+    }
     let skill = skill(town().skill_at(me.x, me.y)?)?;
     Some(match me.training {
         Some(_) => format!("{}  Stop training {}", ACTION_KEY.name(), skill.name),
@@ -215,6 +224,8 @@ pub struct WorldView {
     started: Instant,
     /// What players said last, by character.
     said: HashMap<i64, (Instant, String)>,
+    /// What NPCs said last to this player, by entity.
+    answers: HashMap<i64, (Instant, String)>,
     /// Texts rising above the player's own character, e.g. "+150 Mining".
     floats: Vec<(Instant, String)>,
     /// Texts so far; spreads them out sideways.
@@ -237,6 +248,7 @@ impl WorldView {
             art: EntityArt::new(ctx),
             started: Instant::now(),
             said: HashMap::new(),
+            answers: HashMap::new(),
             floats: Vec::new(),
             floated: 0,
             marked: None,
@@ -313,6 +325,12 @@ impl WorldView {
     /// Shows what a player said in a bubble. **Inputs:** `id`, `body`. **Output:** none.
     pub fn say(&mut self, id: i64, body: &str) {
         self.said.insert(id, (Instant::now(), bubble_text(body)));
+    }
+
+    /// Shows what an NPC said to this player in a bubble. **Inputs:** `id` – entity, `text`.
+    /// **Output:** none.
+    pub fn answer(&mut self, id: i64, text: &str) {
+        self.answers.insert(id, (Instant::now(), bubble_text(text)));
     }
 
     /// A player's name. **Inputs:** `id`. **Output:** the name, or "someone" who has left.
@@ -486,11 +504,18 @@ impl WorldView {
                 bubble(&painter, above, text);
             }
         }
+        self.answers.retain(|_, (t, _)| t.elapsed() < BUBBLE_TIME);
+        for e in &self.entities {
+            if let Some((_, text)) = self.answers.get(&e.entity_id) {
+                let above = base((e.x, e.y)).center_top() - vec2(0.0, tile * 0.3 + 20.0);
+                bubble(&painter, above, text);
+            }
+        }
         self.floats.retain(|(t, _)| t.elapsed() < FLOAT_TIME);
         if let Some(me) = self.avatars.get(&self.me) {
             let at = me.at(now);
             let place = square(at.x, at.y);
-            if let Some(text) = prompt(&me.view) {
+            if let Some(text) = prompt(&me.view, &self.entities) {
                 let below = place.center_bottom() + vec2(0.0, tile * 0.6);
                 label(&painter, below, &text, 15.0, theme::GOLD);
             }
@@ -627,10 +652,33 @@ mod tests {
     fn prompt_names_the_skill() {
         let (x, y) = town().training_tile(5).unwrap();
         let mut me = view(x, y);
-        assert_eq!(prompt(&me).unwrap(), "E  Train Mining");
+        assert_eq!(prompt(&me, &[]).unwrap(), "E  Train Mining");
         me.training = Some(5);
-        assert_eq!(prompt(&me).unwrap(), "E  Stop training Mining");
-        assert_eq!(prompt(&view(x, y + 1)), None);
+        assert_eq!(prompt(&me, &[]).unwrap(), "E  Stop training Mining");
+        assert_eq!(prompt(&view(x, y + 1), &[]), None);
+    }
+
+    /// Facing an NPC, E talks to it; a monster has nothing to say. Training goes first.
+    #[test]
+    fn prompt_names_the_npc_in_front() {
+        let mut elder = EntityView {
+            entity_id: 9,
+            template_id: 6,
+            name: "Elder Maren".into(),
+            x: 21,
+            y: 16,
+            level: 1,
+        };
+        let mut me = view(20, 16); // facing right
+        let text = |me: &PlayerView, e: &EntityView| prompt(me, std::slice::from_ref(e));
+        assert_eq!(text(&me, &elder).unwrap(), "E  Talk to Elder Maren");
+        me.training = Some(7);
+        assert_eq!(text(&me, &elder), None);
+        (me.training, me.dir) = (None, Dir::Left);
+        assert_eq!(text(&me, &elder), None, "looking away");
+        me.dir = Dir::Right;
+        elder.template_id = 1;
+        assert_eq!(text(&me, &elder), None, "a wolf");
     }
 
     /// Bubbles cut long messages by characters, not bytes.

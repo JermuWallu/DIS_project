@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use common::api::ChatMessage;
 use common::map::{Dir, Map};
+use common::static_data::npc_role;
 use common::world_msg::{EntityView, PlayerView, TICK_MS};
 
 /// Positions are saved every 10 s (and when a player leaves).
@@ -85,6 +86,13 @@ pub enum Effect {
     Trade { from: i64, to: i64, amount: i64 },
     /// Read what `by` may know about a player and send it.
     Inspect { by: i64, id: i64 },
+    /// Let an NPC say something to one player.
+    Say {
+        to: i64,
+        entity_id: i64,
+        name: String,
+        text: String,
+    },
     /// Send everybody a stored chat message.
     Chat(ChatMessage),
     /// Tell a player that something was refused, and why.
@@ -105,12 +113,16 @@ struct Player {
     trained_at: u64,
     /// A session is with the database; the next one waits for the answer.
     saving: bool,
+    /// The last thing an NPC said to the player: which NPC, and the index of the line.
+    heard: Option<(i64, usize)>,
 }
 
 /// The state of one realm's world.
 pub struct World {
     /// The town, with the entities as obstacles.
     map: Map,
+    /// The realm's name, for NPCs.
+    realm: String,
     entities: Vec<Entity>,
     ticks: u64,
     players: BTreeMap<i64, Player>,
@@ -119,10 +131,11 @@ pub struct World {
 }
 
 impl World {
-    /// Creates an empty world. **Inputs:** `map`. **Output:** the world.
-    pub fn new(map: &Map) -> World {
+    /// Creates an empty world. **Inputs:** `map`; `realm` – its name. **Output:** the world.
+    pub fn new(map: &Map, realm: &str) -> World {
         World {
             map: map.clone(),
+            realm: realm.to_string(),
             entities: Vec::new(),
             ticks: 0,
             players: BTreeMap::new(),
@@ -204,6 +217,10 @@ impl World {
                 };
                 if p.view.training.take().is_some() {
                     return true;
+                }
+                if let Some(answer) = answer(&self.entities, &self.realm, self.ticks, p) {
+                    effects.push(answer);
+                    return false;
                 }
                 // The check that matters: the server's own position, not what the client claims.
                 p.view.training = self.map.skill_at(p.view.x, p.view.y);
@@ -298,6 +315,7 @@ impl World {
             unsaved: false,
             trained_at: 0,
             saving: false,
+            heard: None,
         };
         self.players.insert(new.character_id, player);
     }
@@ -322,6 +340,33 @@ fn step(map: &Map, p: &mut Player) -> bool {
     (p.view.x, p.view.y, p.unsaved) = (x, y, true);
     p.view.training = None;
     true
+}
+
+/// Lets the NPC in front of a player answer them.
+///
+/// **Inputs:** `entities`; `realm` – its name; `now` – this tick, which chooses the line; `p` – the
+/// player, who remembers it. **Output:** what it says, or `None` if no NPC is there.
+fn answer(entities: &[Entity], realm: &str, now: u64, p: &mut Player) -> Option<Effect> {
+    let (dx, dy) = p.view.dir.delta();
+    let front = (p.view.x + dx, p.view.y + dy);
+    let npc = entities.iter().find(|e| (e.view.x, e.view.y) == front)?;
+    let role = npc_role(npc.npc_role.as_deref()?)?;
+    let id = npc.view.entity_id;
+    let last = p.heard.filter(|(who, _)| *who == id).map(|(_, line)| line);
+    // A multiplicative hash: ticks that follow each other choose lines that don't.
+    let pick = now.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33;
+    let line = role.choose(pick, last);
+    p.heard = Some((id, line));
+    let text = role.lines[line]
+        .replace("{player}", &p.view.name)
+        .replace("{npc}", &npc.view.name)
+        .replace("{realm}", realm);
+    Some(Effect::Say {
+        to: p.view.character_id,
+        entity_id: id,
+        name: npc.view.name.clone(),
+        text,
+    })
 }
 
 /// Finishes a player's training session when its time is up and the previous one has been saved.
@@ -354,7 +399,7 @@ mod tests {
 
     /// A world with one player at a position. **Inputs:** `id`, `at`. **Output:** the world.
     fn world_with(id: i64, at: (i32, i32)) -> World {
-        let mut w = World::new(town());
+        let mut w = World::new(town(), "Silverpine");
         w.tick(vec![enter(id, Some(at))]);
         w
     }
@@ -489,6 +534,77 @@ mod tests {
         );
     }
 
+    /// An NPC to the left of the spawn, with a player facing it.
+    ///
+    /// **Inputs:** `role`; `at` – where the player stands. **Output:** the world; the player is 1.
+    fn facing_an_npc(role: &str, at: (i32, i32)) -> World {
+        let mut npc = wolf(9, (at.0 - 1, at.1));
+        (npc.view.template_id, npc.view.name) = (6, "Elder Maren".into());
+        npc.npc_role = Some(role.into());
+        let mut w = world_with(1, at);
+        w.tick(vec![Input::Entities(vec![npc])]);
+        w.tick(vec![Input::Walk(1, Some(Dir::Left)), Input::Walk(1, None)]);
+        w
+    }
+
+    /// Presses the action key. **Inputs:** `w`. **Output:** what the NPC says to player 1, if
+    /// anything.
+    fn talk(w: &mut World) -> Option<String> {
+        w.tick(vec![Input::Interact(1)])
+            .into_iter()
+            .find_map(|e| match e {
+                Effect::Say {
+                    to: 1,
+                    entity_id: 9,
+                    name,
+                    text,
+                } => {
+                    assert_eq!(name, "Elder Maren");
+                    Some(text)
+                }
+                _ => None,
+            })
+    }
+
+    /// A greeter knows the player's name, its own and the realm's. It answers only those who face
+    /// it.
+    #[test]
+    fn npcs_greet_whoever_faces_them() {
+        let mut w = facing_an_npc("greeter", town().spawn);
+        let hello = "Hello, P1! I'm Elder Maren. Welcome to Silverpine.";
+        assert_eq!(talk(&mut w).as_deref(), Some(hello));
+        w.tick(vec![Input::Walk(1, Some(Dir::Right)), Input::Walk(1, None)]);
+        assert_eq!(talk(&mut w), None, "turned away");
+    }
+
+    /// Towners and soldiers have several lines: all of them turn up, never the same twice in a row.
+    #[test]
+    fn npcs_vary_what_they_say() {
+        for role in ["towner", "soldier"] {
+            let mut w = facing_an_npc(role, town().spawn);
+            let said: Vec<String> = (0..200).map(|_| talk(&mut w).unwrap()).collect();
+            assert!(said.windows(2).all(|p| p[0] != p[1]), "{role}");
+            let lines = npc_role(role).unwrap().lines;
+            let heard: std::collections::HashSet<_> = said.iter().map(String::as_str).collect();
+            assert_eq!(heard.len(), lines.len(), "{role}");
+        }
+    }
+
+    /// On a training tile the key first stops the training, then talks to the NPC in front.
+    #[test]
+    fn training_stops_before_talking() {
+        let plate = town().training_tile(7).unwrap(); // the campfire
+        let mut w = world_with(1, plate);
+        w.tick(vec![Input::Interact(1)]);
+        let mut npc = wolf(9, (plate.0, plate.1 + 1));
+        (npc.view.name, npc.npc_role) = ("Elder Maren".into(), Some("towner".into()));
+        w.tick(vec![Input::Entities(vec![npc])]);
+        w.players.get_mut(&1).unwrap().view.dir = Dir::Down;
+        assert_eq!(talk(&mut w), None);
+        assert_eq!(w.players[&1].view.training, None, "stopped");
+        assert!(talk(&mut w).is_some());
+    }
+
     /// Two players can stand on the same tile.
     #[test]
     fn players_do_not_block_each_other() {
@@ -503,7 +619,7 @@ mod tests {
     #[test]
     fn unusable_positions_become_the_spawn() {
         for saved in [None, Some((0, 0)), Some((-5, 900))] {
-            let mut w = World::new(town());
+            let mut w = World::new(town(), "Silverpine");
             w.tick(vec![enter(1, saved)]);
             assert_eq!(at(&w, 1), town().spawn, "{saved:?}");
         }

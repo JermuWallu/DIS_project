@@ -72,6 +72,8 @@ pub struct NpcRole {
     /// Stored in `world_entity.npc_role`.
     pub id: &'static str,
     pub name: &'static str,
+    /// What it can say; `{player}`, `{npc}` and `{realm}` stand for the names.
+    pub lines: &'static [&'static str],
 }
 
 /// The roles an admin can give an NPC. The first is the default.
@@ -79,16 +81,48 @@ pub const NPC_ROLES: [NpcRole; 3] = [
     NpcRole {
         id: "greeter",
         name: "Greeter",
+        lines: &["Hello, {player}! I'm {npc}. Welcome to {realm}."],
     },
     NpcRole {
         id: "towner",
         name: "Towner",
+        lines: &[
+            "Fish is dear again this week.",
+            "Lovely weather for a walk to the lake.",
+            "They say there is a chest behind the southern fence.",
+            "My cousin moved to another realm. She writes that it is just like here.",
+            "Have you seen the wolves? They come closer every night.",
+            "I once knew an adventurer. Then he took up fishing.",
+            "Mind the campfire, it never goes out.",
+            "The smith hums all day long. All day.",
+        ],
     },
     NpcRole {
         id: "soldier",
         name: "Soldier",
+        lines: &[
+            "Move along. Nothing to see here.",
+            "Keep your blade clean and your boots dry.",
+            "Twelve years on this road, and still no raise.",
+            "Stay out of the south. Something big sleeps there.",
+            "The Hollow King? I have never seen him. I intend to keep it that way.",
+            "No running near the square!",
+            "If one of us falls, another takes over. Those are our orders.",
+        ],
     },
 ];
+
+impl NpcRole {
+    /// Something to say.
+    ///
+    /// **Inputs:** `pick` – any number; the same one gives the same line; `last` – the line said
+    /// before, which is not repeated if there is another. **Output:** the line's index.
+    pub fn choose(&self, pick: u64, last: Option<usize>) -> usize {
+        let n = self.lines.len();
+        let i = (pick % n as u64) as usize;
+        if last == Some(i) { (i + 1) % n } else { i }
+    }
+}
 
 /// Looks up an NPC role. **Inputs:** `id`. **Output:** the role, or `None` for an unknown id.
 pub fn npc_role(id: &str) -> Option<NpcRole> {
@@ -204,6 +238,26 @@ mod tests {
             assert!((2..=20).contains(&t.name.len()), "{}", t.name);
             assert_eq!(t.kind == "npc", t.npc_role.is_some(), "{}", t.name);
             assert!(t.npc_role.is_none_or(|r| npc_role(r).is_some()));
+        }
+    }
+
+    /// What NPCs say fits into a speech bubble, also with the longest names.
+    #[test]
+    fn npc_lines_are_short() {
+        for (role, line) in NPC_ROLES
+            .iter()
+            .flat_map(|r| r.lines.iter().map(move |l| (r, l)))
+        {
+            let longest = "W".repeat(20);
+            let text = line
+                .replace("{player}", &longest)
+                .replace("{npc}", &longest)
+                .replace("{realm}", "Silverpine");
+            assert!(
+                text.len() <= 90 && !text.contains('{'),
+                "{}: {text}",
+                role.id
+            );
         }
     }
 

@@ -356,3 +356,63 @@ async fn entities_stand_in_the_town() {
         }
     }
 }
+
+/// What an NPC says is for the player who talks to it: somebody right beside them gets nothing, and
+/// it isn't stored as chat.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn npcs_talk_to_one_player() {
+    let h = start("eu").await;
+    let (_, admin) = h.account(Role::Admin).await;
+    let (_, alice) = h.account(Role::Player).await;
+    let (_, bob) = h.account(Role::Player).await;
+    let a = h.character("silverpine", &alice).await;
+    let b = h.character("silverpine", &bob).await;
+    h.place("silverpine", a, (30, 21)).await;
+    h.place("silverpine", b, (31, 20)).await;
+    let body = json!({"template_id": 6, "x": 31, "y": 21, "name": "Elder Test"});
+    let path = "/admin/realms/silverpine/entities";
+    let (s, body) = h.post(path, &admin, body).await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let npc = body["data"]["entity_id"].as_i64().unwrap();
+
+    let alice_in = h.enter("silverpine", &alice, a);
+    let bob_in = h.enter("silverpine", &bob, b);
+    alice_in.wait_entities(|all| all.iter().any(|e| e.entity_id == npc));
+    let me = alice_in.wait_player(a, |_| true);
+    bob_in.wait_player(a, |_| true);
+    alice_in.send(ClientMsg::Walk {
+        dir: Some(Dir::Right),
+    });
+    alice_in.wait_player(a, |p| p.dir == Dir::Right);
+    alice_in.send(ClientMsg::Interact);
+    let ServerMsg::NpcSays {
+        entity_id,
+        name,
+        text,
+    } = alice_in.wait(|m| matches!(m, ServerMsg::NpcSays { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!((entity_id, name.as_str()), (npc, "Elder Test"));
+    let hello = format!("Hello, {}! I'm Elder Test. Welcome to Silverpine.", me.name);
+    assert_eq!(text, hello);
+
+    let end = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < end {
+        if let Some(m) = bob_in.conn.recv(Duration::from_millis(50)) {
+            let heard = matches!(m, ServerMsg::NpcSays { .. } | ServerMsg::Chat { .. });
+            assert!(!heard, "{m:?}");
+        }
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_message WHERE body = $1")
+        .bind(&hello)
+        .fetch_one(&h.realm_db("silverpine").await)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    let (s, _) = h
+        .call(Method::DELETE, &format!("{path}/{npc}"), Some(&admin), None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}

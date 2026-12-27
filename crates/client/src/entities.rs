@@ -258,7 +258,7 @@ const THINGS: [Thing; 10] = [
 ];
 
 /// Colour of an NPC's name.
-const NPC_NAME: Color32 = Color32::from_rgb(0xB4, 0xF0, 0xB0);
+pub const NPC_NAME: Color32 = Color32::from_rgb(0xB4, 0xF0, 0xB0);
 
 /// Colour of a monster's name.
 const MONSTER_NAME: Color32 = Color32::from_rgb(0xFF, 0xB0, 0xA0);

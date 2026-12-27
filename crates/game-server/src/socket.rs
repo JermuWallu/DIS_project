@@ -241,7 +241,7 @@ async fn watch_databases(st: AppState, realm: Arc<RealmHandle>) {
 async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::Receiver<Event>) {
     let (saver, positions) = mpsc::unbounded_channel();
     tokio::spawn(save_positions(realm.clone(), positions));
-    let mut world = World::new(town());
+    let mut world = World::new(town(), &realm.realm.name);
     let mut conns: HashMap<i64, Conn> = HashMap::new();
     let mut clock = interval(Duration::from_millis(TICK_MS));
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -299,6 +299,19 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
                 Effect::Chat(message) => {
                     let msg = Outgoing::new(&ServerMsg::Chat { message });
                     conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
+                }
+                Effect::Say {
+                    to,
+                    entity_id,
+                    name,
+                    text,
+                } => {
+                    let msg = ServerMsg::NpcSays {
+                        entity_id,
+                        name,
+                        text,
+                    };
+                    tell(&conns, to, &msg);
                 }
                 Effect::Refuse(id, text) => tell(&conns, id, &ServerMsg::Notice { text }),
             }

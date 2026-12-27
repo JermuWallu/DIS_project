@@ -143,10 +143,10 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] walking into one only turns you; you start at the spawn if your saved tile is taken now
   - [x] monsters show name, level and health bar; NPCs show their name
   - [x] the crowd walks around them, and an entity placed before a failover is still there after it
-- [ ] **Task 28: Talk to NPCs (S)** **Verify:** tick-rule tests; one test with two connected players; client test for the chat panel **Depends on:** 27
-  - [ ] facing an NPC shows "E  Talk to Elder Maren"; E shows the bubble and the line in your own chat panel
-  - [ ] a second player next to you gets nothing, and `chat_message` has no new row
-  - [ ] greeters use your name; towners and soldiers say different lines from their own list
+- [x] **Task 28: Talk to NPCs (S)** **Verify:** tick-rule tests; one test with two connected players; client test for the chat panel **Depends on:** 27
+  - [x] facing an NPC shows "E  Talk to Elder Maren"; E shows the bubble and the line in your own chat panel
+  - [x] a second player next to you gets nothing, and `chat_message` has no new row
+  - [x] greeters use your name; towners and soldiers say different lines from their own list
 - [ ] **Task 29: The map editor (M)** **Verify:** headless UI tests (`client/src/ui_test.rs`): click a free tile, drag an entity, change a role; then try it in the off-screen client with a player in the same town **Depends on:** 27
   - [ ] the World editor shows the selected realm's town with its entities; the database status stays below it
   - [ ] place, select, drag, edit and delete work, and a refused change puts things back and says why
