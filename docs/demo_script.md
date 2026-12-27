@@ -45,7 +45,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 ## 1. Architecture (~60 s)
 
-- **Do:** show the three architecture slides (or the architecture part of `README.md`)
+- **Do:** show the three architecture slides: [1](slides/1-arch1.png), [2](slides/2-arch2.png), [3](slides/3-arch3.png), or pages 1 to 3 of [all slides as a PDF](slides/woah-slides.pdf)
 - **Do:** check the replication:
 
   ```bash
@@ -87,10 +87,10 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 ## 5. Network traffic (~85 s)
 
-- **Do:** show the slide *Network traffic: one tick every 200 ms* (or *Network traffic during play* in `README.md`)
+- **Do:** show the slide [*Network traffic: one tick every 200 ms*](slides/4-net1.png), page 4 of the PDF
 - **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 8 --account-url http://192.168.1.61:8080`
 - **Do:** open `cargo run -p client -- --account-url http://192.168.1.61:8080 --udp-loss 30` as Demo Hero and a normal client as Kelvorn, both at the same place: people walk to the same tiles in both, and the panel of the first one counts the lost packets. Then give Kelvorn 100 gold
-- **Do:** show the slide *What it costs* (or the measurements in `README.md`)
+- **Do:** show the slide [*What it costs*](slides/5-net2.png), page 5 of the PDF
 - **Point:** this answers the feedback on Part 1: how data is updated and queried during play, and how the traffic is kept small
 - **Point:** the game runs on ticks of 200 ms; walking never waits for a database; positions are saved every 10 s, XP and gold at once
 - **Point:** positions go over UDP: a packet may get lost, because the next one has the new positions. What must arrive goes over TCP: keys, trades, XP, chat
