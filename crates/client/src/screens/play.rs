@@ -12,7 +12,7 @@ use common::game::{MAX_LEVEL, xp_for_level};
 use common::static_data::skill;
 use common::world_client::WorldConn;
 use common::world_msg::{ClientMsg, SaveKind, ServerMsg};
-use eframe::egui::{self, Pos2, Rect, RichText, Vec2, pos2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2, pos2};
 
 use crate::api::Api;
 use crate::screens::moderator::PlayerRef;
@@ -37,8 +37,8 @@ const POPUP_GAP: f32 = 6.0;
 /// The popup over the player who was clicked.
 struct PlayerCard {
     id: i64,
-    /// Gold to give.
-    amount: i64,
+    /// Gold to give, as typed.
+    amount: String,
     /// Filled in when the server has answered.
     details: Option<PublicCharacter>,
     /// Whose character it is; the server tells only staff.
@@ -51,8 +51,8 @@ struct PlayerCard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardAction {
     Close,
-    /// Give the amount that is set.
-    Trade,
+    /// Give this much gold.
+    Trade(i64),
     /// Open the moderator page of this account.
     Moderate(i64),
 }
@@ -62,7 +62,7 @@ impl PlayerCard {
     fn new(id: i64) -> PlayerCard {
         PlayerCard {
             id,
-            amount: 10,
+            amount: "10".into(),
             details: None,
             owner: None,
             rect: None,
@@ -143,14 +143,22 @@ impl PlayerCard {
         });
         ui.separator();
         ui.horizontal(|ui| {
-            ui.add(
-                egui::DragValue::new(&mut self.amount)
-                    .range(1..=gold.max(1))
-                    .suffix(" gold"),
-            );
-            let trade = ui.button("Trade").on_hover_text("Give this much gold");
+            ui.scope(|ui| {
+                // The outline shows that this is a field to type in, not a button.
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::GRAY);
+                let field = egui::TextEdit::singleline(&mut self.amount);
+                ui.add(field.desired_width(56.0).char_limit(9));
+            });
+            self.amount.retain(|c| c.is_ascii_digit());
+            ui.label("gold");
+            let amount = self.amount.parse().ok();
+            let amount = amount.filter(|a| (1..=gold).contains(a));
+            let trade = ui
+                .add_enabled(amount.is_some(), egui::Button::new("Trade"))
+                .on_hover_text("Give this much gold")
+                .on_disabled_hover_text(format!("You can give 1 to {gold} gold"));
             if trade.clicked() {
-                action = Some(CardAction::Trade);
+                action = amount.map(CardAction::Trade);
             }
             if let Some(owner) = &self.owner {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -463,9 +471,9 @@ impl PlayScreen {
         let (name, gold) = (self.view.name_of(card.id), self.world.character.gold);
         match card.popup(ui.ctx(), player, ui.min_rect(), &name, gold)? {
             CardAction::Close => self.card = None,
-            CardAction::Trade => self.conn.send(ClientMsg::Trade {
+            CardAction::Trade(amount) => self.conn.send(ClientMsg::Trade {
                 to: card.id,
-                amount: card.amount,
+                amount,
             }),
             CardAction::Moderate(account_id) => {
                 return Some(PlayerRef {
@@ -617,7 +625,7 @@ impl PlayScreen {
 mod tests {
     use super::*;
     use crate::ui_test::{click, frame, has};
-    use eframe::egui::{Event, vec2};
+    use eframe::egui::{Event, Key, Modifiers, vec2};
 
     /// The popup of a player the server has described. **Inputs:** none. **Output:** the popup.
     fn card() -> PlayerCard {
@@ -658,6 +666,35 @@ mod tests {
         assert!(has(&texts, "AriaStormvale"));
         click(&ctx, &mut draw, MODERATE);
         assert_eq!(clicked, Some(CardAction::Moderate(3)));
+    }
+
+    /// The amount is typed into a field that takes only digits, and only gold you have can be given.
+    #[test]
+    fn the_amount_is_typed_in() {
+        let ctx = egui::Context::default();
+        let mut card = card();
+        let mut clicked = None;
+        let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+        click(&ctx, &mut draw, "10");
+        let select_all = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        frame(&ctx, &mut draw, vec![select_all]);
+        frame(&ctx, &mut draw, vec![Event::Text("-2x5".into())]);
+        click(&ctx, &mut draw, "Trade");
+        assert_eq!(clicked, Some(CardAction::Trade(25)));
+
+        for (typed, given) in [("", None), ("0", None), ("101", None), ("100", Some(100))] {
+            card.amount = typed.into();
+            let mut clicked = None;
+            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+            click(&ctx, &mut draw, "Trade");
+            assert_eq!(clicked, given.map(CardAction::Trade), "{typed:?}");
+        }
     }
 
     /// The popup sits above the player, below at the upper edge, and never leaves the town.
