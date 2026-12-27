@@ -100,6 +100,19 @@ Shows best here, while Demo Hero and Kelvorn stand in the same town in two clien
 - **Point:** Part 1 Fig 4: an admin changes the realm's database, and every player of the realm sees it
 - **Point:** the database allows one entity per tile; every change is in the audit log
 
+## Optional: back up and restore a realm (~40 s)
+
+Shows best here, with Demo Hero still in Silverpine in the other client. If you show it, leave out something of about the same length (see *Running late* below), so the video stays under 10 minutes.
+
+- **Do:** as Rowan, in the *World editor*, scroll to *Backups of Silverpine*, press *Back up now*
+- **Do:** place another *Forest Wolf*, or give away some gold as Demo Hero
+- **Do:** press *Restore* beside the newest backup, then *Yes*
+- **Do:** show the other client: the countdown, then the realm selection with *restoring*, then *Silverpine is open again*. Enter: the wolf is gone, the gold is back
+- **Point:** Part 1 wants every database backed up daily; the 3 newest are kept, and those made by hand stay
+- **Point:** the backup is read from the async replica, so the players' database isn't slowed down, and it is encrypted
+- **Point:** nobody is in the realm while its rows are replaced, in one transaction; standby and replica follow by themselves
+- **Point:** accounts deleted since the backup don't come back
+
 ## 9. The databases in the town (~50 s)
 
 - **Do:** as Rowan, enter Silverpine, train at the campfire; press C twice
@@ -130,7 +143,7 @@ Shows best here, while Demo Hero and Kelvorn stand in the same town in two clien
 ## 12. Closing (~25 s)
 
 - **Do:** show the limitations in `README.md`
-- **Point:** designed but not built: encryption, backups, automatic failover of the global database
+- **Point:** designed but not built: encrypted connections, automatic failover of the global database
 
 ## If something goes wrong
 

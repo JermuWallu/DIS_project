@@ -36,7 +36,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 | S1 | Sign up, then log in (Fig 1) | `account_login` on the global primary | `account_login` + `account_profile` (new account, one transaction), `audit_log` (sign-up and each login attempt) |
 | S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players, talk to NPCs, make friends, found and run a guild (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`, `guild`, `guild_member`, `guild_invite`; on the global primary `friend_request`, `friendship`, and `leaderboard_entry` and `presence` through the pushes |
 | S3 | Moderator looks up a player by nickname or character name, or clicks them in the town, reads their characters, activity and chat, and warns, mutes or kicks them (Fig 3) | regional profile replica, realm async replica | `account_profile.status`, `audit_log` |
-| S4 | Admin places, changes, moves or deletes world entities on a map of the realm's town, bans an account, changes a role, deletes an account with 2PC, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
+| S4 | Admin places, changes, moves or deletes world entities on a map of the realm's town, bans an account, changes a role, deletes an account with 2PC, backs up and restores a realm, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication`, the realm's backups | `world_entity`, `account_*`, every realm holding the account's characters, or all of a restored one |
 
 ## Assumptions (correct any of these before approving)
 
@@ -109,6 +109,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
   - 3 realms × (primary, sync standby, async replica)
 - **Language:** Rust stable (cargo 1.100+), as one Cargo workspace.
 - **Services:** `tokio`, `axum`, `sqlx` (Postgres, **runtime** queries only, with no compile-time `query!` macros), `serde`, `jsonwebtoken` (HS256), `argon2`, `tracing`.
+- **Backups:** `pg_dump` 17 in the services' image, `ring` for the encryption.
 - **Client:** `eframe`/`egui`. `reqwest` (blocking) runs on a worker thread and sends results to the UI over `std::sync::mpsc`.
 - **World connection:** UDP for positions, with a packet format of our own (`common/src/packet.rs`), and WebSockets for everything that must arrive, with axum's `ws` feature on the server and `tungstenite` in the client and the tools `crowd` and `traffic` (Decisions 10 and 12).
 - **Tools:** `clap`, plus `fake` and `rand` with a fixed seed.
@@ -122,6 +123,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 docker compose up -d --wait                              # whole stack, waits for healthchecks
 scripts/check_replication.sh [<service>-primary ...]     # pg_stat_replication per primary
 scripts/test_replication.sh [realm]                      # Task 1 acceptance (sync/async, read-only, commit blocks)
+scripts/test_total_loss.sh [realm]                       # a realm from nothing but a backup (DESTROYS its databases first)
 scripts/test_topology.sh                                 # Task 2–3 acceptance (13 healthy, logical slots, fragments)
 docker compose down        # stop, keep data
 docker compose down -v     # stop and wipe all volumes
@@ -320,11 +322,16 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
     - Every rank can do exactly what the table in Decision 13 says. Whatever happens at the same moment, a guild has exactly one leader and a character at most one guild.
     - Deleting a leader's account passes the guild on, or changes nothing at all if the deletion is aborted.
     - `patch_static` brings existing databases up to date without losing data, and can be run again.
+16. **Backups (Decision 14):**
+    - A backup holds everything that was saved before it was started, and shows one moment even while players trade. It can't be read without the key.
+    - With 30 players trading until they are sent out, a restored realm holds exactly the rows of the backup. The other realms play on.
+    - A restore that fails changes nothing. It also works on a promoted standby.
+    - `scripts/test_total_loss.sh` deletes all databases of a realm and gets them back from a backup.
 
 ## Out of Scope (Deferred to V2)
 
 - **Guild chat, renaming a guild, searching for guilds, blocking players.** Friends and guilds are made by meeting in the town (Decision 13).
-- **TLS, encryption at rest, daily backups and WAL archiving/PITR (§4.1).** Infrastructure only, adding no DB-design value to the demo. Listed under README limitations.
+- **TLS, encrypted disks and WAL archiving/PITR (§4.1).** Listed under README limitations. (Daily encrypted backups are in scope since Decision 14.)
 - **Automatic failover of the global primary (§3.4).** Only realm failover is automated; the global standby exists and can be promoted by hand.
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
 - **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region.** One VM per site stands in for a data centre; all three VMs share one physical host.
@@ -398,3 +405,10 @@ None.
 
     - **Changes at the same moment:** friend requests lock both accounts, the lower id first; every change of a guild locks the guild first. The database itself allows one guild per character and one leader per guild.
     - **A deleted account** can be a leader. The two-phase commit then also passes the guild on: to the longest-serving Warden, or else the longest-serving member. A guild without members is deleted.
+14. **Backups (`tasks/plan.md` Phase 9, part 1).** Part 1 §4.1 wants every database backed up daily, encrypted at rest, and restorable.
+    - **Making one:** each game server backs up its realms once a day, the account service the global database. `pg_dump` reads a realm's async replica (Part 1 Table 4), after waiting until it has everything that was saved before; if it lags or no longer follows, the current primary is read. The 3 newest daily backups are kept. Those an admin makes by hand don't count and stay until somebody deletes them.
+    - **The file** is encrypted with AES-256-GCM. Its key comes from `BACKUP_KEY` with Argon2 and a salt for each file. The description at its beginning can be read without the key, but not changed: a damaged file, or one of another realm, is refused.
+    - **Restoring a realm** is an admin's action in the console. Players in the town are warned for 10 seconds (`RESTORE_WARNING`) and nobody new gets in. Then everybody is sent back to the realm selection, where the realm is marked as *restoring*. Only when the town is empty and no save is under way are the rows replaced, in one transaction on the primary; standby and replica follow by normal replication. If anything fails, the realm opens with the data it had. There is no undo.
+    - **Not restored:** the realm's audit log, which also records the restore, and the static game data. Characters whose account is gone by then are left out; their guilds get a new leader, as with an account deletion. Numbers of characters, guilds and so on are never used twice.
+    - **When all databases of a realm are gone:** `scripts/reset_realm.sh <realm> <backup id>` builds the cluster again from a backup.
+    - **Differences from Part 1:** no continuous archive of the transaction log, so not every moment can be restored, only a backup. The files are on the machine of their site.

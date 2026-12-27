@@ -288,10 +288,10 @@ Details: `tasks/plan.md`, Phase 9.
 - [x] **Task 49: Global backups, and a realm from nothing (S)** **Verify:** delete Ironhollow's databases on this PC and get them back; `test_reset_realm.sh` **Depends on:** 46
   - [x] the account service backs up the global database daily, with the same rules
   - [x] `scripts/reset_realm.sh <realm> <backup>` builds a realm from a backup, also when all three of its databases are gone
-- [ ] **Checkpoint K: backups**
-  - [ ] `scripts/test_all.sh` passes (it resets the data on this PC)
-  - [ ] real clients off-screen: back up, change gold and a guild, restore; players see the warning, land at the realm selection and enter again
-  - [ ] docs: SPEC, README (backups, traceability, limitations), and an optional part in the demo notes
+- [x] **Checkpoint K: backups**
+  - [x] `scripts/test_all.sh` passes (it resets the data on this PC)
+  - [x] real clients off-screen: back up, change gold and a guild, restore; players see the warning, land at the realm selection and enter again
+  - [x] docs: SPEC, README (backups, traceability, limitations), and an optional part in the demo notes
 - [ ] **Task 50: Merge, push, VMs: backups (S)** **Depends on:** K
   - [ ] as described under *Each update of the VMs*
   - [ ] tested there: back up and restore Silverpine while North America plays on

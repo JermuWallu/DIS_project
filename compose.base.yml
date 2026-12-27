@@ -77,6 +77,8 @@ services:
       BACKUP_KEY: ${BACKUP_KEY:-woah_dev_backup}
       BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
       BACKUP_KEEP: ${BACKUP_KEEP:-3}
+      # Seconds players are warned before their realm closes for a restore.
+      RESTORE_WARNING: ${RESTORE_WARNING:-10}
       RUST_LOG: ${RUST_LOG:-info,sqlx=error}
       # Empty in development (every site on one Docker host). On the VMs: this site's name and
       # the host of every site, e.g. global=192.168.1.61,eu=192.168.1.62,na=192.168.1.63.
