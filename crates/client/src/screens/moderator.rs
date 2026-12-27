@@ -6,13 +6,13 @@
 //! - Actions: warn, mute/unmute, kick on the global primary; every action is audited.
 
 use common::api::{
-    ActivityRow, CharacterInfo, CharacterMatch, CharacterSearch, DeleteAccountResult, ModAccount,
-    RealmModView, RegionInfo, Sourced,
+    ActivityRow, CharacterInfo, DeleteAccountResult, ModAccount, RealmModView, RegionInfo, Sourced,
 };
 use common::auth::{Role, can_act_on};
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
+use crate::player_search::{Found, PlayerSearch};
 use crate::task::{Task, take};
 use crate::theme;
 
@@ -24,63 +24,13 @@ pub struct PlayerRef {
     pub account_id: i64,
 }
 
-/// A search result, by its place in the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Hit {
-    Account(usize),
-    Character(usize),
-}
-
-/// What a search clearly means, so that it opens by itself: the account with exactly this
-/// nickname, else the character with exactly this name, else any match. Several matches count only
-/// if they all belong to one account.
-///
-/// **Inputs:** `query`; `accounts`, `characters` – found so far; `complete` – nothing more will
-/// come. **Output:** the match, or `None` if the moderator has to choose or wait.
-fn clear_hit(
-    query: &str,
-    accounts: &[ModAccount],
-    characters: &[CharacterMatch],
-    complete: bool,
-) -> Option<Hit> {
-    let same = |name: &str| name.to_lowercase() == query.to_lowercase();
-    if let Some(i) = accounts.iter().position(|a| same(&a.nickname)) {
-        return Some(Hit::Account(i));
-    }
-    if !complete {
-        return None;
-    }
-    let of_characters = |exact: bool| {
-        characters
-            .iter()
-            .enumerate()
-            .filter(move |(_, c)| !exact || same(&c.name))
-            .map(|(i, c)| (c.account_id, Hit::Character(i)))
-    };
-    let mut hits: Vec<(i64, Hit)> = of_characters(true).collect();
-    if hits.is_empty() {
-        hits.extend(of_characters(false));
-        let accounts = accounts.iter().enumerate();
-        hits.extend(accounts.map(|(i, a)| (a.account_id, Hit::Account(i))));
-    }
-    let (account, hit) = *hits.first()?;
-    hits.iter().all(|h| h.0 == account).then_some(hit)
-}
-
 /// State of the moderator console.
 pub struct ModeratorScreen {
     me_id: i64,
     me_role: Role,
     regions: Vec<RegionInfo>,
     region: usize,
-    query: String,
-    /// What was searched for last.
-    searched: String,
-    /// The last search has neither opened anything nor failed yet.
-    undecided: bool,
-    results: Option<Sourced<Vec<ModAccount>>>,
-    /// Characters found, with the id of the region they are in.
-    found: Option<(String, CharacterSearch)>,
+    search: PlayerSearch,
     account: Option<ModAccount>,
     account_source: String,
     realms: Vec<RealmModView>,
@@ -91,8 +41,6 @@ pub struct ModeratorScreen {
     reason: String,
     message: Option<(bool, String)>,
     t_regions: Option<Task<Vec<RegionInfo>>>,
-    t_search: Option<Task<Sourced<Vec<ModAccount>>>>,
-    t_characters: Option<Task<(String, CharacterSearch)>>,
     t_account: Option<Task<Sourced<ModAccount>>>,
     t_realms: Option<Task<Vec<RealmModView>>>,
     t_action: Option<Task<Sourced<ModAccount>>>,
@@ -113,11 +61,7 @@ impl ModeratorScreen {
             me_role,
             regions: Vec::new(),
             region: 0,
-            query: String::new(),
-            searched: String::new(),
-            undecided: false,
-            results: None,
-            found: None,
+            search: PlayerSearch::default(),
             account: None,
             account_source: String::new(),
             realms: Vec::new(),
@@ -126,8 +70,6 @@ impl ModeratorScreen {
             reason: String::new(),
             message: None,
             t_regions: Some(Task::spawn(ctx, move || a.regions())),
-            t_search: None,
-            t_characters: None,
             t_account: None,
             t_realms: None,
             t_action: None,
@@ -171,83 +113,18 @@ impl ModeratorScreen {
         self.t_account = Some(Task::spawn(ctx, move || a.mod_account(account)));
     }
 
-    /// Opens a search result.
-    ///
-    /// **Inputs:** `ctx`, `api`, `hit`. **Output:** none.
-    fn open_hit(&mut self, ctx: &egui::Context, api: &Api, hit: Hit) {
-        self.undecided = false;
-        match hit {
-            Hit::Account(i) => {
-                if let Some(res) = &self.results {
-                    let (acc, source) = (res.data[i].clone(), res.source.clone());
-                    self.wanted = None;
-                    self.open(ctx, api, acc, source);
-                }
+    /// Opens a player who was searched for. **Inputs:** `ctx`, `api`, `found`. **Output:** none.
+    fn open_found(&mut self, ctx: &egui::Context, api: &Api, found: Found) {
+        match found {
+            Found::Account(account, source) => {
+                self.wanted = None;
+                self.open(ctx, api, account, source);
             }
-            Hit::Character(i) => {
-                if let Some((region, found)) = &self.found {
-                    // The region may have been changed since the search.
-                    let region = self.regions.iter().position(|r| r.id == *region);
-                    self.region = region.unwrap_or(self.region);
-                    let c = &found.matches[i];
-                    let (account, character) = (c.account_id, (c.realm_id.clone(), c.character_id));
-                    self.open_character(ctx, api, account, character);
-                }
-            }
-        }
-    }
-
-    /// Searches for nicknames and for character names in the selected region.
-    ///
-    /// **Inputs:** `ctx`, `api`; the text in the search field. **Output:** none.
-    fn search(&mut self, ctx: &egui::Context, api: &Api) {
-        self.searched = self.query.trim().to_string();
-        self.undecided = true;
-        self.message = None;
-        self.results = None;
-        self.found = None;
-        let (a, q) = (api.clone(), self.searched.clone());
-        self.t_search = Some(Task::spawn(ctx, move || a.mod_search(&q)));
-        self.t_characters = self.regions.get(self.region).map(|region| {
-            let (a, q) = (api.clone(), self.searched.clone());
-            let (id, game) = (region.id.clone(), api.game_url(region));
-            Task::spawn(ctx, move || Ok((id, a.mod_characters(&game, &q)?)))
-        });
-    }
-
-    /// The accounts and characters found so far.
-    ///
-    /// **Inputs:** `self`. **Output:** both lists.
-    fn hits(&self) -> (&[ModAccount], &[CharacterMatch]) {
-        (
-            self.results.as_ref().map_or(&[], |r| &r.data),
-            self.found.as_ref().map_or(&[], |f| &f.1.matches),
-        )
-    }
-
-    /// Opens the result of the last search if it is clear which one is meant, or says that there
-    /// is none.
-    ///
-    /// **Inputs:** `ctx`, `api`. **Output:** none.
-    fn settle(&mut self, ctx: &egui::Context, api: &Api) {
-        if !self.undecided {
-            return;
-        }
-        let complete = self.t_search.is_none() && self.t_characters.is_none();
-        let (accounts, characters) = self.hits();
-        let nothing = accounts.is_empty() && characters.is_empty();
-        if let Some(hit) = clear_hit(&self.searched, accounts, characters, complete) {
-            self.open_hit(ctx, api, hit);
-        } else if complete {
-            self.undecided = false;
-            // A failed search has already left a message.
-            if nothing && self.message.is_none() {
-                let text = format!(
-                    "No account, and no character in {}, matches \"{}\"",
-                    self.region_name(),
-                    self.searched
-                );
-                self.message = Some((true, text));
+            Found::Character(region, c) => {
+                // The region may have been changed since the search.
+                let region = self.regions.iter().position(|r| r.id == region);
+                self.region = region.unwrap_or(self.region);
+                self.open_character(ctx, api, c.account_id, (c.realm_id, c.character_id));
             }
         }
     }
@@ -296,26 +173,13 @@ impl ModeratorScreen {
                 Err(e) => self.message = Some((true, e)),
             }
         }
-        if let Some(r) = take(&mut self.t_search) {
-            match r {
-                Ok(res) => self.results = Some(res),
-                Err(e) => self.message = Some((true, e)),
-            }
+        let (found, trouble) = self.search.poll(&self.region_name());
+        if let Some(text) = trouble {
+            self.message = Some((true, text));
         }
-        if let Some(r) = take(&mut self.t_characters) {
-            match r {
-                Ok((region, found)) => {
-                    if !found.unavailable.is_empty() {
-                        let realms = found.unavailable.join(", ");
-                        let text = format!("Characters on {realms} can't be searched right now");
-                        self.message = Some((true, text));
-                    }
-                    self.found = Some((region, found));
-                }
-                Err(e) => self.message = Some((true, format!("Character search: {e}"))),
-            }
+        if let Some(found) = found {
+            self.open_found(ctx, api, found);
         }
-        self.settle(ctx, api);
         if let Some(r) = take(&mut self.t_account) {
             match r {
                 Ok(acc) => self.open(ctx, api, acc.data, acc.source),
@@ -360,8 +224,7 @@ impl ModeratorScreen {
                     ));
                     self.account = None;
                     self.realms.clear();
-                    self.results = None;
-                    self.found = None;
+                    self.search.forget();
                 }
                 Err(e) => self.message = Some((true, e)),
             }
@@ -396,11 +259,7 @@ impl ModeratorScreen {
         ui.horizontal(|ui| {
             ui.label(theme::title("Player Lookup"));
             ui.add_space(20.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("🔍 Nickname or character name")
-                    .desired_width(240.0),
-            );
+            let enter = self.search.field(ui);
             let before = self.region;
             egui::ComboBox::from_id_salt("mod_region")
                 .selected_text(format!("Region: {}", self.region_name()))
@@ -415,20 +274,19 @@ impl ModeratorScreen {
             {
                 self.open(&ctx, api, acc, self.account_source.clone());
             }
-            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (theme::primary_button(ui, "Search").clicked() || enter)
-                && !self.query.trim().is_empty()
-            {
-                self.search(&ctx, api);
+            if theme::primary_button(ui, "Search").clicked() || enter {
+                self.message = None;
+                self.search.start(&ctx, api, self.regions.get(self.region));
             }
-            if self.t_search.is_some() || self.t_characters.is_some() {
+            if self.search.busy() {
                 ui.spinner();
             }
         });
         theme::message(ui, &self.message);
 
-        if let Some(hit) = self.matches(ui) {
-            self.open_hit(&ctx, api, hit);
+        let open = self.account.as_ref().map(|a| a.account_id);
+        if let Some(found) = self.search.matches(ui, open) {
+            self.open_found(&ctx, api, found);
         }
         ui.add_space(6.0);
 
@@ -447,44 +305,6 @@ impl ModeratorScreen {
         });
         ui.add_space(8.0);
         self.actions_bar(ui, &ctx, api, &acc);
-    }
-
-    /// Several matches: lets the moderator pick one.
-    ///
-    /// **Inputs:** `ui`. **Output:** the match that was clicked, if any.
-    fn matches(&self, ui: &mut egui::Ui) -> Option<Hit> {
-        let (accounts, characters) = self.hits();
-        if accounts.len() + characters.len() < 2 {
-            return None;
-        }
-        let open = self.account.as_ref().map(|a| a.account_id);
-        let mut pick = None;
-        if !accounts.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Accounts:");
-                for (i, acc) in accounts.iter().enumerate() {
-                    let current = open == Some(acc.account_id);
-                    if ui.selectable_label(current, &acc.nickname).clicked() {
-                        pick = Some(Hit::Account(i));
-                    }
-                }
-            });
-        }
-        if !characters.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Characters:");
-                for (i, c) in characters.iter().enumerate() {
-                    let text = format!("{} · {} ({})", c.name, c.realm_name, c.nickname);
-                    if ui
-                        .selectable_label(open == Some(c.account_id), text)
-                        .clicked()
-                    {
-                        pick = Some(Hit::Character(i));
-                    }
-                }
-            });
-        }
-        pick
     }
 
     /// The account card (global DB).
@@ -818,35 +638,9 @@ impl ModeratorScreen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player_search::tests::{account, character};
     use crate::ui_test::{click, frame, has};
-
-    /// An account. **Inputs:** `account_id`, `nickname`. **Output:** the card.
-    fn account(account_id: i64, nickname: &str) -> ModAccount {
-        ModAccount {
-            account_id,
-            nickname: nickname.into(),
-            email_masked: "a***@woah.test".into(),
-            role: "player".into(),
-            status: "active".into(),
-            warning_count: 0,
-            created: "2026-12-01".into(),
-            kicked_at: None,
-            friends: 0,
-        }
-    }
-
-    /// A character found on Silverpine. **Inputs:** `account_id`, `name`. **Output:** the match; its
-    /// id is ten times the account's.
-    fn character(account_id: i64, name: &str) -> CharacterMatch {
-        CharacterMatch {
-            character_id: account_id * 10,
-            name: name.into(),
-            realm_id: "silverpine".into(),
-            realm_name: "Silverpine".into(),
-            account_id,
-            nickname: format!("Nick{account_id}"),
-        }
-    }
+    use common::api::CharacterSearch;
 
     /// A region. **Inputs:** `id`. **Output:** the region, without realms.
     fn region(id: &str) -> RegionInfo {
@@ -903,35 +697,6 @@ mod tests {
         }
     }
 
-    /// A search opens by itself only when it is clear who is meant.
-    #[test]
-    fn clear_searches_open_by_themselves() {
-        let accounts = [account(1, "Aria"), account(2, "AriaStormvale")];
-        let characters = [character(2, "Aria"), character(3, "Ariadne")];
-        let hit = |q, a: &[ModAccount], c: &[CharacterMatch]| clear_hit(q, a, c, true);
-        // The nickname wins, and needn't wait for the realms.
-        assert_eq!(
-            clear_hit("aria", &accounts, &[], false),
-            Some(Hit::Account(0))
-        );
-        assert_eq!(
-            hit("ARIA", &accounts[1..], &characters),
-            Some(Hit::Character(0))
-        );
-        assert_eq!(hit("ar", &accounts, &characters), None);
-        assert_eq!(hit("aris", &accounts[1..], &[]), Some(Hit::Account(0)));
-        assert_eq!(clear_hit("aris", &accounts[1..], &[], false), None);
-        // The account and its character are the same person.
-        assert_eq!(
-            hit("ar", &accounts[1..], &characters[..1]),
-            Some(Hit::Character(0))
-        );
-        // Two people with the same character name on different realms.
-        let twins = [character(2, "Aria"), character(3, "Aria")];
-        assert_eq!(hit("aria", &[], &twins), None);
-        assert_eq!(hit("aria", &[], &[]), None);
-    }
-
     /// Coming from the town, the console shows that player's account, the region they play in and
     /// the character that was clicked, not just the account's first one.
     #[test]
@@ -974,20 +739,12 @@ mod tests {
         until(&ctx, &mut s, |s| s.t_regions.is_none());
         s.regions = vec![region("eu"), region("na")];
         s.message = None;
-        (s.searched, s.undecided) = ("ar".into(), true);
-        s.t_search = done(
-            &ctx,
-            Sourced {
-                source: "global-primary".into(),
-                data: vec![account(1, "Arlo")],
-            },
-        );
         let found = CharacterSearch {
             matches: vec![character(2, "Aria"), character(3, "Ariadne")],
             unavailable: vec![],
         };
-        s.t_characters = done(&ctx, ("na".to_string(), found));
-        until(&ctx, &mut s, |s| !s.undecided);
+        s.search = PlayerSearch::answered(&ctx, "ar", vec![account(1, "Arlo")], "na", found);
+        until(&ctx, &mut s, |s| !s.search.busy());
         assert!(s.account.is_none() && s.t_account.is_none(), "not clear");
         let mut draw = |ui: &mut egui::Ui| s.show(ui, &api);
         let texts = frame(&ctx, &mut draw, vec![]);
@@ -1012,20 +769,12 @@ mod tests {
             let mut s = ModeratorScreen::new(&ctx, &api, 1, Role::Moderator);
             until(&ctx, &mut s, |s| s.t_regions.is_none());
             (s.regions, s.message) = (vec![region("eu")], None);
-            (s.searched, s.undecided) = ("zz".into(), true);
-            s.t_search = done(
-                &ctx,
-                Sourced {
-                    source: "global-primary".into(),
-                    data: vec![],
-                },
-            );
             let found = CharacterSearch {
                 matches: vec![],
                 unavailable,
             };
-            s.t_characters = done(&ctx, ("eu".to_string(), found));
-            until(&ctx, &mut s, |s| !s.undecided);
+            s.search = PlayerSearch::answered(&ctx, "zz", vec![], "eu", found);
+            until(&ctx, &mut s, |s| !s.search.busy());
             assert_eq!(s.message, Some((true, expected.to_string())));
         }
     }

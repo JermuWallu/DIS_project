@@ -3,7 +3,7 @@
 //! - [`api`]: blocking HTTP calls to the account service and game servers
 //! - [`task`]: runs those calls on worker threads so the UI never blocks
 //! - [`theme`]: colours and the "database badge" from the mock-ups
-//! - [`screens`]: the screens of Figures 1–4
+//! - [`screens`]: the screens of Figures 1–4; [`player_search`]: finding a player in Figure 3
 //! - [`emails`]: the emails offered on the login screen; [`logo`]: the game's logo and icon
 //! - [`sprites`], [`world_view`]: the 2D town; [`entities`]: the people and monsters in it;
 //!   [`town_map`]: all of it at once, for the world editor;
@@ -16,6 +16,7 @@ pub mod crystals;
 pub mod emails;
 pub mod entities;
 pub mod logo;
+pub mod player_search;
 pub mod screens;
 pub mod sparks;
 pub mod sprites;
