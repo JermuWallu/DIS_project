@@ -136,7 +136,7 @@ pub fn cast(topo: &Topology, realm: &str, count: usize, seed: u64) -> anyhow::Re
 /// **Inputs:** `http`; `account_url`; `game` – game server URL; `realm`; `email`.
 /// **Output:** the session token and the character id.
 /// **Errors:** login refused, no character, or a service that can't be reached.
-fn log_in(
+pub(crate) fn log_in(
     http: &Client,
     account_url: &str,
     game: &str,
@@ -166,6 +166,24 @@ fn log_in(
     Ok((session.token, first.character_id))
 }
 
+/// Asks the account service which game server runs a realm.
+///
+/// **Inputs:** `http`; `account_url`; `realm`. **Output:** the game server's URL.
+/// **Errors:** the account service can't be reached, or it doesn't know the realm.
+pub(crate) fn game_server(http: &Client, account_url: &str, realm: &str) -> anyhow::Result<String> {
+    let regions: Vec<RegionInfo> = http
+        .get(format!("{account_url}/regions"))
+        .send()
+        .context("reach the account service")?
+        .error_for_status()?
+        .json()?;
+    let region = regions
+        .iter()
+        .find(|r| r.realms.iter().any(|x| x.id == realm))
+        .with_context(|| format!("no region has the realm {realm}"))?;
+    Ok(region.game_url(account_url))
+}
+
 /// Runs a crowd until it is told to stop.
 ///
 /// **Inputs:** `crowd`; `stop` – set to end it. **Output:** how many players took part.
@@ -176,17 +194,7 @@ pub fn run(crowd: &Crowd, stop: &AtomicBool) -> anyhow::Result<usize> {
     let emails = cast(&topo, &crowd.realm, crowd.count, crowd.seed)?;
     let http = Client::builder().timeout(Duration::from_secs(20)).build()?;
     let account_url = crowd.account_url.trim_end_matches('/');
-    let regions: Vec<RegionInfo> = http
-        .get(format!("{account_url}/regions"))
-        .send()
-        .context("reach the account service")?
-        .error_for_status()?
-        .json()?;
-    let game = regions
-        .iter()
-        .find(|r| r.realms.iter().any(|x| x.id == crowd.realm))
-        .with_context(|| format!("no region has the realm {}", crowd.realm))?
-        .game_url(account_url);
+    let game = game_server(&http, account_url, &crowd.realm)?;
     tracing::info!(count = emails.len(), realm = %crowd.realm, %game, "the crowd is on its way");
     let playing = AtomicUsize::new(0);
     std::thread::scope(|scope| {

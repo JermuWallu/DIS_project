@@ -3,11 +3,14 @@
 //! - [`crowd`]: players that walk, train and trade by themselves
 //! - [`mockgen`]: deterministic mock-data generator used by `seed`
 //! - [`orphans`]: cross-database account check used by `orphan_check`
+//! - [`townsfolk`]: what stands in the towns of the mock data
+//! - [`traffic`]: what the game server sends to one player
 
 pub mod crowd;
 pub mod mockgen;
 pub mod orphans;
 pub mod townsfolk;
+pub mod traffic;
 
 /// Password of every seeded account (documented in the README; mock data only).
 pub const DEMO_PASSWORD: &str = "woah-demo";

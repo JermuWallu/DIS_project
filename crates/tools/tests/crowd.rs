@@ -13,6 +13,7 @@ use common::topology::Topology;
 use common::world_client::WorldConn;
 use common::world_msg::{ClientMsg, ServerMsg, TICK_MS};
 use tools::crowd::{Crowd, run};
+use tools::traffic::watch;
 
 /// Serves a router on a free local port. **Inputs:** `router`. **Output:** the port.
 async fn serve(router: axum::Router) -> u16 {
@@ -145,6 +146,22 @@ async fn a_crowd_pays_whoever_asks() {
     let pace = (at1 - at0).as_millis() as f64 / (t1 - t0) as f64;
     println!("{COUNT} players: {pace:.0} ms per tick, {got} gold received");
     assert!(pace < TICK_MS as f64 * 1.1, "{pace:.0} ms per tick");
+
+    // One more client, which only counts what it is sent.
+    let url = format!("http://127.0.0.1:{account_port}");
+    let report = tokio::task::spawn_blocking(move || {
+        watch(&url, "silverpine", "aria@woah.test", Duration::from_secs(3))
+    });
+    let report = report.await.unwrap().unwrap();
+    assert_eq!(report.players, COUNT + 2);
+    let lists = report.kinds["players"];
+    assert!(
+        lists.messages <= 3 * 1000 / TICK_MS as usize + 1,
+        "{report}"
+    );
+    // Some walk and some stand, so a part of what is sent is already known.
+    assert!((1..report.entries).contains(&report.changed), "{report}");
+    assert!((1..lists.bytes).contains(&report.changed_bytes), "{report}");
 
     stop.store(true, Ordering::Relaxed);
     assert_eq!(running.join().unwrap().unwrap(), COUNT);
