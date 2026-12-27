@@ -21,6 +21,7 @@ use common::map::Sight;
 use common::topology::{Realm, Region, Topology};
 use sqlx::PgPool;
 
+use crate::backup::Upkeep;
 use crate::presence::Presence;
 use crate::socket::WorldHandle;
 use crate::udp::UdpPort;
@@ -149,6 +150,8 @@ pub struct RealmHandle {
     pub failures: AtomicU32,
     /// The realm's 2D world.
     pub world: WorldHandle,
+    /// Backups and restores, one at a time.
+    pub upkeep: Upkeep,
 }
 
 impl RealmHandle {
@@ -265,6 +268,7 @@ impl AppState {
                 replica: connect_lazy(&realm.replica, 5)?,
                 failed_over: AtomicBool::new(false),
                 world: WorldHandle::new(),
+                upkeep: Upkeep::default(),
                 realm: realm.clone(),
             };
             realms.insert(realm.id.clone(), Arc::new(handle));

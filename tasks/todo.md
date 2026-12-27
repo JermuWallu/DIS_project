@@ -275,9 +275,9 @@ Details: `tasks/plan.md`, Phase 9.
   - [x] the 3 newest daily ones are kept, and those made by hand are never deleted by themselves; a failed backup deletes nothing and leaves no half file
   - [x] a backup holds everything that was saved before it started, also while 30 players train and trade
   - [x] the file can't be read without the key; a damaged one, or one of another realm, is refused
-- [ ] **Task 47: Admins manage the backups (S)** **Verify:** endpoint tests; client tests for the card **Depends on:** 46
-  - [ ] the console lists the backups of a realm; admins make one now and delete one; both are in the audit log
-  - [ ] others get 403
+- [x] **Task 47: Admins manage the backups (S)** **Verify:** endpoint tests; client tests for the card **Depends on:** 46
+  - [x] the console lists the backups of a realm; admins make one now and delete one; both are in the audit log
+  - [x] others get 403
 - [ ] **Task 48: Restore a realm (M)** **Verify:** `game-server/tests/backup.rs` with a crowd in the town; client tests for the countdown and the way back to the realm selection **Depends on:** 47
   - [ ] the four steps of the table above, in that order: the warning reaches everybody in the town, and the restore never starts while somebody is still in it or a save is under way
   - [ ] the other realms play on

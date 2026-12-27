@@ -2,11 +2,11 @@
 //! (see `crate::task`), never from the UI thread.
 
 use common::api::{
-    AccountInfo, CharacterInfo, CharacterSearch, ChatMessage, ClusterGroup, CreateCharacterRequest,
-    DeleteAccountResult, EditEntityRequest, ErrorBody, FoundGuildRequest, FriendInfo, GuildInfo,
-    Leaderboard, LoginRequest, LoginResponse, ModAccount, RealmModView, RealmStatus, RegionInfo,
-    RegisterRequest, RoleChangeRequest, SetRankRequest, Sourced, SpawnEntityRequest,
-    StaffActionRequest, WorldEntity,
+    AccountInfo, BackupInfo, BackupList, CharacterInfo, CharacterSearch, ChatMessage, ClusterGroup,
+    CreateCharacterRequest, DeleteAccountResult, EditEntityRequest, ErrorBody, FoundGuildRequest,
+    FriendInfo, GuildInfo, Leaderboard, LoginRequest, LoginResponse, ModAccount, RealmModView,
+    RealmStatus, RegionInfo, RegisterRequest, RoleChangeRequest, SetRankRequest, Sourced,
+    SpawnEntityRequest, StaffActionRequest, WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -419,6 +419,24 @@ impl Api {
     /// **Inputs:** `game`, `realm`, `id`. **Output:** none.
     pub fn delete_entity(&self, game: &str, realm: &str, id: i64) -> Result<(), String> {
         self.delete(&format!("{game}/admin/realms/{realm}/entities/{id}"))
+    }
+
+    /// The backups of a realm. **Inputs:** `game`, `realm`. **Output:** the list.
+    /// **Errors:** see [`Api::send`].
+    pub fn backups(&self, game: &str, realm: &str) -> Result<BackupList, String> {
+        self.get(&format!("{game}/admin/realms/{realm}/backups"))
+    }
+
+    /// Makes a backup of a realm now. **Inputs:** `game`, `realm`. **Output:** the backup.
+    /// **Errors:** see [`Api::send`].
+    pub fn create_backup(&self, game: &str, realm: &str) -> Result<BackupInfo, String> {
+        self.post(&format!("{game}/admin/realms/{realm}/backups"), &())
+    }
+
+    /// Deletes a backup. **Inputs:** `game`, `realm`, `id`. **Output:** none.
+    /// **Errors:** see [`Api::send`].
+    pub fn delete_backup(&self, game: &str, realm: &str, id: &str) -> Result<(), String> {
+        self.delete(&format!("{game}/admin/realms/{realm}/backups/{id}"))
     }
 
     /// Cluster status of the global DB and a region's realms (`GET /admin/cluster`).

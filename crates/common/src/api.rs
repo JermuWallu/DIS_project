@@ -415,6 +415,17 @@ pub struct BackupInfo {
     pub size: u64,
 }
 
+/// `GET /admin/realms/{realm}/backups` response.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupList {
+    /// Newest first.
+    pub backups: Vec<BackupInfo>,
+    /// What is being done to the realm right now, e.g. `backing up`.
+    pub doing: Option<String>,
+    /// Why the last attempt failed; empty again after the next success.
+    pub error: Option<String>,
+}
+
 /// A world entity on a realm (Fig 4 "Active world entities"), as admins see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldEntity {

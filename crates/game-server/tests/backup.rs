@@ -12,6 +12,8 @@ use common::auth::Role;
 use common::backup::Vault;
 use game_server::backup::take;
 use game_server::play::{Trade, TradeMode, trade_with_retry};
+use reqwest::{Method, StatusCode};
+use serde_json::json;
 use support::{Harness, start, start_with, test_options};
 
 /// The rows of a table in a dump, split into columns. **Inputs:** `dump`, `table`.
@@ -193,4 +195,49 @@ async fn every_realm_is_backed_up_once_a_day() {
     let _second = start_with("eu", opts.clone()).await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(all(&opts.vault), made);
+}
+
+/// Admins list, make and delete backups, and each of it is in the realm's audit log. Nobody else can
+/// do anything with them.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn admins_manage_the_backups() {
+    let h = start("eu").await;
+    let path = "/admin/realms/ironhollow/backups";
+    for role in [Role::Player, Role::Moderator] {
+        let (_, token) = h.account(role).await;
+        assert_eq!(h.get(path, &token).await.0, StatusCode::FORBIDDEN);
+        let (status, _) = h.post(path, &token, json!(null)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let one = format!("{path}/1-ab");
+        let (status, _) = h.call(Method::DELETE, &one, Some(&token), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    let (admin, token) = h.account(Role::Admin).await;
+    assert_eq!(h.get(path, &token).await.1["backups"], json!([]));
+    let (status, made) = h.post(path, &token, json!(null)).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["kind"], "manual");
+    assert!(made["by"].as_str().unwrap().starts_with('t'), "{made}");
+    let list = h.get(path, &token).await.1;
+    assert_eq!(list["backups"], json!([made]));
+    assert_eq!(
+        (&list["doing"], &list["error"]),
+        (&json!(null), &json!(null))
+    );
+    let (status, _) = h.get("/admin/realms/stonebrook/backups", &token).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "another region");
+
+    let one = format!("{path}/{}", made["id"].as_str().unwrap());
+    let delete = async || h.call(Method::DELETE, &one, Some(&token), None).await.0;
+    assert_eq!(delete().await, StatusCode::NO_CONTENT);
+    assert_eq!(delete().await, StatusCode::NOT_FOUND);
+    let audited: Vec<String> =
+        sqlx::query_scalar("SELECT action FROM audit_log WHERE actor_id = $1 ORDER BY audit_id")
+            .bind(admin)
+            .fetch_all(&h.realm_db("ironhollow").await)
+            .await
+            .unwrap();
+    assert_eq!(audited, ["backup_create", "backup_delete"]);
 }

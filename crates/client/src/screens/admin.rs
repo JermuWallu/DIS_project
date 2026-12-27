@@ -1,6 +1,7 @@
 //! Admin world editor (Part 1 Fig 4, SPEC S4): a map of the selected realm's town, on which admins
 //! place, change, move and delete people, monsters and things. Every change is written to that
-//! realm's primary and audited there. Below it, the database cluster status of the region.
+//! realm's primary and audited there. Below it, the realm's backups ([`Backups`]) and the database
+//! cluster status of the region.
 //! The entities and the status are read again every 3 s.
 
 use std::time::{Duration, Instant};
@@ -15,6 +16,7 @@ use common::world_msg::EntityView;
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
+use crate::screens::backups::Backups;
 use crate::task::{Task, take};
 use crate::theme;
 use crate::town_map::{MapAction, Mark, TownMap};
@@ -154,6 +156,7 @@ pub struct AdminScreen {
     t_change: Option<Task<Done>>,
     /// The entity that was dragged last and the tile it came from, until the server has agreed.
     dragged: Option<(i64, (i32, i32))>,
+    backups: Backups,
     cluster: Vec<ClusterGroup>,
     cluster_error: Option<String>,
     last_cluster: Option<Instant>,
@@ -185,6 +188,7 @@ impl AdminScreen {
             t_list: None,
             t_change: None,
             dragged: None,
+            backups: Backups::default(),
             cluster: Vec::new(),
             cluster_error: None,
             last_cluster: None,
@@ -420,6 +424,15 @@ impl AdminScreen {
             });
         });
         ui.add_space(8.0);
+        let target = self.target(api);
+        self.backups.poll(&ctx, api, target);
+        if let Some(realm) = self.realms.get(self.realm) {
+            theme::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.backups.show(ui, api, &realm.name);
+            });
+            ui.add_space(8.0);
+        }
         self.cluster_card(ui);
     }
 

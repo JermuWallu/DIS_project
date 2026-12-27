@@ -163,13 +163,13 @@ fn taken(e: sqlx::Error, (x, y): (i32, i32)) -> AppError {
 
 /// Writes a row in the realm's audit log inside `tx`.
 ///
-/// **Inputs:** `tx`, `actor`, `action`, `entity`, `detail`. **Output:** none.
+/// **Inputs:** `tx`, `actor`, `action`; `entity` – if it is about one; `detail`. **Output:** none.
 /// **Errors:** database errors.
-async fn audit(
+pub(crate) async fn audit(
     tx: &mut sqlx::PgConnection,
     actor: i64,
     action: &str,
-    entity: i64,
+    entity: impl Into<Option<i64>>,
     detail: String,
 ) -> Result<(), AppError> {
     sqlx::query(
@@ -177,7 +177,7 @@ async fn audit(
     )
     .bind(actor)
     .bind(action)
-    .bind(entity)
+    .bind(entity.into())
     .bind(detail)
     .execute(tx)
     .await?;

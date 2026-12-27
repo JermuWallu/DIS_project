@@ -11,6 +11,7 @@
 //! - `GET /mod/accounts/{id}/realms`, `GET /mod/characters?name=` – moderator reads from the realm
 //!   async replicas (S3)
 //! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
+//! - `GET|POST /admin/realms/{realm}/backups`, `DELETE …/{id}` – backups of a realm (S4)
 //! - `GET /admin/cluster` – node roles, sync state and lag (Fig 4)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //! - `DELETE /friends/{account}` – ends a friendship, on the global primary
@@ -76,6 +77,11 @@ pub fn app(state: AppState) -> Router {
             "/admin/realms/{realm}/entities/{id}",
             patch(world::edit).delete(world::remove),
         )
+        .route(
+            "/admin/realms/{realm}/backups",
+            get(backup::list).post(backup::create),
+        )
+        .route("/admin/realms/{realm}/backups/{id}", delete(backup::remove))
         .route("/admin/cluster", get(failover::cluster))
         .route("/friends", get(social::friends))
         .route("/friends/{account}", delete(friends::unfriend))
