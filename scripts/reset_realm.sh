@@ -10,12 +10,17 @@
 # The game server switches back to the primary by itself once the standby follows it again.
 # People can walk meanwhile; training, trades and chat fail with a message until then.
 #
-# Input:  realm id, e.g. `scripts/reset_realm.sh silverpine`
+# The dump is deleted only when it has been restored. If a step fails after the old databases are
+# gone, the script prints where the dump is and how to go on with it.
+#
+# Input:  realm id, e.g. `scripts/reset_realm.sh silverpine`; optionally a dump that an earlier run
+#         has kept: it is restored, and nothing is read from the databases there are now.
 # Output: a healthy realm cluster; the replication table of the new primary is printed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-realm="${1:?usage: scripts/reset_realm.sh <realm>}"
+realm="${1:?usage: scripts/reset_realm.sh <realm> [kept dump]}"
+kept="${2:-}"
 p="${realm}-primary" s="${realm}-standby" r="${realm}-replica"
 
 # Prints "t" if the node is up and accepts writes.
@@ -23,14 +28,6 @@ writable() {
 	docker compose exec -T "$1" psql -U postgres -d postgres -tAX \
 		-c "SELECT NOT pg_is_in_recovery()" 2>/dev/null | grep -qx t
 }
-
-# The standby first: if it accepts writes it was promoted and holds the newest data, even when
-# the old primary has been started again on its old timeline.
-src=""
-for n in "$s" "$p"; do
-	if writable "$n"; then src="$n"; break; fi
-done
-[ -n "$src" ] || { echo "no writable node for ${realm}" >&2; exit 1; }
 
 # Runs SQL on the node the data comes from. Input: SQL. Output: psql's result.
 on_src() { docker compose exec -T "$src" psql -U postgres -d postgres -X -q -tA -v ON_ERROR_STOP=1 -c "$1"; }
@@ -45,19 +42,62 @@ freeze() {
 		WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()" >/dev/null
 }
 
-# Takes that back; only used if the script stops before the old containers are gone.
+# Takes that back; only used if the script stops while the old databases are still there.
 unfreeze() {
 	on_src "ALTER SYSTEM RESET default_transaction_read_only"
 	on_src "SELECT pg_reload_conf()" >/dev/null
 }
 
-dump="$(mktemp --suffix=".${realm}.sql")"
-frozen=1
-trap 'rm -f -- "$dump"; if [ $frozen -eq 1 ]; then unfreeze; fi' EXIT
-echo "== no more saves on ${src}; dumping ${realm} from it"
-freeze
-docker compose exec -T "$src" pg_dump -U postgres --data-only --disable-triggers -d "$realm" >"$dump"
-echo "   $(wc -l <"$dump") lines"
+# What is left to do when the script ends, on purpose or not. Input: $state. Output: messages.
+#   reading   the old databases are untouched: let the realm save again
+#   removing  only the dump has the data now: keep it
+#   done      the data is in the new primary
+state=reading
+finish() {
+	case "$state" in
+	reading)
+		if [ -z "$kept" ]; then rm -f -- "$dump"; unfreeze; fi
+		;;
+	removing)
+		echo "!! not finished: the data of ${realm} is only in ${dump}" >&2
+		echo "!! when the cause is fixed, go on with: scripts/reset_realm.sh ${realm} ${dump}" >&2
+		;;
+	done) rm -f -- "$dump" ;;
+	esac
+}
+
+# pg_dump writes this line last, so a dump without it is not complete. Input: none. Output: exit code.
+complete() { grep -q '^-- PostgreSQL database dump complete' "$dump"; }
+
+if [ -n "$kept" ]; then
+	dump="$kept"
+	complete || { echo "${dump} is not a complete dump" >&2; exit 1; }
+	trap finish EXIT
+	echo "== using the dump ${dump}"
+else
+	# The standby first: if it accepts writes it was promoted and holds the newest data, even when
+	# the old primary has been started again on its old timeline.
+	src=""
+	for n in "$s" "$p"; do
+		if writable "$n"; then src="$n"; break; fi
+	done
+	[ -n "$src" ] || { echo "no writable node for ${realm}" >&2; exit 1; }
+
+	# In the repository and not in /tmp, which a restart empties.
+	mkdir -p .deploy
+	dump="$(mktemp ".deploy/${realm}.XXXXXX.sql")"
+	trap finish EXIT
+	echo "== no more saves on ${src}; dumping ${realm} from it"
+	freeze
+	# A dump leaves out transactions that are prepared but not decided (account deletions).
+	if [ "$(on_src "SELECT count(*) FROM pg_prepared_xacts")" != 0 ]; then
+		echo "an account deletion is not finished on ${src}; try again in a minute" >&2
+		exit 1
+	fi
+	docker compose exec -T "$src" pg_dump -U postgres --data-only --disable-triggers -d "$realm" >"$dump"
+	complete || { echo "the dump is not complete; nothing was changed" >&2; exit 1; }
+	echo "   $(wc -l <"$dump") lines"
+fi
 
 echo "== removing ${p} ${s} ${r} and their volumes"
 vols=()
@@ -68,7 +108,7 @@ for n in "$p" "$s" "$r"; do
 		vols+=("${v[@]}")
 	fi
 done
-frozen=0
+state=removing
 docker compose rm --stop --force "$p" "$s" "$r"
 if [ ${#vols[@]} -gt 0 ]; then docker volume rm "${vols[@]}" >/dev/null; fi
 
@@ -77,6 +117,7 @@ docker compose up -d --wait --no-deps "$p"
 echo "== restoring data into ${p}"
 docker compose exec -T -e PGOPTIONS='-c synchronous_commit=local' "$p" \
 	psql -U postgres -d "$realm" -X -q -v ON_ERROR_STOP=1 <"$dump" >/dev/null
+state=done
 
 echo "== starting ${s} and ${r}"
 docker compose up -d --wait --no-deps "$s" "$r"
