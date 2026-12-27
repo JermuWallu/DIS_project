@@ -179,13 +179,17 @@ async fn seed_realm(pool: &PgPool, data: &RealmData) -> sqlx::Result<()> {
 
     let e = &data.entities;
     sqlx::query(
-        "INSERT INTO world_entity (template_id, zone, level, spawned_by)
-         SELECT * FROM UNNEST($1::int[], $2::text[], $3::int[], $4::bigint[])",
+        "INSERT INTO world_entity (template_id, name, pos_x, pos_y, level, npc_role, spawned_by)
+         SELECT * FROM UNNEST($1::int[], $2::text[], $3::int[], $4::int[], $5::int[], $6::text[],
+                              $7::bigint[])",
     )
-    .bind(e.iter().map(|x| x.0).collect::<Vec<_>>())
-    .bind(e.iter().map(|x| x.1).collect::<Vec<_>>())
-    .bind(e.iter().map(|x| x.2).collect::<Vec<_>>())
-    .bind(e.iter().map(|x| x.3).collect::<Vec<Option<i64>>>())
+    .bind(e.iter().map(|x| x.template_id).collect::<Vec<_>>())
+    .bind(e.iter().map(|x| x.name).collect::<Vec<Option<&str>>>())
+    .bind(e.iter().map(|x| x.x).collect::<Vec<_>>())
+    .bind(e.iter().map(|x| x.y).collect::<Vec<_>>())
+    .bind(e.iter().map(|x| x.level).collect::<Vec<_>>())
+    .bind(e.iter().map(|x| x.npc_role).collect::<Vec<Option<&str>>>())
+    .bind(e.iter().map(|x| x.spawned_by).collect::<Vec<Option<i64>>>())
     .execute(&mut *tx)
     .await?;
 

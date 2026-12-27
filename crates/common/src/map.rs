@@ -3,6 +3,7 @@
 //!
 //! The map is WOAH's own, written as text; see [`tile_of`] for what each character means.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -140,6 +141,8 @@ pub struct Map {
     pub spawn: (i32, i32),
     /// The three pedestals on the square, for primary, standby and replica.
     pub pedestals: Vec<(i32, i32)>,
+    /// Tiles that are taken by an entity.
+    obstacles: HashSet<(i32, i32)>,
 }
 
 impl Map {
@@ -153,6 +156,7 @@ impl Map {
             tiles: Vec::new(),
             spawn: (1, 1),
             pedestals: Vec::new(),
+            obstacles: HashSet::new(),
         };
         for (y, row) in rows.iter().enumerate() {
             for (x, c) in row.chars().enumerate() {
@@ -181,7 +185,22 @@ impl Map {
 
     /// Whether a player may stand at a position. **Inputs:** `x`, `y`. **Output:** `true` if so.
     pub fn walkable(&self, x: i32, y: i32) -> bool {
-        self.tile(x, y).walkable()
+        self.tile(x, y).walkable() && !self.obstacles.contains(&(x, y))
+    }
+
+    /// Puts entities in the way, instead of the ones before.
+    ///
+    /// **Inputs:** `at` – the tiles they stand on. **Output:** none.
+    pub fn set_obstacles(&mut self, at: impl IntoIterator<Item = (i32, i32)>) {
+        self.obstacles = at.into_iter().collect();
+    }
+
+    /// Whether an admin may put something at a position: on open ground, but not on a training tile
+    /// or the spawn, which players need.
+    ///
+    /// **Inputs:** `x`, `y`. **Output:** `true` if so; whether the tile is taken is not checked.
+    pub fn can_build(&self, x: i32, y: i32) -> bool {
+        self.walkable(x, y) && self.skill_at(x, y).is_none() && (x, y) != self.spawn
     }
 
     /// The skill that can be trained at a position. **Inputs:** `x`, `y`. **Output:** its id, if any.
@@ -212,7 +231,7 @@ pub fn town() -> &'static Map {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::VecDeque;
 
     use super::*;
     use crate::static_data::SKILLS;
@@ -240,6 +259,22 @@ mod tests {
             assert!(!m.walkable(0, y) && !m.walkable(m.width - 1, y));
         }
         assert!(!m.walkable(-1, 5) && !m.walkable(5, m.height));
+    }
+
+    /// Entities block their tile until they are gone; nothing can be built on the tiles players need.
+    #[test]
+    fn entities_are_in_the_way() {
+        let mut m = town().clone();
+        assert!(m.walkable(36, 9) && m.can_build(36, 9));
+        m.set_obstacles([(36, 9)]);
+        assert!(!m.walkable(36, 9) && !m.can_build(36, 9));
+        assert!(m.walkable(35, 9));
+        m.set_obstacles([]);
+        assert!(m.walkable(36, 9));
+        let plate = m.training_tile(3).unwrap();
+        for (x, y) in [m.spawn, plate, (0, 0), (-1, 5)] {
+            assert!(!m.can_build(x, y), "{x}, {y}");
+        }
     }
 
     /// Each of the 10 skills has exactly one training tile, and it can be reached from the spawn.

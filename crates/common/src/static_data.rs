@@ -18,6 +18,8 @@ pub struct EntityTemplate {
     /// `monster`, `npc`, `resource` or `object`.
     pub kind: &'static str,
     pub base_level: i32,
+    /// The [`NpcRole`] a new NPC starts with; `None` for everything that isn't one.
+    pub npc_role: Option<&'static str>,
 }
 
 /// The 10 skills every new character starts with at level 1.
@@ -64,83 +66,81 @@ pub const SKILLS: [Skill; 10] = [
     },
 ];
 
-/// Entity templates for the world editor (Fig 4). Names are invented for WOAH.
-pub const ENTITY_TEMPLATES: [EntityTemplate; 12] = [
-    EntityTemplate {
-        id: 1,
-        name: "Forest Wolf",
-        kind: "monster",
-        base_level: 5,
+/// What an NPC says when a player talks to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpcRole {
+    /// Stored in `world_entity.npc_role`.
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+/// The roles an admin can give an NPC. The first is the default.
+pub const NPC_ROLES: [NpcRole; 3] = [
+    NpcRole {
+        id: "greeter",
+        name: "Greeter",
     },
-    EntityTemplate {
-        id: 2,
-        name: "Cave Troll",
-        kind: "monster",
-        base_level: 25,
+    NpcRole {
+        id: "towner",
+        name: "Towner",
     },
-    EntityTemplate {
-        id: 3,
-        name: "Marsh Lurker",
-        kind: "monster",
-        base_level: 40,
-    },
-    EntityTemplate {
-        id: 4,
-        name: "Ashen Drake",
-        kind: "monster",
-        base_level: 70,
-    },
-    EntityTemplate {
-        id: 5,
-        name: "Hollow King",
-        kind: "monster",
-        base_level: 90,
-    },
-    EntityTemplate {
-        id: 6,
-        name: "Village Elder",
-        kind: "npc",
-        base_level: 1,
-    },
-    EntityTemplate {
-        id: 7,
-        name: "Travelling Smith",
-        kind: "npc",
-        base_level: 1,
-    },
-    EntityTemplate {
-        id: 8,
-        name: "Iron Vein",
-        kind: "resource",
-        base_level: 10,
-    },
-    EntityTemplate {
-        id: 9,
-        name: "Old Oak",
-        kind: "resource",
-        base_level: 5,
-    },
-    EntityTemplate {
-        id: 10,
-        name: "Moonpetal Patch",
-        kind: "resource",
-        base_level: 30,
-    },
-    EntityTemplate {
-        id: 11,
-        name: "Sealed Chest",
-        kind: "object",
-        base_level: 15,
-    },
-    EntityTemplate {
-        id: 12,
-        name: "Waystone Shrine",
-        kind: "object",
-        base_level: 1,
+    NpcRole {
+        id: "soldier",
+        name: "Soldier",
     },
 ];
 
-/// Zones that world entities are placed in; every realm uses the same zone names.
+/// Looks up an NPC role. **Inputs:** `id`. **Output:** the role, or `None` for an unknown id.
+pub fn npc_role(id: &str) -> Option<NpcRole> {
+    NPC_ROLES.into_iter().find(|r| r.id == id)
+}
+
+/// A template of a monster, resource or object. **Inputs:** its fields. **Output:** the template.
+const fn thing(id: i32, name: &'static str, kind: &'static str, base_level: i32) -> EntityTemplate {
+    EntityTemplate {
+        id,
+        name,
+        kind,
+        base_level,
+        npc_role: None,
+    }
+}
+
+/// A template of an NPC. **Inputs:** `id`, `name`, `role`. **Output:** the template.
+const fn npc(id: i32, name: &'static str, role: &'static str) -> EntityTemplate {
+    EntityTemplate {
+        id,
+        name,
+        kind: "npc",
+        base_level: 1,
+        npc_role: Some(role),
+    }
+}
+
+/// Entity templates for the world editor (Fig 4). Names are invented for WOAH.
+pub const ENTITY_TEMPLATES: [EntityTemplate; 14] = [
+    thing(1, "Forest Wolf", "monster", 5),
+    thing(2, "Cave Troll", "monster", 25),
+    thing(3, "Marsh Lurker", "monster", 40),
+    thing(4, "Ashen Drake", "monster", 70),
+    thing(5, "Hollow King", "monster", 90),
+    npc(6, "Village Elder", "greeter"),
+    npc(7, "Travelling Smith", "greeter"),
+    thing(8, "Iron Vein", "resource", 10),
+    thing(9, "Old Oak", "resource", 5),
+    thing(10, "Moonpetal Patch", "resource", 30),
+    thing(11, "Sealed Chest", "object", 15),
+    thing(12, "Waystone Shrine", "object", 1),
+    npc(13, "Towner", "towner"),
+    npc(14, "Soldier", "soldier"),
+];
+
+/// Looks up an entity template. **Inputs:** `id`. **Output:** it, or `None` for an unknown id.
+pub fn entity_template(id: i32) -> Option<EntityTemplate> {
+    ENTITY_TEMPLATES.into_iter().find(|t| t.id == id)
+}
+
+/// Places outside the town that the mock activity log mentions; every realm uses the same names.
 pub const ZONES: [&str; 6] = [
     "Whispering Woods",
     "Ironpeak Mines",
@@ -201,6 +201,9 @@ mod tests {
                 t.name
             );
             assert!((1..=99).contains(&t.base_level), "{}", t.name);
+            assert!((2..=20).contains(&t.name.len()), "{}", t.name);
+            assert_eq!(t.kind == "npc", t.npc_role.is_some(), "{}", t.name);
+            assert!(t.npc_role.is_none_or(|r| npc_role(r).is_some()));
         }
     }
 

@@ -1,33 +1,46 @@
-//! World editor (SPEC S4, Part 1 Fig 4): admins spawn, edit and delete world entities on a
-//! realm. Writes go to the realm's current primary (so they follow a failover) and each change
-//! writes an audit row in the same transaction, in that realm's `audit_log`.
+//! World editor (SPEC S4, Part 1 Fig 4): admins place, change and delete the entities that stand in
+//! a realm's town. Writes go to the realm's current primary (so they follow a failover) and each
+//! change writes an audit row in the same transaction, in that realm's `audit_log`.
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use common::api::{EditEntityRequest, Sourced, SpawnEntityRequest, WorldEntity};
 use common::auth::Role;
-use common::error::AppError;
+use common::error::{AppError, constraint};
 use common::extract::AuthUser;
-use common::static_data::{ENTITY_TEMPLATES, ZONES};
+use common::map::town;
+use common::static_data::{entity_template, npc_role};
 use sqlx::PgPool;
 
+use crate::realms::validate_character_name;
 use crate::state::AppState;
 
 /// SELECT list of [`WorldEntity`] (without the spawner's nickname).
 const ENTITY_SQL: &str =
-    "SELECT e.entity_id, e.template_id, t.name, t.kind, e.zone, e.level, e.spawned_by,
-        to_char(e.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
+    "SELECT e.entity_id, e.template_id, coalesce(e.name, t.name), t.kind, e.pos_x, e.pos_y, e.level,
+        e.npc_role, e.spawned_by, to_char(e.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS')
    FROM world_entity e JOIN entity_template t USING (template_id)";
 
 /// Row type of [`ENTITY_SQL`].
-type EntityRow = (i64, i32, String, String, String, i32, Option<i64>, String);
+type EntityRow = (
+    i64,
+    i32,
+    String,
+    String,
+    i32,
+    i32,
+    i32,
+    Option<String>,
+    Option<i64>,
+    String,
+);
 
 /// Turns rows into [`WorldEntity`]s, looking up spawner nicknames on the regional replica.
 ///
 /// **Inputs:** `st`; `rows`. **Output:** the entities (`system` when not spawned by an admin).
 async fn with_names(st: &AppState, rows: Vec<EntityRow>) -> Vec<WorldEntity> {
-    let mut ids: Vec<i64> = rows.iter().filter_map(|r| r.6).collect();
+    let mut ids: Vec<i64> = rows.iter().filter_map(|r| r.8).collect();
     ids.sort_unstable();
     ids.dedup();
     let names: Vec<(i64, String)> = sqlx::query_as(
@@ -39,7 +52,7 @@ async fn with_names(st: &AppState, rows: Vec<EntityRow>) -> Vec<WorldEntity> {
     .unwrap_or_default();
     rows.into_iter()
         .map(|r| {
-            let spawned_by_name = match r.6 {
+            let spawned_by_name = match r.8 {
                 None => "system".to_string(),
                 Some(id) => names
                     .iter()
@@ -52,11 +65,13 @@ async fn with_names(st: &AppState, rows: Vec<EntityRow>) -> Vec<WorldEntity> {
                 template_id: r.1,
                 name: r.2,
                 kind: r.3,
-                zone: r.4,
-                level: r.5,
-                spawned_by: r.6,
+                x: r.4,
+                y: r.5,
+                level: r.6,
+                npc_role: r.7,
+                spawned_by: r.8,
                 spawned_by_name,
-                updated: r.7,
+                updated: r.9,
             }
         })
         .collect()
@@ -76,21 +91,53 @@ async fn load_entity(st: &AppState, pool: &PgPool, id: i64) -> Result<WorldEntit
     Ok(with_names(st, vec![row]).await.remove(0))
 }
 
-/// Checks a zone name and a level.
+/// Checks what an admin wants to set; whatever isn't set is fine.
 ///
-/// **Inputs:** `zone`, `level`. **Output:** `Ok(())`. **Errors:** 400.
-fn validate(zone: Option<&str>, level: Option<i32>) -> Result<(), AppError> {
-    if let Some(z) = zone
-        && !ZONES.contains(&z)
+/// **Inputs:** `kind` – of the entity; `place`; `name` – trimmed, empty for the template's;
+/// `level`; `role`. **Output:** `Ok(())`. **Errors:** 400 with the reason.
+fn validate(
+    kind: &str,
+    place: Option<(i32, i32)>,
+    name: Option<&str>,
+    level: Option<i32>,
+    role: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some((x, y)) = place
+        && !town().can_build(x, y)
     {
-        return Err(AppError::BadRequest(format!("unknown zone {z}")));
+        return Err(AppError::BadRequest(format!(
+            "nothing can be placed at {x}, {y}"
+        )));
+    }
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        validate_character_name(name).map_err(|_| {
+            AppError::BadRequest("a name must be 2–20 letters, digits, spaces, ' or -".into())
+        })?;
     }
     if let Some(l) = level
         && !(1..=99).contains(&l)
     {
         return Err(AppError::BadRequest("level must be 1–99".into()));
     }
-    Ok(())
+    match role {
+        Some(_) if kind != "npc" => Err(AppError::BadRequest("only NPCs have a role".into())),
+        Some(r) if npc_role(r).is_none() => {
+            Err(AppError::BadRequest(format!("unknown NPC role {r}")))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Explains a database error of a write that puts an entity on a tile.
+///
+/// **Inputs:** `e`; `place` – the tile. **Output:** 409 if something stands there, else `e`.
+fn taken(e: sqlx::Error, (x, y): (i32, i32)) -> AppError {
+    match constraint(&e).as_deref() {
+        Some("world_entity_place") => {
+            AppError::Conflict(format!("something already stands at {x}, {y}"))
+        }
+        _ => AppError::Db(e),
+    }
 }
 
 /// Writes a row in the realm's audit log inside `tx`.
@@ -138,10 +185,11 @@ pub async fn list(
     }))
 }
 
-/// `POST /admin/realms/{realm}/entities`: spawns an entity from a template.
+/// `POST /admin/realms/{realm}/entities`: places an entity made from a template on a free tile.
 ///
 /// **Inputs:** realm id; JSON [`SpawnEntityRequest`]; bearer token (admin).
-/// **Output:** 201 with the entity. **Errors:** 400 unknown template/zone, bad level; 403; 404.
+/// **Output:** 201 with the entity. **Errors:** 400 unknown template, blocked tile, bad name, level
+/// or role; 403; 404; 409 something already stands there.
 pub async fn spawn(
     State(st): State<AppState>,
     Path(realm): Path<String>,
@@ -149,29 +197,35 @@ pub async fn spawn(
     Json(req): Json<SpawnEntityRequest>,
 ) -> Result<(StatusCode, Json<Sourced<WorldEntity>>), AppError> {
     user.require(Role::Admin)?;
-    let template = ENTITY_TEMPLATES
-        .iter()
-        .find(|t| t.id == req.template_id)
+    let template = entity_template(req.template_id)
         .ok_or_else(|| AppError::BadRequest(format!("unknown template {}", req.template_id)))?;
     let level = req.level.unwrap_or(template.base_level);
-    validate(Some(&req.zone), Some(level))?;
+    let role = req.npc_role.as_deref().or(template.npc_role);
+    let name = req.name.as_deref().unwrap_or_default().trim();
+    let place = (req.x, req.y);
+    validate(template.kind, Some(place), Some(name), Some(level), role)?;
     let primary = st.realm(&realm)?.primary();
     let mut tx = primary.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO world_entity (template_id, zone, level, spawned_by) VALUES ($1, $2, $3, $4) RETURNING entity_id",
+        "INSERT INTO world_entity (template_id, name, pos_x, pos_y, level, npc_role, spawned_by)
+         VALUES ($1, nullif($2, ''), $3, $4, $5, $6, $7) RETURNING entity_id",
     )
     .bind(template.id)
-    .bind(&req.zone)
+    .bind(name)
+    .bind(req.x)
+    .bind(req.y)
     .bind(level)
+    .bind(role)
     .bind(user.account_id)
     .fetch_one(&mut *tx)
-    .await?;
+    .await
+    .map_err(|e| taken(e, place))?;
     audit(
         &mut tx,
         user.account_id,
         "entity_spawn",
         id,
-        format!("{} (level {level}) in {}", template.name, req.zone),
+        format!("{} (level {level}) at {}, {}", template.name, req.x, req.y),
     )
     .await?;
     tx.commit().await?;
@@ -185,10 +239,10 @@ pub async fn spawn(
     ))
 }
 
-/// `PATCH /admin/realms/{realm}/entities/{id}`: moves an entity or changes its level.
+/// `PATCH /admin/realms/{realm}/entities/{id}`: moves an entity, or changes its name, level or role.
 ///
 /// **Inputs:** realm id, entity id; JSON [`EditEntityRequest`]; bearer token (admin).
-/// **Output:** the entity. **Errors:** 400; 403; 404.
+/// **Output:** the entity. **Errors:** 400; 403; 404; 409 something already stands there.
 pub async fn edit(
     State(st): State<AppState>,
     Path((realm, id)): Path<(String, i64)>,
@@ -196,30 +250,43 @@ pub async fn edit(
     Json(req): Json<EditEntityRequest>,
 ) -> Result<Json<Sourced<WorldEntity>>, AppError> {
     user.require(Role::Admin)?;
-    validate(req.zone.as_deref(), req.level)?;
     let primary = st.realm(&realm)?.primary();
     let mut tx = primary.pool.begin().await?;
-    let changed = sqlx::query(
-        "UPDATE world_entity SET zone = coalesce($2, zone), level = coalesce($3, level), updated_at = now()
+    let kind: Option<String> = sqlx::query_scalar(
+        "SELECT t.kind FROM world_entity e JOIN entity_template t USING (template_id)
+          WHERE e.entity_id = $1 FOR UPDATE OF e",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let kind = kind.ok_or_else(|| AppError::NotFound(format!("entity {id} not found")))?;
+    let name = req.name.as_deref().map(str::trim);
+    let role = req.npc_role.as_deref();
+    validate(&kind, req.place, name, req.level, role)?;
+    sqlx::query(
+        "UPDATE world_entity
+            SET pos_x = coalesce($2, pos_x), pos_y = coalesce($3, pos_y),
+                name = CASE WHEN $4 IS NULL THEN name ELSE nullif($4, '') END,
+                level = coalesce($5, level), npc_role = coalesce($6, npc_role), updated_at = now()
           WHERE entity_id = $1",
     )
     .bind(id)
-    .bind(&req.zone)
+    .bind(req.place.map(|p| p.0))
+    .bind(req.place.map(|p| p.1))
+    .bind(name)
     .bind(req.level)
+    .bind(role)
     .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if changed == 0 {
-        return Err(AppError::NotFound(format!("entity {id} not found")));
-    }
-    audit(
-        &mut tx,
-        user.account_id,
-        "entity_edit",
-        id,
-        format!("zone {:?}, level {:?}", req.zone, req.level),
-    )
-    .await?;
+    .await
+    .map_err(|e| taken(e, req.place.unwrap_or_default()))?;
+    let changes = [
+        req.place.map(|(x, y)| format!("moved to {x}, {y}")),
+        name.map(|n| format!("name {n:?}")),
+        req.level.map(|l| format!("level {l}")),
+        role.map(|r| format!("role {r}")),
+    ];
+    let detail = changes.into_iter().flatten().collect::<Vec<_>>().join(", ");
+    audit(&mut tx, user.account_id, "entity_edit", id, detail).await?;
     tx.commit().await?;
     let data = load_entity(&st, &primary.pool, id).await?;
     Ok(Json(Sourced {
@@ -242,7 +309,7 @@ pub async fn remove(
     let mut tx = primary.pool.begin().await?;
     let name: Option<String> = sqlx::query_scalar(
         "DELETE FROM world_entity e USING entity_template t
-          WHERE e.entity_id = $1 AND t.template_id = e.template_id RETURNING t.name",
+          WHERE e.entity_id = $1 AND t.template_id = e.template_id RETURNING coalesce(e.name, t.name)",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -257,13 +324,27 @@ pub async fn remove(
 mod tests {
     use super::*;
 
-    /// Zones must be known and levels 1–99.
+    /// Places must be open ground, names and levels in range, and only NPCs have a known role.
     #[test]
     fn validation() {
-        assert!(validate(Some(ZONES[0]), Some(1)).is_ok());
-        assert!(validate(None, None).is_ok());
-        assert!(validate(Some("Narnia"), None).is_err());
-        assert!(validate(None, Some(0)).is_err());
-        assert!(validate(None, Some(100)).is_err());
+        let check =
+            |kind, place, name, level, role| validate(kind, place, name, level, role).is_ok();
+        assert!(check(
+            "monster",
+            Some((36, 9)),
+            Some("Old Fang"),
+            Some(1),
+            None
+        ));
+        assert!(check("npc", None, Some(""), None, Some("towner")));
+        assert!(check("npc", None, None, None, None));
+        assert!(!check("npc", Some(town().spawn), None, None, None));
+        assert!(!check("npc", town().training_tile(1), None, None, None));
+        assert!(!check("npc", Some((0, 0)), None, None, None));
+        assert!(!check("npc", None, Some("x"), None, None));
+        assert!(!check("npc", None, None, Some(0), None));
+        assert!(!check("npc", None, None, Some(100), None));
+        assert!(!check("npc", None, None, None, Some("king")));
+        assert!(!check("object", None, None, None, Some("towner")));
     }
 }

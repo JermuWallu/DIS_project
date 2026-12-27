@@ -8,15 +8,15 @@ use common::api::{
     ClusterGroup, EditEntityRequest, RealmStatus, RegionInfo, Sourced, SpawnEntityRequest,
     WorldEntity,
 };
-use common::static_data::{ENTITY_TEMPLATES, ZONES};
+use common::static_data::ENTITY_TEMPLATES;
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
 use crate::task::{Task, take};
 use crate::theme;
 
-/// An entity being edited in place: `(entity id, zone, level text)`.
-type EditRow = (i64, String, String);
+/// An entity being edited in place: `(entity id, tile, level text)`.
+type EditRow = (i64, (i32, i32), String);
 
 /// State of the world editor.
 pub struct AdminScreen {
@@ -26,7 +26,7 @@ pub struct AdminScreen {
     realm: usize,
     entities: Option<Sourced<Vec<WorldEntity>>>,
     template: usize,
-    zone: usize,
+    place: (i32, i32),
     level: String,
     editing: Option<EditRow>,
     message: Option<(bool, String)>,
@@ -38,6 +38,20 @@ pub struct AdminScreen {
     cluster_error: Option<String>,
     last_cluster: Option<Instant>,
     t_cluster: Option<Task<Vec<ClusterGroup>>>,
+}
+
+/// Two number fields for a tile of the town. **Inputs:** `ui`, `place`. **Output:** none.
+fn place_fields(ui: &mut egui::Ui, place: &mut (i32, i32)) {
+    ui.add(
+        egui::DragValue::new(&mut place.0)
+            .range(0..=39)
+            .prefix("x "),
+    );
+    ui.add(
+        egui::DragValue::new(&mut place.1)
+            .range(0..=27)
+            .prefix("y "),
+    );
 }
 
 /// How often the cluster status refreshes.
@@ -56,7 +70,7 @@ impl AdminScreen {
             realm: 0,
             entities: None,
             template: 0,
-            zone: 0,
+            place: (20, 12),
             level: String::new(),
             editing: None,
             message: None,
@@ -306,14 +320,8 @@ impl AdminScreen {
                             }
                         });
                     ui.end_row();
-                    ui.label("Zone");
-                    egui::ComboBox::from_id_salt("zone")
-                        .selected_text(ZONES[self.zone])
-                        .show_ui(ui, |ui| {
-                            for (i, z) in ZONES.iter().enumerate() {
-                                ui.selectable_value(&mut self.zone, i, *z);
-                            }
-                        });
+                    ui.label("Place");
+                    ui.horizontal(|ui| place_fields(ui, &mut self.place));
                     ui.end_row();
                     ui.label("Level");
                     ui.add(
@@ -345,8 +353,11 @@ impl AdminScreen {
                 };
                 let req = SpawnEntityRequest {
                     template_id: ENTITY_TEMPLATES[self.template].id,
-                    zone: ZONES[self.zone].into(),
+                    x: self.place.0,
+                    y: self.place.1,
+                    name: None,
                     level,
+                    npc_role: None,
                 };
                 let a = api.clone();
                 self.t_change = Some(Task::spawn(ctx, move || {
@@ -390,7 +401,7 @@ impl AdminScreen {
                         .num_columns(6)
                         .spacing([12.0, 6.0])
                         .show(ui, |ui| {
-                            for h in ["ID", "ENTITY", "TYPE", "ZONE", "LVL", "BY"] {
+                            for h in ["ID", "ENTITY", "TYPE", "PLACE", "LVL", "BY"] {
                                 ui.label(RichText::new(h).small().strong());
                             }
                             ui.label("");
@@ -400,14 +411,8 @@ impl AdminScreen {
                                 ui.label(RichText::new(&e.name).strong());
                                 ui.label(RichText::new(&e.kind).color(theme::BADGE));
                                 match &mut self.editing {
-                                    Some((id, zone, level)) if *id == e.entity_id => {
-                                        egui::ComboBox::from_id_salt(("edit_zone", e.entity_id))
-                                            .selected_text(zone.as_str())
-                                            .show_ui(ui, |ui| {
-                                                for z in ZONES {
-                                                    ui.selectable_value(zone, z.to_string(), z);
-                                                }
-                                            });
+                                    Some((id, place, level)) if *id == e.entity_id => {
+                                        ui.horizontal(|ui| place_fields(ui, place));
                                         ui.add(
                                             egui::TextEdit::singleline(level).desired_width(40.0),
                                         );
@@ -417,16 +422,12 @@ impl AdminScreen {
                                                 .add_enabled(!busy, egui::Button::new("Save"))
                                                 .clicked()
                                             {
-                                                save = Some((
-                                                    e.entity_id,
-                                                    zone.clone(),
-                                                    level.clone(),
-                                                ));
+                                                save = Some((e.entity_id, *place, level.clone()));
                                             }
                                         });
                                     }
                                     _ => {
-                                        ui.label(&e.zone);
+                                        ui.label(format!("{}, {}", e.x, e.y));
                                         ui.label(e.level.to_string());
                                         ui.label(&e.spawned_by_name);
                                         ui.horizontal(|ui| {
@@ -436,7 +437,7 @@ impl AdminScreen {
                                             {
                                                 start_edit = Some((
                                                     e.entity_id,
-                                                    e.zone.clone(),
+                                                    (e.x, e.y),
                                                     e.level.to_string(),
                                                 ));
                                             }
@@ -461,14 +462,15 @@ impl AdminScreen {
             let Some((game, realm)) = self.target(api) else {
                 return;
             };
-            if let Some((id, zone, level)) = save {
+            if let Some((id, place, level)) = save {
                 match level.trim().parse::<i32>() {
                     Ok(level) => {
                         let (a, req) = (
                             api.clone(),
                             EditEntityRequest {
-                                zone: Some(zone),
+                                place: Some(place),
                                 level: Some(level),
+                                ..EditEntityRequest::default()
                             },
                         );
                         self.t_change = Some(Task::spawn(ctx, move || {

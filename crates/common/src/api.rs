@@ -290,17 +290,21 @@ pub struct DeleteAccountResult {
     pub pending: Vec<String>,
 }
 
-/// A world entity on a realm (Fig 4 "Active world entities").
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A world entity on a realm (Fig 4 "Active world entities"), as admins see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldEntity {
     pub entity_id: i64,
     pub template_id: i32,
-    /// Template name, e.g. "Ashen Drake".
+    /// Its own name, or else the template's, e.g. "Ashen Drake".
     pub name: String,
     /// `monster`, `npc`, `resource` or `object`.
     pub kind: String,
-    pub zone: String,
+    /// Tile of the town it stands on.
+    pub x: i32,
+    pub y: i32,
     pub level: i32,
+    /// What it says when talked to (see `static_data::NPC_ROLES`); only NPCs have a role.
+    pub npc_role: Option<String>,
     pub spawned_by: Option<i64>,
     /// Nickname of the admin who spawned it, or `system`.
     pub spawned_by_name: String,
@@ -308,22 +312,33 @@ pub struct WorldEntity {
     pub updated: String,
 }
 
-/// `POST /admin/realms/{realm}/entities` body. `level` defaults to the template's base level.
+/// `POST /admin/realms/{realm}/entities` body. What is left out comes from the template.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpawnEntityRequest {
     pub template_id: i32,
-    pub zone: String,
+    pub x: i32,
+    pub y: i32,
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub level: Option<i32>,
+    #[serde(default)]
+    pub npc_role: Option<String>,
 }
 
 /// `PATCH /admin/realms/{realm}/entities/{id}` body: fields to change.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EditEntityRequest {
+    /// The tile to move to, as `(x, y)`.
     #[serde(default)]
-    pub zone: Option<String>,
+    pub place: Option<(i32, i32)>,
+    /// A new name; empty for the template's.
+    #[serde(default)]
+    pub name: Option<String>,
     #[serde(default)]
     pub level: Option<i32>,
+    #[serde(default)]
+    pub npc_role: Option<String>,
 }
 
 /// Health and replication state of one database node (Fig 4 "Database cluster status").

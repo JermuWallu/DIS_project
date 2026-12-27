@@ -4,8 +4,8 @@
 //! holds an identical copy (Part 1 Table 3–4). This tool upserts it on each realm primary, in one
 //! transaction per realm, and then compares checksums over all realm primaries.
 //!
-//! Like a game patch, it also adds columns that newer versions need to realm databases that were
-//! created before them ([`SCHEMA_PATCHES`]); nothing is changed when they are already there.
+//! Like a game patch, it also brings the tables of older realm databases up to date
+//! ([`SCHEMA_PATCHES`]); nothing is changed when they already are.
 //!
 //! Usage: `cargo run -p tools --bin patch_static`
 //! Output: one log line per realm and a final checksum; exit code 1 if the copies differ.
@@ -19,15 +19,31 @@ use common::topology::Topology;
 use sqlx::PgPool;
 use tracing::info;
 
-/// Schema additions since the first deployment. Each is harmless to repeat, and is also part of
+/// Schema changes since the first deployment. Each is harmless to repeat, and is also part of
 /// `sql/realm.sql` for new databases.
-const SCHEMA_PATCHES: [&str; 1] = [
+const SCHEMA_PATCHES: [&str; 7] = [
     // Phase 5: position in the 2D town.
     "ALTER TABLE character ADD COLUMN IF NOT EXISTS pos_x integer,
                            ADD COLUMN IF NOT EXISTS pos_y integer",
+    // Phase 6: entities stand on the town map. Older ones were only in a zone, so they have no
+    // place there and are removed; `seed` creates new ones.
+    "ALTER TABLE world_entity ADD COLUMN IF NOT EXISTS name text,
+                              ADD COLUMN IF NOT EXISTS pos_x integer,
+                              ADD COLUMN IF NOT EXISTS pos_y integer,
+                              ADD COLUMN IF NOT EXISTS npc_role text",
+    "DELETE FROM world_entity WHERE pos_x IS NULL OR pos_y IS NULL",
+    "ALTER TABLE world_entity ALTER COLUMN pos_x SET NOT NULL,
+                              ALTER COLUMN pos_y SET NOT NULL,
+                              DROP COLUMN IF EXISTS zone",
+    "ALTER TABLE world_entity DROP CONSTRAINT IF EXISTS world_entity_name_check,
+         ADD CONSTRAINT world_entity_name_check CHECK (char_length(name) BETWEEN 2 AND 20)",
+    "ALTER TABLE world_entity DROP CONSTRAINT IF EXISTS world_entity_npc_role_check,
+         ADD CONSTRAINT world_entity_npc_role_check
+             CHECK (npc_role IN ('greeter', 'towner', 'soldier'))",
+    "CREATE UNIQUE INDEX IF NOT EXISTS world_entity_place ON world_entity (pos_x, pos_y)",
 ];
 
-/// Applies the schema additions and upserts all static rows on one realm primary inside a single
+/// Applies the schema changes and upserts all static rows on one realm primary inside a single
 /// transaction.
 ///
 /// **Inputs:** `pool` – realm primary; `topo` – source of the region and realm rows.

@@ -7,6 +7,7 @@
 pub mod crowd;
 pub mod mockgen;
 pub mod orphans;
+pub mod townsfolk;
 
 /// Password of every seeded account (documented in the README; mock data only).
 pub const DEMO_PASSWORD: &str = "woah-demo";

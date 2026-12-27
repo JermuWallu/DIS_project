@@ -133,11 +133,11 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
 
 Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
 
-- [ ] **Task 26: Entities have a place, a name and a role (M, many small edits)** **Verify:** `game-server/tests/admin.rs`, `tools/tests/seed.rs`, a unit test for the seed's places, `scripts/test_schema.sh` **Depends on:** none
-  - [ ] an admin creates, moves, renames and deletes an entity over the API, and changes an NPC's role or a level; each change is audited
-  - [ ] refused with a reason: a blocked, training or spawn tile, an occupied tile (409), an unknown role, a role on something that isn't an NPC; moderators and players get 403
-  - [ ] `patch_static` upgrades an existing database and can be repeated; the seed places about 25 entities per realm and every training tile stays reachable
-  - [ ] the current editor keeps working, with x and y instead of the zone, until Task 29 replaces it
+- [x] **Task 26: Entities have a place, a name and a role (M, many small edits)** **Verify:** `game-server/tests/admin.rs`, `tools/tests/seed.rs`, a unit test for the seed's places, `scripts/test_schema.sh` **Depends on:** none
+  - [x] an admin creates, moves, renames and deletes an entity over the API, and changes an NPC's role or a level; each change is audited
+  - [x] refused with a reason: a blocked, training or spawn tile, an occupied tile (409), an unknown role, a role on something that isn't an NPC; moderators and players get 403
+  - [x] `patch_static` upgrades an existing database and can be repeated; the seed places about 25 entities per realm and every training tile stays reachable
+  - [x] the current editor keeps working, with x and y instead of the zone, until Task 29 replaces it
 - [ ] **Task 27: They stand in the town and block the way (M)** **Verify:** tick-rule tests, `game-server/tests/tick_world.rs`, one check in `failover.rs`, crowd test; off-screen pictures of the client **Depends on:** 26
   - [ ] everybody in the realm sees the entities; other realms don't; an edit shows within a second
   - [ ] walking into one only turns you; you start at the spawn if your saved tile is taken now

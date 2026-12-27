@@ -98,6 +98,15 @@ for r in "${REALMS[@]}"; do
 		"$CHAR; INSERT INTO character_skill VALUES ($P, 1, 120, 0)" "character_skill_level_check"
 	expect_error "$r: chat body is 1..200 characters" "$r-primary" "$r" \
 		"$CHAR; INSERT INTO chat_message (character_id, account_id, body) VALUES ($P, 1, '   ')" "chat_message_body_check"
+	WOLF="$STATIC; INSERT INTO entity_template VALUES (1, 'Forest Wolf', 'monster', 5) ON CONFLICT DO NOTHING;
+	      INSERT INTO world_entity (template_id, pos_x, pos_y, level) VALUES (1, -7, -7, 5)"
+	expect_ok "$r: an entity on a tile of its own is accepted" "$r-primary" "$r" "$WOLF"
+	expect_error "$r: a tile holds one entity" "$r-primary" "$r" \
+		"$WOLF; INSERT INTO world_entity (template_id, pos_x, pos_y, level) VALUES (1, -7, -7, 9)" "world_entity_place"
+	expect_error "$r: an entity has a place" "$r-primary" "$r" \
+		"$WOLF; UPDATE world_entity SET pos_x = NULL WHERE pos_x = -7" "null value in column"
+	expect_error "$r: an NPC's role is a known one" "$r-primary" "$r" \
+		"$WOLF; UPDATE world_entity SET npc_role = 'king' WHERE pos_x = -7" "world_entity_npc_role_check"
 	expect_error "$r: character name is unique per realm" "$r-primary" "$r" \
 		"$CHAR; INSERT INTO character (character_id, account_id, name, gold) VALUES ($P + 1, 2, 'Probe_x', 0)" "character_realm_id_name_key"
 done

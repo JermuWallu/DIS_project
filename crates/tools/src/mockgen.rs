@@ -6,11 +6,14 @@
 use std::collections::{HashMap, HashSet};
 
 use common::game::{level_for_xp, xp_for_level};
+use common::map::town;
 use common::static_data::{ENTITY_TEMPLATES, SKILLS, ZONES};
 use common::topology::Topology;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
 use rand::{RngExt, SeedableRng};
+
+use crate::townsfolk::{Entity, populate};
 
 /// One account (both vertical fragments: profile + login).
 #[derive(Debug, Clone)]
@@ -49,9 +52,6 @@ pub struct Guild {
     pub members: Vec<(i64, &'static str)>,
 }
 
-/// A world entity: `(template_id, zone, level, spawned_by)`.
-pub type Entity = (i32, &'static str, i32, Option<i64>);
-
 /// An activity log row: `(character_id, account_id, kind, detail, seconds_ago)`.
 pub type Activity = (i64, i64, &'static str, String, i32);
 
@@ -85,7 +85,6 @@ pub struct World {
 pub struct Sizes {
     pub accounts: usize,
     pub guilds_per_realm: usize,
-    pub entities_per_realm: usize,
     pub activity_per_character: usize,
     pub chat_per_realm: usize,
 }
@@ -98,7 +97,6 @@ impl Default for Sizes {
         Sizes {
             accounts: 2_100,
             guilds_per_realm: 16,
-            entities_per_realm: 150,
             activity_per_character: 4,
             chat_per_realm: 800,
         }
@@ -364,6 +362,10 @@ pub fn generate(topo: &Topology, sizes: Sizes, seed: u64) -> World {
         .filter(|a| a.role == "admin")
         .map(|a| a.id)
         .collect();
+    let monsters: Vec<_> = ENTITY_TEMPLATES
+        .iter()
+        .filter(|t| t.kind == "monster")
+        .collect();
     for realm in &realm_ids {
         let data = realms.get_mut(realm).unwrap();
         let mut guild_names = HashSet::new();
@@ -392,17 +394,7 @@ pub fn generate(topo: &Topology, sizes: Sizes, seed: u64) -> World {
                 data.guilds[g].members.push((c.id, rank));
             }
         }
-        for _ in 0..sizes.entities_per_realm {
-            let t = ENTITY_TEMPLATES.choose(&mut rng).unwrap();
-            let level = (t.base_level + rng.random_range(-5..=5)).clamp(1, 99);
-            let by = if rng.random_bool(0.1) {
-                admins.choose(&mut rng).copied()
-            } else {
-                None
-            };
-            data.entities
-                .push((t.id, ZONES.choose(&mut rng).unwrap(), level, by));
-        }
+        data.entities = populate(town(), &mut rng, &admins);
         for c in &data.characters {
             for _ in 0..sizes.activity_per_character {
                 let kind = *ACTIVITY_KINDS.choose(&mut rng).unwrap();
@@ -414,10 +406,7 @@ pub fn generate(topo: &Topology, sizes: Sizes, seed: u64) -> World {
                         rng.random_range(2..99)
                     ),
                     "trade" => format!("traded {} gold", rng.random_range(1..5_000)),
-                    "combat" => format!(
-                        "defeated {}",
-                        ENTITY_TEMPLATES.choose(&mut rng).unwrap().name
-                    ),
+                    "combat" => format!("defeated {}", monsters.choose(&mut rng).unwrap().name),
                     _ => format!("completed a quest in {}", ZONES.choose(&mut rng).unwrap()),
                 };
                 data.activity.push((
@@ -503,7 +492,7 @@ mod tests {
         assert!(chars >= 5_000, "{chars}");
         assert!(chars * SKILLS.len() >= 50_000);
         assert!(w.realms.values().map(|r| r.guilds.len()).sum::<usize>() >= 40);
-        assert!(w.realms.values().map(|r| r.entities.len()).sum::<usize>() >= 400);
+        assert!(w.realms.values().map(|r| r.entities.len()).sum::<usize>() >= 60);
         assert!(w.realms.values().map(|r| r.activity.len()).sum::<usize>() >= 20_000);
         assert!(w.realms.values().map(|r| r.chat.len()).sum::<usize>() >= 2_000);
         assert_eq!(

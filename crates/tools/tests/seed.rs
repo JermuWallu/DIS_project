@@ -77,7 +77,7 @@ async fn seed_meets_the_volume_targets() {
     assert!(realm_total(&topo, "SELECT count(*) FROM character").await >= 5_000);
     assert!(realm_total(&topo, "SELECT count(*) FROM character_skill").await >= 50_000);
     assert!(realm_total(&topo, "SELECT count(*) FROM guild").await >= 40);
-    assert!(realm_total(&topo, "SELECT count(*) FROM world_entity").await >= 400);
+    assert!(realm_total(&topo, "SELECT count(*) FROM world_entity").await >= 60);
     assert!(realm_total(&topo, "SELECT count(*) FROM activity_log").await >= 20_000);
     assert!(realm_total(&topo, "SELECT count(*) FROM chat_message").await >= 2_000);
     for (_, realm) in topo.realms() {
