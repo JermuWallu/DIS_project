@@ -222,6 +222,8 @@ enum Plan {
 /// One player of the crowd.
 struct Walker {
     id: i64,
+    /// The player as the server last described them.
+    me: Option<PlayerView>,
     /// The town, with what stands in it.
     map: Map,
     train: bool,
@@ -242,6 +244,7 @@ impl Walker {
     fn new(id: i64, train: bool, seed: u64) -> Walker {
         Walker {
             id,
+            me: None,
             map: town().clone(),
             train,
             rng: StdRng::seed_from_u64(seed),
@@ -259,12 +262,25 @@ impl Walker {
     fn live(mut self, conn: &WorldConn, stop: &AtomicBool) {
         let send = |msg| conn.send(msg);
         while !stop.load(Ordering::Relaxed) {
-            if let Some(msg) = conn.recv(Duration::from_millis(50))
-                && !self.hear(msg, &send)
-            {
-                return;
+            match conn.recv(Duration::from_millis(50)) {
+                Some(msg) => {
+                    if !self.hear(msg, &send) {
+                        return;
+                    }
+                }
+                // While nobody moves, no news comes.
+                None => self.go_on(&send),
             }
             self.pay(&send);
+        }
+    }
+
+    /// Continues with the plan without news from the server.
+    ///
+    /// **Inputs:** `send`. **Output:** none; nothing happens before the player is in the town.
+    fn go_on(&mut self, send: &dyn Fn(ClientMsg)) {
+        if let Some(me) = self.me.clone() {
+            self.act(send, &me);
         }
     }
 
@@ -275,9 +291,8 @@ impl Walker {
     fn hear(&mut self, msg: ServerMsg, send: &dyn Fn(ClientMsg)) -> bool {
         match msg {
             ServerMsg::Players { players, .. } => {
-                if let Some(me) = players.iter().find(|p| p.character_id == self.id) {
-                    self.act(send, me);
-                }
+                self.me = players.into_iter().find(|p| p.character_id == self.id);
+                self.go_on(send);
             }
             ServerMsg::Chat { message } if message.character_id != self.id => {
                 if asks_for_money(&message.body) {
@@ -330,7 +345,7 @@ impl Walker {
         }
     }
 
-    /// Continues with the plan, after an update from the server.
+    /// Continues with the plan.
     ///
     /// **Inputs:** `send`; `me` – as the server sees this player. **Output:** none.
     fn act(&mut self, send: &dyn Fn(ClientMsg), me: &PlayerView) {
@@ -462,6 +477,35 @@ mod tests {
             }
         }
         assert!(walks > 15, "{walks}");
+    }
+
+    /// The server sends nothing while nothing changes, so a player whose rest is over has to walk on
+    /// without news. Otherwise a crowd that happens to rest all at once never moves again.
+    #[test]
+    fn the_crowd_goes_on_when_the_server_is_silent() {
+        let (x, y) = town().spawn;
+        let mut walker = Walker::new(7, false, 1);
+        let sent = std::cell::RefCell::new(Vec::new());
+        let send = |msg| sent.borrow_mut().push(msg);
+        walker.go_on(&send);
+        assert!(sent.borrow().is_empty(), "not in the town yet");
+        let players = vec![PlayerView {
+            character_id: 7,
+            name: "Walker".into(),
+            x,
+            y,
+            dir: Dir::Down,
+            training: None,
+        }];
+        walker.hear(ServerMsg::Players { tick: 1, players }, &send);
+        for _ in 0..3 {
+            walker.go_on(&send);
+        }
+        let sent = sent.into_inner();
+        assert!(
+            matches!(sent[..], [ClientMsg::Walk { dir: Some(_) }]),
+            "{sent:?}"
+        );
     }
 
     /// The crowd listens for one phrase, in any case.
