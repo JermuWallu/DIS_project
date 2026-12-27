@@ -127,7 +127,7 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] the console's search field takes a nickname or a character name; character names are searched on the realms of the selected region, and a realm that can't be read is named
   - [x] clicking a player opens a popup over them that follows them, and holds still under the mouse
   - [x] moderators and admins see the account's nickname there and a shortcut to its moderator page; players never receive the account
-  - [ ] on the VMs: needs `scripts/deploy.sh` (no database change, the data stays)
+  - [x] on the VMs since 27 Dec, 12:37
 
 ## Phase 6: People and Monsters in the Town (approved 2026-12-27)
 
@@ -154,11 +154,11 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
 - [ ] **Checkpoint G**
   - [x] full suite passes, including failover
   - [ ] you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him
-- [ ] **Task 30: Docs, then the VMs (S)** **Depends on:** 28, 29
+- [x] **Task 30: Docs, then the VMs (S)** **Depends on:** 28, 29
   - [x] SPEC (S4, Decision 11, new success criteria), README and `docs/demo_script.md` match; the demo stays under 10 minutes
   - [x] merged into `main` (you asked for it on 27 Dec, once the tests passed)
-  - [ ] I ask you before pushing and before updating the VMs
-  - [ ] on the VMs, only with your yes: `scripts/deploy.sh --seed`, which **resets all data there** and puts the new entities in
+  - [x] pushed, and the VMs updated, each with your yes
+  - [x] `scripts/deploy.sh --seed` on 27 Dec, 12:37: all data on the VMs reset. Checked there with the real client: moderator search, 30 crowd players walking around the entities, talking to a soldier, the map editor; 0 orphans. The crash test with the new version ran on the PC only
 
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
