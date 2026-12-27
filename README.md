@@ -127,7 +127,7 @@ Set these in the environment of `docker compose`, or in a file `.env` beside the
    global-standby                                  <realm>-standby  <realm>-replica
 ```
 
-- **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby.
+- **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby. If it fails, the account service promotes the standby within seconds; the game servers and the regional replicas follow. People who are playing notice nothing.
 - **Regional profile replicas:** nicknames, roles, friends, who is online, and the leaderboard, copied with logical replication.
 - **Realm primaries:** all writes of a realm. A commit waits for the synchronous standby. Moderators read from the asynchronous replica.
 - **The town** of each realm is one loop in the game server that runs in ticks, 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and tells each player what is new: positions over UDP, everything that must arrive over a WebSocket ([details](#network-traffic-during-play)). The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them.
@@ -259,7 +259,8 @@ Next steps:
 | §3.4: regional read replicas of the global data | `docker/postgres/init-global.sh`, `init-subscriber.sh` | `scripts/test_topology.sh` |
 | §3.4: static data on every realm | `tools/src/bin/patch_static.rs` | `tools/tests/seed.rs` |
 | §3.4: leaderboard sent every minute | `game-server/src/leaderboard.rs` | `game-server/tests/play.rs` |
-| §3.4: automatic realm failover | `game-server/src/failover.rs`, `scripts/fail_realm.sh`, `reset_realm.sh` | `game-server/tests/failover.rs` |
+| §3.4: automatic failover of a realm | `common/src/cluster.rs`, `game-server/src/failover.rs`, `scripts/fail_realm.sh`, `reset_realm.sh` | `game-server/tests/failover.rs` |
+| §3.4: the global standby takes over | `common/src/cluster.rs`, `account-service/src/main.rs`, `game-server/src/subscription.rs`, `scripts/fail_global.sh`, `reset_global.sh` | `tools/tests/global_failover.rs` |
 | §4.1: integrity constraints | `sql/*.sql` | `scripts/test_schema.sh` |
 | §4.1: daily encrypted backups, restoring | `common/src/backup.rs`, `game-server/src/backup.rs`, `account-service/src/backup.rs`, `client/src/screens/backups.rs`, `scripts/reset_realm.sh` | `game-server/tests/backup.rs`, `account-service/tests/backup.rs`, `scripts/test_total_loss.sh` |
 | §4.1: characters without an account | `tools/src/orphans.rs`, `orphan_check` | `tools/tests/orphan_check.rs` |
@@ -277,6 +278,8 @@ cargo run -p tools --bin orphan_check                  # characters without an a
 cargo run -p tools --bin traffic -- silverpine         # what the game server sends to one player
 scripts/fail_realm.sh silverpine                       # crash a primary; the standby takes over
 scripts/reset_realm.sh silverpine                      # rebuild the cluster, keeping its data; no saves until it is done
+scripts/fail_global.sh                                 # crash the global primary; play goes on, logging in works again after seconds
+scripts/reset_global.sh                                # rebuild the global cluster
 docker compose exec game-server-eu backup list silverpine    # the backups of a realm
 scripts/reset_realm.sh silverpine <backup id>          # rebuild it from a backup, even if all its databases are gone
 docker compose stop silverpine-standby                 # commits wait for the synchronous standby…
@@ -304,7 +307,7 @@ scripts/test_all.sh          # everything; needs the running stack
 **Not built**
 - **Encryption (§4.1):** no TLS, and the databases themselves aren't encrypted on the disk. The backups are.
 - **Restoring any moment (§4.1):** a realm can be restored to one of its backups, but not to a moment in between; that would need a continuous archive of the transaction log.
-- **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in. While only its standby is away, logging in works, but sign-ups and staff actions wait for it.
+- **A second global site:** the global standby is on the same VM as its primary. While that VM is down, nobody can log in; people who are playing play on. While only the standby is away, logging in works, but sign-ups and staff actions wait for it.
 - **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold, chatting, and making friends and guilds. Monsters can't be fought, NPCs don't move, and the ground of the town can't be edited. Guilds have no chat of their own.
 - **Chapter 5:** no GDPR data export, age rating or DDoS protection. Account deletion is an admin action.
 
@@ -312,7 +315,7 @@ scripts/test_all.sh          # everything; needs the running stack
 - **Backups stay at their site:** if the whole machine of a region is lost, its backups are lost too. A real deployment would copy them somewhere else.
 - **One physical host:** the sites are separate VMs but share a server, so latency between continents and the loss of a data centre are not measured.
 - **NA has one realm,** and there are only two regions.
-- **Failover is decided by the realm's game server alone.** If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
+- **Failover is decided by one service alone:** the realm's game server, or the account service. If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
 - **After a failover** the realm runs without a synchronous standby, and its asynchronous replica stops updating, until `reset_realm.sh` has rebuilt the cluster. Until then a second crash could lose data, and moderators see old data for that realm.
 - **Deleting an account needs every realm database and its synchronous standby.** If one is down, the deletion is refused and nothing changes.
 - **One zone:** each realm's world is a single town. In a very crowded town the traffic would still grow with the square of the players, see [Network traffic during play](#network-traffic-during-play).

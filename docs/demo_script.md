@@ -188,6 +188,28 @@ Shows best here, with Demo Hero still in Silverpine in the other client. If you 
 - **Point:** the synchronous standby had every committed change, so no XP or gold is lost, and the wolf from the world editor is still there
 - **Point:** the replica is out of date until the realm is rebuilt
 
+## Optional: the global database fails (~35 s)
+
+Shows best here, right after the realm's failover. If you show it, leave out something of about the same length.
+
+- **Do:** keep Rowan training in the town, and crash the global primary:
+
+  ```bash
+  scripts/remote.sh global fail_global.sh
+  ```
+
+- **Do:** log in with the other client: refused for a few seconds, then it works
+- **Do:** as Rowan, *World editor*, *Database cluster status*: the global group is in *failover*, and both regional copies follow the standby
+- **Do:** rebuild it:
+
+  ```bash
+  scripts/remote.sh global reset_global.sh
+  ```
+
+- **Point:** people play on, because each region checks accounts in its own copy
+- **Point:** the account service decides, with the same code as the game servers for their realms
+- **Point:** the regional copies go on from the promoted standby without a gap (PostgreSQL 17 *failover slots*)
+
 ## 11. NA region off, and account deletion (~65 s)
 
 - **Do:** shut the NA VM down (~20 s), then look at the town: Europe still plays
@@ -215,7 +237,7 @@ Shows best here, with Demo Hero still in Silverpine in the other client. If you 
 ## 12. Closing (~25 s)
 
 - **Do:** show the limitations in `README.md`
-- **Point:** designed but not built: encrypted connections, automatic failover of the global database
+- **Point:** designed but not built: encrypted connections, restoring to any moment
 
 ## If something goes wrong
 
@@ -225,6 +247,12 @@ Shows best here, with Demo Hero still in Silverpine in the other client. If you 
 
   ```bash
   scripts/remote.sh global crowd.sh silverpine --count 30
+  ```
+
+- The global database doesn't recover:
+
+  ```bash
+  scripts/remote.sh global reset_global.sh
   ```
 
 - Silverpine doesn't recover:

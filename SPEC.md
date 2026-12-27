@@ -123,6 +123,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 docker compose up -d --wait                              # whole stack, waits for healthchecks
 scripts/check_replication.sh [<service>-primary ...]     # pg_stat_replication per primary
 scripts/test_replication.sh [realm]                      # Task 1 acceptance (sync/async, read-only, commit blocks)
+scripts/fail_global.sh, scripts/reset_global.sh          # crash the global primary; rebuild the global cluster
 scripts/test_total_loss.sh [realm]                       # a realm from nothing but a backup (DESTROYS its databases first)
 scripts/test_topology.sh                                 # Task 2–3 acceptance (13 healthy, logical slots, fragments)
 docker compose down        # stop, keep data
@@ -327,12 +328,16 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
     - With 30 players trading until they are sent out, a restored realm holds exactly the rows of the backup. The other realms play on.
     - A restore that fails changes nothing. It also works on a promoted standby.
     - `scripts/test_total_loss.sh` deletes all databases of a realm and gets them back from a backup.
+17. **Global failover (Decision 15):**
+    - After a crash of the global primary, logging in and signing up work again within about 10 seconds, and somebody in a town notices nothing.
+    - What was committed right before the crash is there, also in both regional copies, and what comes after it reaches them too, without a new copy being made.
+    - Accounts can be deleted while the standby is in charge. An old primary that comes back is ignored.
+    - After `reset_global.sh` everybody is back on the primary with all data, and the whole cycle works a second time.
 
 ## Out of Scope (Deferred to V2)
 
 - **Guild chat, renaming a guild, searching for guilds, blocking players.** Friends and guilds are made by meeting in the town (Decision 13).
 - **TLS, encrypted disks and WAL archiving/PITR (§4.1).** Listed under README limitations. (Daily encrypted backups are in scope since Decision 14.)
-- **Automatic failover of the global primary (§3.4).** Only realm failover is automated; the global standby exists and can be promoted by hand.
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
 - **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region.** One VM per site stands in for a data centre; all three VMs share one physical host.
 - **GDPR data export, PEGI and DDoS protection (Chapter 5).** Mentioned in the README only.
@@ -412,3 +417,8 @@ None.
     - **Not restored:** the realm's audit log, which also records the restore, and the static game data. Characters whose account is gone by then are left out; their guilds get a new leader, as with an account deletion. Numbers of characters, guilds and so on are never used twice.
     - **When all databases of a realm are gone:** `scripts/reset_realm.sh <realm> <backup id>` builds the cluster again from a backup.
     - **Differences from Part 1:** no continuous archive of the transaction log, so not every moment can be restored, only a backup. The files are on the machine of their site.
+15. **The global database fails over like a realm (`tasks/plan.md` Phase 9, part 2).** Part 1 §3.4: "If the global primary fails, its standby takes over."
+    - **One decides:** the account service checks the global primary every 2 seconds and promotes the standby after 2 failed checks, with the same code the game servers use for their realms (`common/src/cluster.rs`). The game servers only follow. A service that has just started waits 30 seconds before it promotes a standby whose primary it has never seen, because after a power cut a primary can take longer to start than its standby.
+    - **People play on** meanwhile: the game servers check accounts in their region's copy.
+    - **The regional copies** keep their place in the stream of changes as a replication slot on the publisher. PostgreSQL 17 synchronises these *failover slots* to the standby, and `synchronized_standby_slots` keeps the copies from getting ahead of it. After a failover each game server points its region's subscription to the promoted standby, and it goes on without a gap.
+    - **Rebuilding:** `scripts/reset_global.sh`, in the same steps as `reset_realm.sh`, also from a backup. The history of changes begins anew then, so the regions copy everything again; friends and leaderboard are empty for a second or two. After a rebuild from a backup, `orphan_check --delete` removes the characters of accounts that are newer than it.
