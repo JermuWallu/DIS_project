@@ -133,10 +133,8 @@ async fn replica_is_ready(realm: &RealmHandle) -> bool {
 async fn source(realm: &RealmHandle) -> &Node {
     if replica_is_ready(realm).await {
         &realm.realm.replica
-    } else if realm.is_failed_over() {
-        &realm.realm.standby
     } else {
-        &realm.realm.primary
+        realm.primary_node()
     }
 }
 

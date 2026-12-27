@@ -249,7 +249,7 @@ async fn failover_keeps_the_realm_playable() {
         let fresh = start("eu").await;
         let blocked = fresh.state.realm("silverpine").unwrap();
         blocked.standby.close().await;
-        assert!(!game_server::failover::fail_over(&blocked).await);
+        assert!(!blocked.fail_over().await);
         assert_eq!(blocked.primary().name, "silverpine-primary");
 
         // The wolf is still there for whoever enters now, read from the promoted standby.

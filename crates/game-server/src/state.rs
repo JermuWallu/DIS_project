@@ -8,12 +8,13 @@
 //!   accounts created moments ago.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::ops::Deref;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use common::auth::{JwtKeys, Role};
 use common::backup::Vault;
+use common::cluster::Cluster;
 use common::db::connect_lazy;
 use common::error::AppError;
 use common::extract::AuthState;
@@ -116,16 +117,6 @@ impl Default for Options {
     }
 }
 
-/// The node currently acting as a realm's primary.
-#[derive(Clone)]
-pub struct PrimaryNode {
-    pub pool: PgPool,
-    /// Service name, shown to the client as the data source.
-    pub name: String,
-    /// Shows that somebody is working with the realm's data (see [`RealmHandle::idle`]).
-    _in_use: Arc<()>,
-}
-
 /// Whether players can use a realm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Gate {
@@ -141,49 +132,31 @@ pub enum Gate {
 /// synchronous standby is away. PostgreSQL itself accepts 60 (`compose.base.yml`).
 const REALM_CONNECTIONS: u32 = 40;
 
-/// Connections per node that are kept for looking at its state.
-const CHECK_CONNECTIONS: u32 = 3;
-
-/// Everything the server knows about one realm.
+/// Everything the server knows about one realm. It is used like its [`Cluster`], e.g.
+/// `realm.primary()`.
 pub struct RealmHandle {
     pub realm: Realm,
-    primary: RwLock<PrimaryNode>,
-    /// The configured primary, to switch back to after `reset_realm.sh`.
-    original: PrimaryNode,
-    /// Pool on the synchronous standby (the failover target).
-    pub standby: PgPool,
-    /// Separate pools on the configured primary and on the standby for the failover monitor and the
-    /// cluster status. When saves wait for the synchronous standby they can use up the other
-    /// pool, and a primary that is only waiting must not look dead.
-    pub check_primary: PgPool,
-    pub check_standby: PgPool,
-    /// Pool on the asynchronous replica (moderator reads, Part 1 Table 4).
+    /// Primary and synchronous standby.
+    cluster: Cluster,
+    /// Pool on the asynchronous replica (moderator reads and backups, Part 1 Table 4).
     pub replica: PgPool,
-    /// Set once the standby has been promoted.
-    failed_over: AtomicBool,
-    /// Consecutive failed health checks of the current primary.
-    pub failures: AtomicU32,
     /// The realm's 2D world.
     pub world: WorldHandle,
     /// Backups and restores, one at a time.
     pub upkeep: Arc<Upkeep>,
     gate: RwLock<Gate>,
-    /// One more reference for each piece of work with the realm's data.
-    in_use: Arc<()>,
+}
+
+impl Deref for RealmHandle {
+    type Target = Cluster;
+
+    /// The realm's databases. **Inputs:** `self`. **Output:** the cluster.
+    fn deref(&self) -> &Cluster {
+        &self.cluster
+    }
 }
 
 impl RealmHandle {
-    /// The current primary (pool + node name). Cloning a pool is cheap. Keep it as long as the work
-    /// with it lasts: a restore waits until nobody has one any more.
-    ///
-    /// **Inputs:** `self`. **Output:** the primary node.
-    pub fn primary(&self) -> PrimaryNode {
-        PrimaryNode {
-            _in_use: self.in_use.clone(),
-            ..self.primary.read().expect("primary lock").clone()
-        }
-    }
-
     /// Whether players can use the realm. **Inputs:** `self`. **Output:** the state.
     pub fn gate(&self) -> Gate {
         *self.gate.read().expect("gate")
@@ -192,70 +165,6 @@ impl RealmHandle {
     /// Opens or closes the realm. **Inputs:** `gate`. **Output:** none.
     pub(crate) fn set_gate(&self, gate: Gate) {
         *self.gate.write().expect("gate") = gate;
-    }
-
-    /// Waits until nobody works with the realm's data.
-    ///
-    /// **Inputs:** `patience`. **Output:** `false` if somebody still does after that time.
-    pub(crate) async fn idle(&self, patience: Duration) -> bool {
-        let wait = async {
-            while Arc::strong_count(&self.in_use) > 1 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
-        tokio::time::timeout(patience, wait).await.is_ok()
-    }
-
-    /// Makes the standby the realm's primary (after it was promoted).
-    ///
-    /// **Inputs:** `self`. **Output:** none.
-    pub fn switch_to_standby(&self) {
-        let node = PrimaryNode {
-            pool: self.standby.clone(),
-            name: self.realm.standby.service.clone(),
-            _in_use: Arc::default(),
-        };
-        *self.primary.write().expect("primary lock") = node;
-        self.failed_over.store(true, Ordering::SeqCst);
-    }
-
-    /// Makes the configured primary the realm's primary again (after the realm was rebuilt).
-    ///
-    /// **Inputs:** `self`. **Output:** none.
-    pub fn switch_to_original(&self) {
-        *self.primary.write().expect("primary lock") = self.original.clone();
-        self.failed_over.store(false, Ordering::SeqCst);
-        self.failures.store(0, Ordering::SeqCst);
-    }
-
-    /// The nodes that have a transaction on disk when its commit returns: the primary, and the
-    /// standby as long as it follows synchronously.
-    ///
-    /// **Inputs:** `primary` – node that ran the transaction. **Output:** their names.
-    pub fn confirming_nodes(&self, primary: &str) -> Vec<String> {
-        let mut nodes = vec![primary.to_string()];
-        if primary == self.original.name {
-            nodes.push(self.realm.standby.service.clone());
-        }
-        nodes
-    }
-
-    /// Pool on the current primary for looking at its state.
-    ///
-    /// **Inputs:** `self`. **Output:** the pool.
-    pub fn primary_checks(&self) -> &PgPool {
-        if self.is_failed_over() {
-            &self.check_standby
-        } else {
-            &self.check_primary
-        }
-    }
-
-    /// Whether the realm runs on its promoted standby.
-    ///
-    /// **Inputs:** `self`. **Output:** `true` after a failover.
-    pub fn is_failed_over(&self) -> bool {
-        self.failed_over.load(Ordering::SeqCst)
     }
 }
 
@@ -299,24 +208,17 @@ impl AppState {
             .clone();
         let mut realms = BTreeMap::new();
         for realm in &region.realms {
-            let original = PrimaryNode {
-                pool: connect_lazy(&realm.primary, REALM_CONNECTIONS)?,
-                name: realm.primary.service.clone(),
-                _in_use: Arc::default(),
-            };
             let handle = RealmHandle {
-                primary: RwLock::new(original.clone()),
-                original,
-                failures: AtomicU32::new(0),
-                standby: connect_lazy(&realm.standby, REALM_CONNECTIONS)?,
-                check_primary: connect_lazy(&realm.primary, CHECK_CONNECTIONS)?,
-                check_standby: connect_lazy(&realm.standby, CHECK_CONNECTIONS)?,
+                cluster: Cluster::new(
+                    &realm.id,
+                    &realm.primary,
+                    &realm.standby,
+                    REALM_CONNECTIONS,
+                )?,
                 replica: connect_lazy(&realm.replica, 5)?,
-                failed_over: AtomicBool::new(false),
                 world: WorldHandle::new(),
                 upkeep: Arc::default(),
                 gate: RwLock::new(Gate::Open),
-                in_use: Arc::default(),
                 realm: realm.clone(),
             };
             realms.insert(realm.id.clone(), Arc::new(handle));

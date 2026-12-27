@@ -299,8 +299,8 @@ Details: `tasks/plan.md`, Phase 9.
 
 **Part 2: Global failover**
 
-- [ ] **Task 51: One failover for realms and the global database (S)** **Verify:** the existing failover and standby tests, unchanged **Depends on:** none
-  - [ ] the code is shared, and nothing changes for the realms
+- [x] **Task 51: One failover for realms and the global database (S)** **Verify:** the existing failover and standby tests, unchanged **Depends on:** none
+  - [x] the code is shared, and nothing changes for the realms
 - [ ] **Task 52: The global standby takes over (M)** **Verify:** `account-service/tests/failover.rs` against the running stack, with both regions **Depends on:** 51
   - [ ] after a crash of the global primary, logging in, signing up, friend requests and staff actions work again within about 10 seconds, and people in the towns notice nothing
   - [ ] whatever was committed right before the crash is there, also in both regional copies; changes after it reach them too

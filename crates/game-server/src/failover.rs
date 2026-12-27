@@ -1,135 +1,22 @@
 //! Realm failover and cluster status (Part 1 §3.4, SPEC Success Criterion 4).
 //!
-//! **Monitor:** every `HEALTH_INTERVAL` the game server checks each realm primary of its region.
-//! After [`FAILS_BEFORE_PROMOTION`] failed checks in a row it promotes that realm's synchronous
-//! standby (`pg_promote`), clears `synchronous_standby_names` on it (otherwise every commit would
-//! wait for a standby that no longer exists), and sends all realm traffic there. Because the
-//! standby was synchronous, every committed transaction is already on it: no data is lost.
-//!
-//! A standby that is found already promoted always wins over the configured primary: an old
-//! primary that is started again (e.g. by `docker compose up`) is writable but on the old timeline,
-//! missing every write since the failover.
-//!
-//! The checks have connections of their own: while the *standby* is away every commit waits for it,
-//! and a primary whose other connections are all taken by waiting commits is not dead.
-//!
-//! When the realm has been rebuilt (`scripts/reset_realm.sh`: the configured primary is writable
-//! again and the standby follows it), the monitor switches back to the configured primary.
+//! **Failover:** this server watches the primaries of its region's realms and promotes a standby when
+//! its primary fails; how, is described in [`common::cluster`].
 //!
 //! **Status:** `GET /admin/cluster` reports each node's role, whether it is up, and its
 //! `sync_state` and lag from the current primary's `pg_stat_replication`.
-
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
 use common::api::{ClusterGroup, NodeStatus};
 use common::auth::Role;
+use common::cluster::{PROBE_TIMEOUT, Watch, probe};
 use common::error::AppError;
 use common::extract::AuthUser;
 use common::topology::Topology;
 use sqlx::PgPool;
 
 use crate::state::{AppState, RealmHandle};
-
-/// Failed health checks in a row before the standby is promoted.
-pub const FAILS_BEFORE_PROMOTION: u32 = 2;
-
-/// Time allowed for one health check.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// Checks a node.
-///
-/// **Inputs:** `pool`. **Output:** `Some(in_recovery)` if it answered, `None` if down or slow.
-pub async fn probe(pool: &PgPool) -> Option<bool> {
-    let q = sqlx::query_scalar::<_, bool>("SELECT pg_is_in_recovery()").fetch_one(pool);
-    match tokio::time::timeout(PROBE_TIMEOUT, q).await {
-        Ok(Ok(in_recovery)) => Some(in_recovery),
-        _ => None,
-    }
-}
-
-/// Promotes a realm's standby and switches the realm to it.
-///
-/// **Inputs:** `h` – the realm. **Output:** `true` if the realm now runs on the standby. After a
-/// `false` the monitor's next round tries again, and goes on where this one stopped.
-pub async fn fail_over(h: &RealmHandle) -> bool {
-    let realm = &h.realm.id;
-    match probe(&h.check_standby).await {
-        None => {
-            tracing::error!(%realm, "primary and standby are both down; cannot fail over");
-            return false;
-        }
-        Some(true) => {
-            tracing::warn!(%realm, standby = %h.realm.standby.service, "primary is down; promoting the standby");
-            // Another game server may promote at the same moment; the error is then harmless.
-            if let Err(e) = sqlx::query("SELECT pg_promote(true, 30)")
-                .execute(&h.standby)
-                .await
-            {
-                tracing::warn!(%realm, error = %e, "pg_promote failed; checking whether the standby was promoted anyway");
-            }
-        }
-        Some(false) => tracing::info!(%realm, "standby is already promoted"),
-    }
-    for _ in 0..60 {
-        if probe(&h.check_standby).await == Some(false) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    if probe(&h.check_standby).await != Some(false) {
-        tracing::error!(%realm, "standby did not leave recovery");
-        return false;
-    }
-    // The new primary has no synchronous standby: commit locally instead of waiting forever. Until
-    // that is set, no traffic may go there, or every save would hang.
-    for sql in [
-        "ALTER SYSTEM SET synchronous_standby_names = ''",
-        "SELECT pg_reload_conf()",
-    ] {
-        if let Err(e) = sqlx::query(sql).execute(&h.standby).await {
-            tracing::error!(%realm, error = %e, sql, "could not reconfigure the promoted standby");
-            return false;
-        }
-    }
-    h.switch_to_standby();
-    tracing::warn!(%realm, primary = %h.realm.standby.service, "failover complete");
-    true
-}
-
-/// One monitor round for one realm.
-///
-/// **Inputs:** `h`. **Output:** none; may fail over or switch back.
-pub async fn check_realm(h: &RealmHandle) {
-    if h.is_failed_over() {
-        // Rebuilt by reset_realm.sh: the configured primary is writable and the standby follows.
-        if probe(&h.check_primary).await == Some(false)
-            && probe(&h.check_standby).await == Some(true)
-        {
-            h.switch_to_original();
-            tracing::info!(realm = %h.realm.id, "realm rebuilt; back on the configured primary");
-        }
-        return;
-    }
-    // A standby that is not in recovery was promoted (by us before a restart, or by another
-    // server): it has the newest data, even if the old primary is running again.
-    if probe(&h.check_standby).await == Some(false) {
-        tracing::warn!(realm = %h.realm.id, "standby is already promoted; using it");
-        fail_over(h).await;
-        return;
-    }
-    if probe(h.primary_checks()).await == Some(false) {
-        h.failures.store(0, Ordering::SeqCst);
-        return;
-    }
-    let fails = h.failures.fetch_add(1, Ordering::SeqCst) + 1;
-    tracing::warn!(realm = %h.realm.id, fails, "realm primary health check failed");
-    if fails >= FAILS_BEFORE_PROMOTION {
-        fail_over(h).await;
-    }
-}
 
 /// Background job: checks every realm of the region every `health_interval`.
 ///
@@ -140,7 +27,7 @@ pub async fn run(st: AppState) {
     loop {
         tick.tick().await;
         for h in st.realms_in_order() {
-            check_realm(&h).await;
+            h.check(Watch::Promote).await;
         }
     }
 }
