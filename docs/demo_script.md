@@ -4,10 +4,32 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 ## Before recording
 
-- Start the VMs if they are off: `ssh r710`, then `qm start 201`, `202`, `203`
-- Reset the data (deletes everything in the VM databases): `scripts/deploy.sh --seed`
-- Fill Silverpine with players: `scripts/remote.sh global crowd.sh silverpine --count 30`
-- Open two clients: `cargo run -p client -- --account-url http://192.168.1.61:8080`
+- Start the VMs if they are off:
+
+  ```bash
+  ssh r710 qm start 201
+  ssh r710 qm start 202
+  ssh r710 qm start 203
+  ```
+
+- Reset the data (deletes everything in the VM databases):
+
+  ```bash
+  scripts/deploy.sh --seed
+  ```
+
+- Fill Silverpine with players:
+
+  ```bash
+  scripts/remote.sh global crowd.sh silverpine --count 30
+  ```
+
+- Open two clients:
+
+  ```bash
+  cargo run -p client -- --account-url http://192.168.1.61:8080
+  ```
+
 - Try the window size: standing at the campfire on the square, all three pedestals should be visible
 - Open a terminal in the repository, large font, `deploy.env` not visible
 - Build the measuring tool, so that it starts at once: `cargo build -p tools`. It logs in as Aria, so don't play Aria meanwhile
@@ -24,14 +46,24 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 ## 1. Architecture (~60 s)
 
 - **Do:** show the three architecture slides (or the architecture part of `README.md`)
-- **Do:** `scripts/remote.sh global check_replication.sh`
+- **Do:** check the replication:
+
+  ```bash
+  scripts/remote.sh global check_replication.sh
+  ```
+
 - **Point:** 13 PostgreSQL servers on three VMs: global, EU, NA
 - **Point:** synchronous standby, asynchronous regional copies
 
 ## 2. Sign-up and split account data (~35 s)
 
 - **Do:** create the account `hero@example.test` / `DemoHero`, sign in
-- **Do:** `scripts/remote.sh eu compose exec -T global-replica-eu psql -U postgres -d global -c '\dt'`
+- **Do:** list the tables in the EU copy of the global database:
+
+  ```bash
+  scripts/remote.sh eu compose exec -T global-replica-eu psql -U postgres -d global -c '\dt'
+  ```
+
 - **Point:** email and password hash stay in the global database
 - **Point:** regions only get the public profile (vertical fragment)
 
@@ -80,7 +112,12 @@ Shows best here, while Demo Hero and Kelvorn stand in the same town in two clien
 
 ## 6. Deadlock handling (~40 s)
 
-- **Do:** `scripts/remote.sh eu compose run --rm --no-deps -T game-server-eu demo_trades --unordered --trades 50`
+- **Do:** run 50 trades without the lock order:
+
+  ```bash
+  scripts/remote.sh eu compose run --rm --no-deps -T game-server-eu demo_trades --unordered --trades 50
+  ```
+
 - **Point:** normal trades lock characters in a fixed order; this run turns that off
 - **Point:** PostgreSQL detects the deadlocks, the service retries, total gold is unchanged
 
@@ -116,27 +153,62 @@ Shows best here, with Demo Hero still in Silverpine in the other client. If you 
 ## 9. The databases in the town (~50 s)
 
 - **Do:** as Rowan, enter Silverpine, train at the campfire; press C twice
-- **Do:** `scripts/remote.sh eu compose stop silverpine-standby`: saves circle the primary
-- **Do:** `scripts/remote.sh eu compose start silverpine-standby`: they all finish
+- **Do:** stop the standby; saves circle the primary:
+
+  ```bash
+  scripts/remote.sh eu compose stop silverpine-standby
+  ```
+
+- **Do:** start it again; they all finish:
+
+  ```bash
+  scripts/remote.sh eu compose start silverpine-standby
+  ```
+
 - **Point:** only admins get this view (Part 1 Table 1); each crystal is a real PostgreSQL server
 - **Point:** gold = saved on primary and standby, blue = has reached the async replica; the times shown are real, only the flight is slowed down
 - **Point:** synchronous replication: without the standby nothing counts as saved
 
 ## 10. Database failover (~60 s)
 
-- **Do:** stay in the town as Rowan and keep training: `scripts/remote.sh eu fail_realm.sh silverpine`
+- **Do:** stay in the town as Rowan and keep training:
+
+  ```bash
+  scripts/remote.sh eu fail_realm.sh silverpine
+  ```
+
 - **Do:** wait for the standby's crystal to turn into the primary (~5 s); training goes on by itself, now "primary only"
-- **Do:** `scripts/remote.sh eu reset_realm.sh silverpine` (~20 s): three crystals again. Saves turn red meanwhile: the realm refuses them while its data is copied, so none is lost
+- **Do:** rebuild the realm (~20 s): three crystals again. Saves turn red meanwhile: the realm refuses them while its data is copied, so none is lost
+
+  ```bash
+  scripts/remote.sh eu reset_realm.sh silverpine
+  ```
+
 - **Point:** people can still walk while no database answers
 - **Point:** the synchronous standby had every committed change, so no XP or gold is lost, and the wolf from the world editor is still there
 - **Point:** the replica is out of date until the realm is rebuilt
 
 ## 11. NA region off, and account deletion (~65 s)
 
-- **Do:** `ssh r710 qm shutdown 203` (~20 s), then look at the town: Europe still plays
+- **Do:** shut the NA VM down (~20 s), then look at the town: Europe still plays
+
+  ```bash
+  ssh r710 qm shutdown 203
+  ```
+
 - **Do:** *Moderator console*, delete `DemoHero`: refused after a few seconds
-- **Do:** `ssh r710 qm start 203` (~25 s), delete again: succeeds
-- **Do:** `scripts/remote.sh global compose run --rm --no-deps -T account-service orphan_check`
+- **Do:** start the NA VM (~25 s), delete again: succeeds
+
+  ```bash
+  ssh r710 qm start 203
+  ```
+
+- **Do:** check for orphaned characters:
+
+  ```bash
+  scripts/remote.sh global compose run --rm --no-deps -T account-service orphan_check
+  ```
+
 - **Point:** deletion uses two-phase commit, so every database deletes or none does
 - **Point:** no character is left without an account
 
@@ -149,8 +221,27 @@ Shows best here, with Demo Hero still in Silverpine in the other client. If you 
 
 - Running late: skip the `\dt` command (2) and stopping the standby (9)
 - Time left: friends and a guild (after 5), or in the *World editor*, give a soldier a name and the role *Towner*, then talk to him again
-- The crowd is gone or stuck: `scripts/remote.sh global crowd.sh silverpine --count 30`
-- Silverpine doesn't recover: `scripts/remote.sh eu reset_realm.sh silverpine`
+- The crowd is gone or stuck:
+
+  ```bash
+  scripts/remote.sh global crowd.sh silverpine --count 30
+  ```
+
+- Silverpine doesn't recover:
+
+  ```bash
+  scripts/remote.sh eu reset_realm.sh silverpine
+  ```
+
 - The town stays empty: the client is older than the servers, build it again (`cargo run` does it)
-- NA isn't back after a minute: `scripts/remote.sh na compose up -d --wait`
-- Data is in a mess: `scripts/deploy.sh --seed`
+- NA isn't back after a minute:
+
+  ```bash
+  scripts/remote.sh na compose up -d --wait
+  ```
+
+- Data is in a mess:
+
+  ```bash
+  scripts/deploy.sh --seed
+  ```
