@@ -1,12 +1,17 @@
 # AI usage
 
-This project is huge (even for a group project, let alone solo), so I used Claude a lot during its development. However, Claude was a supporting dev, and i was the project manager.
+This project is huge (even for a group project, let alone solo), so I used Claude a lot during its development. However, Claude was a supporting dev, and i was the project manager. As this course focuses on learning the challenges of big data intensive system, and how do design and develop a good distributed, scalable, and reliably performing system for them, I don't think my use of AI was too excessive. I could've written all this code myself, but this was more efficient. Especially for a solo.
 
 ## What I used it for
 
-- Writing and refining plans
+- Refining plans
 - Generating code
 - Other development tasks
+
+## What i did
+- All plans
+- Reviewed everything
+- Approved everything
 
 ## My responsibility
 
