@@ -198,6 +198,8 @@ pub struct WorldView {
     floats: Vec<(Instant, String)>,
     /// Texts so far; spreads them out sideways.
     floated: usize,
+    /// Where the marked player was drawn last, with the name tag.
+    marked: Option<Rect>,
     /// The realm's databases, for admins.
     pub crystals: Crystals,
 }
@@ -214,6 +216,7 @@ impl WorldView {
             said: HashMap::new(),
             floats: Vec::new(),
             floated: 0,
+            marked: None,
             crystals: Crystals::new(ctx),
         }
     }
@@ -291,6 +294,12 @@ impl WorldView {
     /// Whether a player is in the realm. **Inputs:** `id`. **Output:** `true` if so.
     pub fn is_here(&self, id: i64) -> bool {
         self.avatars.contains_key(&id)
+    }
+
+    /// Where the marked player is on the screen. **Inputs:** `self`. **Output:** the space from the
+    /// name tag to the feet, also when it lies outside the window; `None` if nobody is marked.
+    pub fn marked(&self) -> Option<Rect> {
+        self.marked
     }
 
     /// How many players are here. **Inputs:** `self`. **Output:** the count.
@@ -411,14 +420,19 @@ impl WorldView {
         }
         self.crystals
             .draw_sparks(&painter, |p| corner(p.x, p.y), tile);
+        self.marked = None;
         for (at, a) in &order {
             let colour = if a.view.character_id == self.me {
                 theme::GOLD
             } else {
                 Color32::WHITE
             };
-            let top = square(at.x, at.y).center_top() - vec2(0.0, tile * 0.3);
-            label(&painter, top, &a.view.name, 13.0, colour);
+            let place = square(at.x, at.y);
+            let top = place.center_top() - vec2(0.0, tile * 0.3);
+            let tag = label(&painter, top, &a.view.name, 13.0, colour);
+            if selected == Some(a.view.character_id) {
+                self.marked = Some(place.with_min_y(tag.min.y));
+            }
         }
         for (place, i) in self.crystals.standing() {
             self.crystals.draw_label(&painter, i, base(place));

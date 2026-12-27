@@ -67,6 +67,32 @@ async fn lookup_masks_email_and_needs_moderator() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
+/// Staff can open an account by its id, e.g. after finding one of its characters: the same card as
+/// in the nickname lookup, with the same rights.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn accounts_open_by_id() {
+    let h = start().await;
+    let (_, _, mod_token) = h.account(Role::Moderator).await;
+    let (_, _, player_token) = h.account(Role::Player).await;
+    let get = async |path: String, token| h.call(Method::GET, &path, token, None).await;
+
+    let (_, found) = get("/mod/accounts?nick=AriaStormvale".into(), Some(&mod_token)).await;
+    let aria = &found["data"][0];
+    let path = format!("/mod/accounts/{}", aria["account_id"]);
+    let (s, body) = get(path.clone(), Some(&mod_token)).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(&body["data"], aria);
+    assert_eq!(body["source"], "global-primary");
+
+    let (s, _) = get(path.clone(), Some(&player_token)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = get(path, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, _) = get("/mod/accounts/9000000000".into(), Some(&mod_token)).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
 /// Warn counts and audits; mute sets the status, reaches the regional replicas, and unmute
 /// clears it.
 #[tokio::test]

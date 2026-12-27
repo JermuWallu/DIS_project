@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{CharacterInfo, ChatMessage, ClusterGroup, PublicCharacter};
+use crate::api::{CharacterInfo, CharacterOwner, ChatMessage, ClusterGroup, PublicCharacter};
 use crate::map::Dir;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
@@ -108,6 +108,9 @@ pub enum ServerMsg {
         character: PublicCharacter,
         /// Database node it was read from.
         source: String,
+        /// Whose character it is. **Moderators and admins only.**
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<CharacterOwner>,
     },
     /// Somebody said something; it is stored in the realm database.
     Chat { message: ChatMessage },

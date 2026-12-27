@@ -62,6 +62,15 @@ pub async fn wait_for_sync_standby(
     }
 }
 
+/// Escapes `%`, `_` and `\` so user input matches literally in `LIKE`.
+///
+/// **Inputs:** `s`. **Output:** the escaped text.
+pub fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 /// Computes an md5 checksum over the static tables of a realm DB (region, realm, skill,
 /// entity_template), used to prove that every realm holds an identical copy.
 ///
@@ -78,4 +87,15 @@ pub async fn static_checksum(pool: &PgPool) -> Result<String, sqlx::Error> {
     )
     .fetch_one(pool)
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LIKE wildcards in a name are matched literally.
+    #[test]
+    fn like_escaping() {
+        assert_eq!(escape_like("Mod_Eira%"), "Mod\\_Eira\\%");
+    }
 }

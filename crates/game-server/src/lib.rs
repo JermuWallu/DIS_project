@@ -6,7 +6,8 @@
 //! - `GET /realms/{realm}/chat` – earlier realm chat (SPEC Assumption 8)
 //! - `GET /realms/{realm}/world` – WebSocket of the 2D world: walk, train, trade, chat, inspect
 //!   (SPEC S2 and Decision 10)
-//! - `GET /mod/accounts/{id}/realms` – moderator reads from the realm async replicas (S3)
+//! - `GET /mod/accounts/{id}/realms`, `GET /mod/characters?name=` – moderator reads from the realm
+//!   async replicas (S3)
 //! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
 //! - `GET /admin/cluster` – node roles, sync state and lag (Fig 4)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
@@ -47,6 +48,7 @@ pub fn app(state: AppState) -> Router {
         .route("/realms/{realm}/chat", get(chat::read_chat))
         .route("/realms/{realm}/world", get(socket::world))
         .route("/mod/accounts/{id}/realms", get(moderation::account_realms))
+        .route("/mod/characters", get(moderation::find_characters))
         .route(
             "/admin/realms/{realm}/entities",
             get(world::list).post(world::spawn),

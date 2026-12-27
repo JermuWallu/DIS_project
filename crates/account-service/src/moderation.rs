@@ -1,6 +1,7 @@
 //! Staff endpoints on the global database (SPEC S3, Assumption 4; Part 1 Fig 3, Table 1).
 //!
 //! - `GET /mod/accounts?nick=` – look up accounts by nickname; emails are masked (§4.1).
+//! - `GET /mod/accounts/{id}` – open one account, e.g. after finding one of its characters.
 //! - `POST /mod/accounts/{id}/{action}` – warn, mute, unmute, kick (also under `/admin/…`,
 //!   where ban and unban are added for admins).
 //! - `PUT /admin/accounts/{id}/role` – player ↔ moderator.
@@ -13,6 +14,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use common::api::{ModAccount, RoleChangeRequest, Sourced, StaffActionRequest};
 use common::auth::{Role, can_act_on, mask_email};
+use common::db::escape_like;
 use common::error::AppError;
 use common::extract::AuthUser;
 use serde::Deserialize;
@@ -163,15 +165,6 @@ pub struct SearchQuery {
     nick: String,
 }
 
-/// Escapes `%`, `_` and `\` so user input matches literally in `LIKE`.
-///
-/// **Inputs:** `s`. **Output:** the escaped text.
-pub fn escape_like(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 /// `GET /mod/accounts?nick=`: up to 20 accounts whose nickname starts with `nick`, exact match
 /// first. Moderator or admin only.
 ///
@@ -199,6 +192,22 @@ pub async fn search(
     Ok(Json(Sourced {
         source: st.topo.global.primary.service.clone(),
         data: rows.into_iter().map(to_mod_account).collect(),
+    }))
+}
+
+/// `GET /mod/accounts/{id}`: one account as staff see it. Moderator or admin only.
+///
+/// **Inputs:** account id; bearer token. **Output:** the account with a masked email, source node.
+/// **Errors:** 401/403; 404 unknown account.
+pub async fn open(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    user: AuthUser,
+) -> Result<Json<Sourced<ModAccount>>, AppError> {
+    user.require(Role::Moderator)?;
+    Ok(Json(Sourced {
+        source: st.topo.global.primary.service.clone(),
+        data: load_mod_account(&st.global, id).await?,
     }))
 }
 
@@ -356,11 +365,5 @@ mod tests {
             assert_eq!(a.min_role(), Role::Admin);
         }
         assert!(StaffAction::parse("explode").is_none());
-    }
-
-    /// LIKE wildcards in a nickname are matched literally.
-    #[test]
-    fn like_escaping() {
-        assert_eq!(escape_like("Mod_Eira%"), "Mod\\_Eira\\%");
     }
 }

@@ -2,7 +2,7 @@
 //! (see `crate::task`), never from the UI thread.
 
 use common::api::{
-    AccountInfo, CharacterInfo, ChatMessage, ClusterGroup, CreateCharacterRequest,
+    AccountInfo, CharacterInfo, CharacterSearch, ChatMessage, ClusterGroup, CreateCharacterRequest,
     DeleteAccountResult, EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest,
     LoginResponse, ModAccount, RealmModView, RealmStatus, RegionInfo, RegisterRequest,
     RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest, WorldEntity,
@@ -223,6 +223,25 @@ impl Api {
             &[("nick", nick)],
         )
         .map_err(|e| e.to_string())?;
+        self.get(url.as_str())
+    }
+
+    /// Opens one account as staff see it (account service, global primary).
+    ///
+    /// **Inputs:** `id`. **Output:** the account (masked email). **Errors:** 403 if not staff, 404.
+    pub fn mod_account(&self, id: i64) -> Result<Sourced<ModAccount>, String> {
+        self.get(&format!("{}/mod/accounts/{id}", self.account_url))
+    }
+
+    /// Moderator lookup by the start of a character's name, on every realm of a region (realm
+    /// replicas).
+    ///
+    /// **Inputs:** `game` – region's game server; `name`. **Output:** the characters with their
+    /// accounts. **Errors:** 403 if not staff.
+    pub fn mod_characters(&self, game: &str, name: &str) -> Result<CharacterSearch, String> {
+        let url =
+            reqwest::Url::parse_with_params(&format!("{game}/mod/characters"), &[("name", name)])
+                .map_err(|e| e.to_string())?;
         self.get(url.as_str())
     }
 

@@ -212,6 +212,33 @@ pub struct ModAccount {
     pub friends: i64,
 }
 
+/// The account behind a character. Staff see it in the town, players don't.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterOwner {
+    pub account_id: i64,
+    pub nickname: String,
+}
+
+/// A character found by its name, with the account behind it (moderator view).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CharacterMatch {
+    pub character_id: i64,
+    pub name: String,
+    pub realm_id: String,
+    pub realm_name: String,
+    pub account_id: i64,
+    pub nickname: String,
+}
+
+/// Answer to `GET /mod/characters?name=`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CharacterSearch {
+    /// Best match first.
+    pub matches: Vec<CharacterMatch>,
+    /// Names of the realms whose replica could not be read.
+    pub unavailable: Vec<String>,
+}
+
 /// Body of a staff action (`POST /mod/accounts/{id}/{action}`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StaffActionRequest {

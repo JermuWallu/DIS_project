@@ -123,6 +123,11 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
 - [x] **Task 24: The logo (S)** (chosen on 26 Dec: the pixel banner)
   - [x] on the login page, in the top bar, in the README and as the window's icon
   - [x] `scripts/install_launcher.sh` adds the client to the application menu; Wayland takes the window's icon from there
+- [x] **Task 25: Find players by character, and moderate from the town (M)** (asked for on 27 Dec) Tests: `moderation.rs` of both services, `play.rs`, client `screens/moderator.rs` and `screens/play.rs`
+  - [x] the console's search field takes a nickname or a character name; character names are searched on the realms of the selected region, and a realm that can't be read is named
+  - [x] clicking a player opens a popup over them that follows them, and holds still under the mouse
+  - [x] moderators and admins see the account's nickname there and a shortcut to its moderator page; players never receive the account
+  - [ ] on the VMs: needs `scripts/deploy.sh` (no database change, the data stays)
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 

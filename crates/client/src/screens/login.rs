@@ -242,8 +242,9 @@ mod tests {
         DEMO_EMAILS,
         tests::{temp_file, temp_file_path},
     };
+    use crate::ui_test::{self, Texts, has};
     use common::auth::Role;
-    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, Rect, Shape, vec2};
+    use eframe::egui::{Event, Modifiers};
 
     /// A login screen that keeps its emails in a file of its own.
     ///
@@ -255,61 +256,28 @@ mod tests {
         }
     }
 
-    /// Draws one frame. **Inputs:** `ctx`, `s`; `events` – what the user does.
-    /// **Output:** the texts on the screen with the centre of each.
-    fn frame(ctx: &egui::Context, s: &mut LoginScreen, events: Vec<Event>) -> Vec<(String, Pos2)> {
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
-            focused: true,
-            events,
-            ..Default::default()
-        };
+    /// Draws one frame. **Inputs:** `ctx`, `s`; `events` – what the user does. **Output:** the texts.
+    fn frame(ctx: &egui::Context, s: &mut LoginScreen, events: Vec<Event>) -> Texts {
         let (api, logo) = (Api::new("http://localhost:1"), Logo::new(ctx));
-        let mut out = ctx.run_ui(input, |ui| {
+        let mut draw = |ui: &mut egui::Ui| {
             s.show(ui, &api, &logo);
-        });
-        out.textures_delta.clear(); // nothing is painted
-        let mut texts = vec![];
-        for clipped in out.shapes {
-            let shapes = match clipped.shape {
-                Shape::Vec(v) => v,
-                one => vec![one],
-            };
-            for shape in shapes {
-                if let Shape::Text(t) = shape {
-                    texts.push((
-                        t.galley.text().to_string(),
-                        t.visual_bounding_rect().center(),
-                    ));
-                }
-            }
-        }
-        texts
+        };
+        ui_test::frame(ctx, &mut draw, events)
     }
 
-    /// Clicks on a text and lets the screen settle. **Inputs:** `ctx`, `s`; `text` – exact text.
-    /// **Output:** the texts on the screen afterwards. **Errors:** panics if it isn't there.
-    fn click(ctx: &egui::Context, s: &mut LoginScreen, text: &str) -> Vec<(String, Pos2)> {
-        let texts = frame(ctx, s, vec![]);
-        let pos = texts.iter().rfind(|(t, _)| t == text);
-        let pos = pos.unwrap_or_else(|| panic!("no {text:?} in {texts:?}")).1;
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
+    /// Clicks on a text. **Inputs:** `ctx`, `s`, `text`. **Output:** the texts afterwards.
+    fn click(ctx: &egui::Context, s: &mut LoginScreen, text: &str) -> Texts {
+        let (api, logo) = (Api::new("http://localhost:1"), Logo::new(ctx));
+        let mut draw = |ui: &mut egui::Ui| {
+            s.show(ui, &api, &logo);
         };
-        frame(ctx, s, vec![Event::PointerMoved(pos), button(true)]);
-        frame(ctx, s, vec![button(false)]);
-        frame(ctx, s, vec![]);
-        frame(ctx, s, vec![])
+        ui_test::click(ctx, &mut draw, text)
     }
 
     /// Picking an email fills it in, closes the list and moves on to the password.
     #[test]
     fn picking_an_email_leaves_only_the_password() {
         let (ctx, mut s) = (egui::Context::default(), screen("pick"));
-        let has = |texts: &[(String, Pos2)], text: &str| texts.iter().any(|(t, _)| t == text);
         let closed = frame(&ctx, &mut s, vec![]);
         assert!(!has(&closed, "rowan@woah.test"), "closed at first");
         let open = click(&ctx, &mut s, DROP_DOWN);
@@ -349,17 +317,9 @@ mod tests {
     #[test]
     fn sign_up_has_no_list() {
         let (ctx, mut s) = (egui::Context::default(), screen("signup"));
-        assert!(
-            frame(&ctx, &mut s, vec![])
-                .iter()
-                .any(|(t, _)| t == DROP_DOWN)
-        );
+        assert!(has(&frame(&ctx, &mut s, vec![]), DROP_DOWN));
         s.mode = Mode::SignUp;
-        assert!(
-            !frame(&ctx, &mut s, vec![])
-                .iter()
-                .any(|(t, _)| t == DROP_DOWN)
-        );
+        assert!(!has(&frame(&ctx, &mut s, vec![]), DROP_DOWN));
     }
 
     /// An email is remembered when its login succeeds, and not when it is refused.

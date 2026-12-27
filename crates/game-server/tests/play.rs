@@ -196,6 +196,40 @@ async fn inspect_shows_only_limited_info() {
     keys.sort();
     assert_eq!(keys, ["character_id", "guild", "name", "total_level"]);
     assert_eq!(json["character"]["total_level"], 10, "10 skills at level 1");
+    let mut keys: Vec<_> = json.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["character", "source", "type"], "not whose it is");
+}
+
+/// Moderators and admins also learn which account a character belongs to, so they can act on it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn staff_see_the_account_behind_a_character() {
+    let h = start("eu").await;
+    let (account, bob) = h.account(Role::Player).await;
+    let nick: String =
+        sqlx::query_scalar("SELECT nickname FROM account_profile WHERE account_id = $1")
+            .bind(account)
+            .fetch_one(&h.global)
+            .await
+            .unwrap();
+    let b = h.character("silverpine", &bob).await;
+    let _bob_in = h.enter("silverpine", &bob, b);
+    for role in [Role::Moderator, Role::Admin] {
+        let (_, token) = h.account(role).await;
+        let id = h.character("silverpine", &token).await;
+        let staff = h.enter("silverpine", &token, id);
+        staff.wait_player(b, |_| true);
+        staff.send(ClientMsg::Inspect { character_id: b });
+        let msg = staff.wait(|m| matches!(m, ServerMsg::Inspected { .. }));
+        let json = serde_json::to_value(&msg).unwrap();
+        assert_eq!(
+            json["owner"],
+            json!({"account_id": account, "nickname": nick}),
+            "{role:?}"
+        );
+        assert_eq!(json["character"]["character_id"], b);
+    }
 }
 
 /// Lock order and pause for the concurrency test.

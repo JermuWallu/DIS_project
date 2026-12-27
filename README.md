@@ -52,7 +52,7 @@ Sign in, pick a realm and choose *Enter World*.
 | W A S D | walk |
 | E | train, on a plate with golden corners; again to stop |
 | Enter | chat |
-| click a player | inspect or give gold |
+| click a player | see level and guild, or give gold; staff also see the account and can open its moderator page |
 | C | admins: show or hide the databases |
 
 Fill the town with players that walk, train and trade by themselves, then write "give me money" in the chat:
@@ -126,7 +126,7 @@ Every function has a comment that describes its inputs and outputs; `scripts/che
 | §2.1, Table 1, §4.2: roles and rights | `common/src/auth.rs`, `common/src/extract.rs` | `account-service/tests/moderation.rs`, `admin.rs` |
 | Fig 1: login | `account-service/src/lib.rs`, `client/src/screens/login.rs` | `account-service/tests/api.rs` |
 | Fig 2: region and realm selection | `game-server/src/realms.rs`, `social.rs`, `client/src/screens/realm_select.rs` | `game-server/tests/realms.rs` |
-| §2.1: players see limited info about others | `game-server/src/realms.rs` (`public_character`) | `game-server/tests/play.rs` |
+| §2.1: players see limited info about others | `game-server/src/realms.rs` (`public_character`), `client/src/screens/play.rs` | `game-server/tests/play.rs` |
 | Fig 3: moderator console | `account-service/src/moderation.rs`, `game-server/src/moderation.rs`, `client/src/screens/moderator.rs` | `moderation.rs` tests of both services |
 | Fig 4: administrator console | `game-server/src/world.rs`, `failover.rs`, `client/src/screens/admin.rs` | `game-server/tests/admin.rs` |
 | Table 1: only admins see the database status | `game-server/src/socket.rs`, `saves.rs`, `client/src/crystals.rs`, `sparks.rs` | `game-server/tests/tick_world.rs` |

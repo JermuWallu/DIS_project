@@ -1,19 +1,21 @@
 //! In-world screen (SPEC S2, Decision 10): the 2D town, with the character sheet and the realm
-//! chat beside it. Clicking another player opens a card to inspect or trade.
+//! chat beside it. Clicking another player opens a popup over them: who it is, and trading. Staff
+//! also see the account behind the character there, with a shortcut to its moderator page.
 //!
 //! Everything a player does goes through the world connection as an input; the server answers
 //! after the realm primary has committed it. The badges show which node that was.
 
 use std::time::{Duration, Instant};
 
-use common::api::{CharacterInfo, ChatMessage, PublicCharacter, Sourced};
+use common::api::{CharacterInfo, CharacterOwner, ChatMessage, PublicCharacter, Sourced};
 use common::game::{MAX_LEVEL, xp_for_level};
 use common::static_data::skill;
 use common::world_client::WorldConn;
 use common::world_msg::{ClientMsg, SaveKind, ServerMsg};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Pos2, Rect, RichText, Vec2, pos2};
 
 use crate::api::Api;
+use crate::screens::moderator::PlayerRef;
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
 use crate::theme;
@@ -29,12 +31,160 @@ const PANEL: f32 = 380.0;
 /// together can arrive in any order, so the last one doesn't always carry the final gold.
 const SETTLE: Duration = Duration::from_millis(400);
 
-/// The card of the player who was clicked.
+/// Space between a player and the popup, and between the popup and the edge of the town.
+const POPUP_GAP: f32 = 6.0;
+
+/// The popup over the player who was clicked.
 struct PlayerCard {
     id: i64,
+    /// Gold to give.
     amount: i64,
-    /// Filled in after *Inspect*.
+    /// Filled in when the server has answered.
     details: Option<PublicCharacter>,
+    /// Whose character it is; the server tells only staff.
+    owner: Option<CharacterOwner>,
+    /// Where the popup is; `None` until its size is known.
+    rect: Option<Rect>,
+}
+
+/// What was clicked in the popup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardAction {
+    Close,
+    /// Give the amount that is set.
+    Trade,
+    /// Open the moderator page of this account.
+    Moderate(i64),
+}
+
+impl PlayerCard {
+    /// Opens the popup of a player. **Inputs:** `id`. **Output:** the popup, details still missing.
+    fn new(id: i64) -> PlayerCard {
+        PlayerCard {
+            id,
+            amount: 10,
+            details: None,
+            owner: None,
+            rect: None,
+        }
+    }
+
+    /// Where to draw the popup: over the player, wherever they walk. It holds still while the
+    /// pointer is on it, or its buttons could not be clicked.
+    ///
+    /// **Inputs:** `player` – where they are on the screen; `town` – space there is; `pointer`.
+    /// **Output:** the top left corner.
+    fn place(&self, player: Rect, town: Rect, pointer: Option<Pos2>) -> Pos2 {
+        match self.rect {
+            Some(rect) if pointer.is_some_and(|p| rect.contains(p)) => rect.min,
+            rect => popup_place(player, rect.map_or(Vec2::ZERO, |r| r.size()), town),
+        }
+    }
+
+    /// Draws the popup over a player.
+    ///
+    /// **Inputs:** `ctx`; `player` – where they are on the screen; `town` – space there is; `name`,
+    /// `gold` – as in [`PlayerCard::show`]. **Output:** what was clicked, if anything.
+    fn popup(
+        &mut self,
+        ctx: &egui::Context,
+        player: Rect,
+        town: Rect,
+        name: &str,
+        gold: i64,
+    ) -> Option<CardAction> {
+        let corner = self.place(player, town, ctx.pointer_hover_pos());
+        let expected = self.rect.map_or(Vec2::ZERO, |r| r.size());
+        let mut action = None;
+        let area = egui::Area::new(egui::Id::unique("player card"))
+            .fixed_pos(corner)
+            // The first frame is invisible and only finds out how large the popup is.
+            .sizing_pass(self.rect.is_none())
+            .show(ctx, |ui| {
+                theme::card(ui, |ui| action = self.show(ui, name, gold));
+            });
+        let drawn = area.response.rect;
+        let resized = (drawn.size() - expected).abs().max_elem() >= 1.0;
+        // Placed for another size, it may be under the pointer by accident and must not stay there.
+        self.rect = Some(if resized {
+            Rect::from_min_size(popup_place(player, drawn.size(), town), drawn.size())
+        } else {
+            drawn
+        });
+        action
+    }
+
+    /// Draws what is in the popup.
+    ///
+    /// **Inputs:** `ui`; `name` – of the player; `gold` – the own gold.
+    /// **Output:** what was clicked, if anything.
+    fn show(&mut self, ui: &mut egui::Ui, name: &str, gold: i64) -> Option<CardAction> {
+        let mut action = None;
+        // Room for the longest character name and nickname side by side.
+        ui.set_width(if self.owner.is_some() { 330.0 } else { 230.0 });
+        ui.horizontal(|ui| {
+            ui.label(theme::section(name));
+            if let Some(owner) = &self.owner {
+                ui.label(RichText::new(&owner.nickname).color(theme::BADGE))
+                    .on_hover_text("Account");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("✖").clicked() {
+                    action = Some(CardAction::Close);
+                }
+            });
+        });
+        ui.label(match &self.details {
+            Some(d) => {
+                let guild = d.guild.as_deref().unwrap_or("no guild");
+                format!("Level {} · {guild}", d.total_level)
+            }
+            None => "…".into(),
+        });
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.amount)
+                    .range(1..=gold.max(1))
+                    .suffix(" gold"),
+            );
+            let trade = ui.button("Trade").on_hover_text("Give this much gold");
+            if trade.clicked() {
+                action = Some(CardAction::Trade);
+            }
+            if let Some(owner) = &self.owner {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(MODERATE).clicked() {
+                        action = Some(CardAction::Moderate(owner.account_id));
+                    }
+                });
+            }
+        });
+        action
+    }
+}
+
+/// The shortcut in the popup that staff get.
+const MODERATE: &str = "🛡 Moderator page";
+
+/// Where a popup goes: above a player, or below where there is no room, and always inside the town.
+///
+/// **Inputs:** `player`; `size` – of the popup; `town` – space there is.
+/// **Output:** the popup's top left corner.
+fn popup_place(player: Rect, size: Vec2, town: Rect) -> Pos2 {
+    let room = town.shrink(POPUP_GAP);
+    let above = player.top() - POPUP_GAP - size.y;
+    let y = if above >= room.top() {
+        above
+    } else {
+        player.bottom() + POPUP_GAP
+    };
+    let x = player.center().x - size.x / 2.0;
+    // `min` before `max`: a window smaller than the popup shows its top left corner.
+    pos2(
+        x.min(room.right() - size.x).max(room.left()),
+        y.min(room.bottom() - size.y).max(room.top()),
+    )
 }
 
 /// State of the play screen.
@@ -219,11 +369,14 @@ impl PlayScreen {
                 self.source = source;
                 self.reload_at = Some(Instant::now() + SETTLE);
             }
-            ServerMsg::Inspected { character, .. } => {
+            ServerMsg::Inspected {
+                character, owner, ..
+            } => {
                 if let Some(card) = &mut self.card
                     && card.id == character.character_id
                 {
                     card.details = Some(character);
+                    card.owner = owner;
                 }
             }
             ServerMsg::Chat { message } => {
@@ -262,8 +415,8 @@ impl PlayScreen {
 
     /// Draws the screen.
     ///
-    /// **Inputs:** `ui`, `api`. **Output:** none.
-    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) {
+    /// **Inputs:** `ui`, `api`. **Output:** the player whose moderator page was asked for, if any.
+    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) -> Option<PlayerRef> {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, api);
         self.play(&ctx, api);
@@ -272,92 +425,58 @@ impl PlayScreen {
             .resizable(false)
             .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(12.0))
             .show(ui, |ui| self.side(ui));
-        egui::CentralPanel::no_frame().show(ui, |ui| self.town(ui));
+        let town = egui::CentralPanel::no_frame().show(ui, |ui| self.town(ui));
+        town.inner
     }
 
-    /// Draws the town, the card of the clicked player, and a notice when the connection is down.
+    /// Draws the town, the popup of the clicked player, and a notice when the connection is down.
     ///
-    /// **Inputs:** `ui`. **Output:** none.
-    fn town(&mut self, ui: &mut egui::Ui) {
+    /// **Inputs:** `ui`. **Output:** the player whose moderator page was asked for, if any.
+    fn town(&mut self, ui: &mut egui::Ui) -> Option<PlayerRef> {
         let selected = self.card.as_ref().map(|c| c.id);
         if let Some(clicked) = self.view.show(ui, selected) {
-            self.card = clicked.map(|id| PlayerCard {
-                id,
-                amount: 10,
-                details: None,
-            });
+            self.card = clicked.map(PlayerCard::new);
+            if let Some(character_id) = clicked {
+                self.conn.send(ClientMsg::Inspect { character_id });
+            }
         }
-        self.player_card(ui);
+        let moderate = self.player_card(ui);
         let notice = match &self.closed {
             Some(reason) => format!("{reason} (choose Realms to enter again)"),
             None if !self.conn.online() => "Connecting to the realm…".to_string(),
-            None => return,
+            None => return moderate,
         };
         let middle = ui.min_rect().center();
         label(ui.painter(), middle, &notice, 20.0, theme::AMBER);
+        moderate
     }
 
-    /// Draws the card of the clicked player: inspect and trade.
+    /// Draws the popup over the clicked player and does what was clicked in it.
     ///
-    /// **Inputs:** `ui`. **Output:** none.
-    fn player_card(&mut self, ui: &mut egui::Ui) {
-        // The card closes when the player leaves the realm.
+    /// **Inputs:** `ui`. **Output:** the player whose moderator page was asked for, if any.
+    fn player_card(&mut self, ui: &mut egui::Ui) -> Option<PlayerRef> {
+        // It closes when the player leaves the realm.
         self.card = self.card.take().filter(|c| self.view.is_here(c.id));
-        let Some(card) = &mut self.card else { return };
-        let mut close = false;
-        let corner = ui.min_rect().left_top() + egui::vec2(12.0, 12.0);
-        egui::Area::new(egui::Id::unique("player card"))
-            .fixed_pos(corner)
-            .show(ui.ctx(), |ui| {
-                theme::card(ui, |ui| {
-                    ui.set_width(230.0);
-                    ui.horizontal(|ui| {
-                        ui.label(theme::section(&self.view.name_of(card.id)));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui.button("✖").clicked();
-                        });
-                    });
-                    match &card.details {
-                        Some(d) => {
-                            ui.label(format!("Total level {}", d.total_level));
-                            ui.label(
-                                d.guild
-                                    .as_deref()
-                                    .map_or("No guild".into(), |g| format!("Guild: {g}")),
-                            );
-                        }
-                        None => {
-                            if ui.button("Inspect").clicked() {
-                                self.conn.send(ClientMsg::Inspect {
-                                    character_id: card.id,
-                                });
-                            }
-                        }
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        let most = self.world.character.gold.max(1);
-                        ui.add(
-                            egui::DragValue::new(&mut card.amount)
-                                .range(1..=most)
-                                .suffix(" gold"),
-                        );
-                        if ui
-                            .button("Trade")
-                            .on_hover_text("Give this much gold")
-                            .clicked()
-                        {
-                            self.conn.send(ClientMsg::Trade {
-                                to: card.id,
-                                amount: card.amount,
-                            });
-                        }
-                    });
+        let card = self.card.as_mut()?;
+        // Not drawn yet in the frame of the click.
+        let player = self.view.marked()?;
+        let (name, gold) = (self.view.name_of(card.id), self.world.character.gold);
+        match card.popup(ui.ctx(), player, ui.min_rect(), &name, gold)? {
+            CardAction::Close => self.card = None,
+            CardAction::Trade => self.conn.send(ClientMsg::Trade {
+                to: card.id,
+                amount: card.amount,
+            }),
+            CardAction::Moderate(account_id) => {
+                return Some(PlayerRef {
+                    region: self.world.region.clone(),
+                    realm_id: self.world.realm_id.clone(),
+                    character_id: card.id,
+                    account_id,
                 });
-            });
-        if close {
-            self.card = None;
+            }
         }
+        None
     }
 
     /// Draws the panel beside the town: character, skills and chat.
@@ -491,5 +610,117 @@ impl PlayScreen {
                 self.conn.send(ClientMsg::Chat { body });
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_test::{click, frame, has};
+    use eframe::egui::{Event, vec2};
+
+    /// The popup of a player the server has described. **Inputs:** none. **Output:** the popup.
+    fn card() -> PlayerCard {
+        PlayerCard {
+            details: Some(PublicCharacter {
+                character_id: 7,
+                name: "Aria".into(),
+                guild: Some("Dawnguard".into()),
+                total_level: 42,
+            }),
+            ..PlayerCard::new(7)
+        }
+    }
+
+    /// Everybody sees level and guild. The account and the shortcut appear only when the server
+    /// has sent the account, which it does for staff.
+    #[test]
+    fn only_staff_get_the_account_and_the_shortcut() {
+        let ctx = egui::Context::default();
+        let mut card = card();
+        let mut clicked = None;
+        let texts = frame(
+            &ctx,
+            &mut |ui| {
+                card.show(ui, "Aria", 100);
+            },
+            vec![],
+        );
+        assert!(has(&texts, "Aria") && has(&texts, "Level 42 · Dawnguard"));
+        assert!(!has(&texts, MODERATE));
+
+        card.owner = Some(CharacterOwner {
+            account_id: 3,
+            nickname: "AriaStormvale".into(),
+        });
+        let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+        let texts = frame(&ctx, &mut draw, vec![]);
+        assert!(has(&texts, "AriaStormvale"));
+        click(&ctx, &mut draw, MODERATE);
+        assert_eq!(clicked, Some(CardAction::Moderate(3)));
+    }
+
+    /// The popup sits above the player, below at the upper edge, and never leaves the town.
+    #[test]
+    fn popup_stays_with_the_player_and_in_the_town() {
+        let town = Rect::from_min_size(pos2(0.0, 30.0), vec2(900.0, 700.0));
+        let size = vec2(200.0, 100.0);
+        let player = |x, y| Rect::from_min_size(pos2(x, y), vec2(48.0, 64.0));
+        assert_eq!(
+            popup_place(player(400.0, 300.0), size, town),
+            pos2(324.0, 194.0)
+        );
+        assert_eq!(
+            popup_place(player(400.0, 40.0), size, town),
+            pos2(324.0, 110.0)
+        );
+        // Also when the player has walked out of the window.
+        for (x, y) in [(0.0, 300.0), (880.0, 300.0), (-500.0, -500.0), (2e3, 2e3)] {
+            let popup = Rect::from_min_size(popup_place(player(x, y), size, town), size);
+            assert!(town.contains_rect(popup), "{x}, {y}: {popup:?}");
+        }
+    }
+
+    /// Every popup opens above its player, also the second one, when the pointer is still on the
+    /// player who was clicked, and when it grows because the server tells whose character it is.
+    #[test]
+    fn every_popup_opens_above_its_player() {
+        let ctx = egui::Context::default();
+        let town = Rect::from_min_size(pos2(0.0, 30.0), vec2(900.0, 700.0));
+        for x in [300.0, 850.0] {
+            let player = Rect::from_min_size(pos2(x, 400.0), vec2(48.0, 64.0));
+            let mut card = PlayerCard::new(7);
+            let pointer = Event::PointerMoved(player.center() + vec2(4.0, -20.0));
+            for owner in [None, Some("Aria"), Some("AriaStormvale")] {
+                card.owner = owner.map(|nickname| CharacterOwner {
+                    account_id: 3,
+                    nickname: nickname.into(),
+                });
+                for _ in 0..3 {
+                    let mut draw = |ui: &mut egui::Ui| {
+                        card.popup(ui.ctx(), player, town, "Aria", 100);
+                    };
+                    frame(&ctx, &mut draw, vec![pointer.clone()]);
+                }
+                let rect = card.rect.unwrap();
+                assert!(town.contains_rect(rect), "{x} {owner:?}: {rect:?}");
+                assert_eq!(rect.bottom(), player.top() - POPUP_GAP, "{x} {owner:?}");
+            }
+        }
+    }
+
+    /// The popup follows a walking player, but not while the pointer is on it.
+    #[test]
+    fn popup_holds_still_under_the_pointer() {
+        let town = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        let player = Rect::from_min_size(pos2(400.0, 300.0), vec2(48.0, 64.0));
+        let mut card = card();
+        let first = card.place(player, town, None);
+        card.rect = Some(Rect::from_min_size(first, vec2(200.0, 100.0)));
+        let walked = player.translate(vec2(96.0, 0.0));
+        let on_it = card.rect.unwrap().center();
+        assert_eq!(card.place(walked, town, Some(on_it)), first);
+        let follows = card.place(walked, town, Some(pos2(5.0, 5.0)));
+        assert_eq!(follows.x, 420.0);
     }
 }

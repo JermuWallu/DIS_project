@@ -35,7 +35,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 |---|---|---|---|
 | S1 | Sign up, then log in (Fig 1) | `account_login` on the global primary | `account_login` + `account_profile` (new account, one transaction), `audit_log` (sign-up and each login attempt) |
 | S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`; `leaderboard_entry` through the push |
-| S3 | Moderator looks up a player, reads their characters, activity and chat, and warns, mutes or kicks them (Fig 3) | regional profile replica, realm async replica | `account_profile.status`, `audit_log` |
+| S3 | Moderator looks up a player by nickname or character name, or clicks them in the town, reads their characters, activity and chat, and warns, mutes or kicks them (Fig 3) | regional profile replica, realm async replica | `account_profile.status`, `audit_log` |
 | S4 | Admin spawns, edits or deletes world entities, bans an account, changes a role, deletes an account with 2PC, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
 
 ## Assumptions (correct any of these before approving)
@@ -45,7 +45,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
    - *walk*: one tile per tick, on tiles that can be entered
    - *train*: on a skill's training tile, a session every 2 s adds XP, which can raise the level, and grants some gold
    - *trade*: a one-way gold transfer to another player in the town (no two-sided trade window)
-   - *inspect*: another player's name, guild and total level
+   - *inspect*: another player's name, guild and total level (staff also see the account)
    - *realm chat*: a message to everyone on that realm (see 8 below)
 2. **Topology:** 2 regions; for the demo each region runs on its own VM (Decision 8):
    - EU: **Silverpine** and **Ironhollow**
@@ -287,6 +287,7 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
    - A kicked player's old token is rejected.
    - Every staff action writes an audit row.
    - Moderators only see masked emails.
+   - Moderators and admins see which account a character in the town belongs to; players never receive it.
 8. **M2:** scenarios S1–S4 work end to end in the egui client, against the stack on the VMs. The video shows sign-up and login briefly.
 9. **M4/M5:** every function in `crates/` and every script has an inputs/outputs comment, and clippy is clean. The README lists every library used and references any complete function adapted from elsewhere.
 10. **Realm chat:** a message posted on Silverpine shows up in a second client on Silverpine within ~1 s and never on Ironhollow; chat works again after a Silverpine failover; a moderator sees the message from the async replica.
@@ -335,7 +336,7 @@ None.
     - **Ticks:** each realm has one loop that takes the players' inputs, applies the rules and sends updates, 5 times a second. The server decides everything; clients send only inputs, never positions or amounts.
     - **Rules:** some tiles can't be entered; training is only possible on that skill's tile; players don't block each other.
     - **Databases:** the tick never waits for one. XP, gold and chat are shown only after the realm primary has committed them. Positions live in memory and are saved every 10 s.
-    - **Inspect** shows another player's name, guild and total level only (Part 1 §2.1: "limited info").
+    - **Inspect:** clicking a player opens a popup over them with their name, guild and total level only (Part 1 §2.1: "limited info"). Moderators and admins also get the account's nickname and a shortcut to its page in the moderator console (Part 1 Fig 3); the server sends the account to nobody else.
     - **Connection:** one WebSocket per player, `GET /realms/:realm/world`. The first message carries the token and the character. The account is checked again every 5 s, and a mute at every chat message.
     - **Admin layer:** the database view inside the town is sent only to admins (Part 1 Table 1: "view database status"). Three crystals show the state of the realm's primary, standby and replica. Every training session, trade and chat message is a spark: gold to the primary and the standby once committed, blue to the replica when `pg_stat_replication` shows it arrived, circling while it waits, red if it failed. The events are real; only the animation is slowed down. C hides it all.
     - **Crowd:** `crowd` logs in seeded players over the normal API; "give me money" in the chat makes all of them trade with the speaker.

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::auth::Role;
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{start, unique};
 
 /// The view of one realm in a moderator response.
@@ -56,6 +56,82 @@ async fn moderator_reads_come_from_the_realm_replicas() {
         .get(&format!("/mod/accounts/{aria}/realms"), &aria_token)
         .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+/// Moderators find a player by the name of a character, on every realm of the region: the exact
+/// name first, read from the async replicas, with the account behind it. Players get 403.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn characters_are_found_by_name() {
+    let h = start("eu").await;
+    let (_, mod_token) = h.account(Role::Moderator).await;
+    let (player, token) = h.account(Role::Player).await;
+    let nick: String =
+        sqlx::query_scalar("SELECT nickname FROM account_profile WHERE account_id = $1")
+            .bind(player)
+            .fetch_one(&h.global)
+            .await
+            .unwrap();
+    // The short name is a prefix of the long one, which sorts first by realm.
+    let short = unique("Fi", 16);
+    let long = format!("{short} II");
+    let mut ids = Vec::new();
+    for (realm, name) in [("silverpine", &long), ("ironhollow", &short)] {
+        let path = format!("/realms/{realm}/characters");
+        let (s, body) = h.post(&path, &token, json!({"name": name})).await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        ids.push(body["data"]["character_id"].clone());
+    }
+
+    let path = format!("/mod/characters?name={}", short.to_uppercase());
+    let mut body = Value::Null;
+    for _ in 0..40 {
+        body = h.get(&path, &mod_token).await.1;
+        if body["matches"].as_array().is_some_and(|m| m.len() == 2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let hit = |id: &Value, name: &str, realm: &str, realm_name: &str| {
+        json!({
+            "character_id": id, "name": name, "realm_id": realm, "realm_name": realm_name,
+            "account_id": player, "nickname": nick,
+        })
+    };
+    let expected = json!({
+        "matches": [
+            hit(&ids[1], &short, "ironhollow", "Ironhollow"),
+            hit(&ids[0], &long, "silverpine", "Silverpine"),
+        ],
+        "unavailable": [],
+    });
+    assert_eq!(body, expected);
+
+    for (query, token, status) in [
+        (&short[..], &token, StatusCode::FORBIDDEN),
+        ("%20", &mod_token, StatusCode::BAD_REQUEST),
+    ] {
+        let (s, _) = h.get(&format!("/mod/characters?name={query}"), token).await;
+        assert_eq!(s, status, "{query:?}");
+    }
+    // A wildcard is an ordinary character, and no name contains one.
+    let (_, body) = h.get("/mod/characters?name=%25", &mod_token).await;
+    assert_eq!(body["matches"], json!([]));
+}
+
+/// While the replica of one realm can't be read, the others are still searched, and the answer
+/// says which realm is missing.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn character_search_names_the_realms_it_could_not_read() {
+    let h = start("eu").await;
+    let (_, mod_token) = h.account(Role::Moderator).await;
+    h.state.realm("ironhollow").unwrap().replica.close().await;
+    let (s, body) = h.get("/mod/characters?name=Aria", &mod_token).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(body["unavailable"], json!(["Ironhollow"]));
+    assert_eq!(body["matches"][0]["name"], "Aria");
+    assert_eq!(body["matches"][0]["nickname"], "AriaStormvale");
 }
 
 /// A chat message reaches the moderator's view through the async replica.

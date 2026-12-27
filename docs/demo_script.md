@@ -45,11 +45,11 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Do:** Demo Hero enters Silverpine: walk with WASD, walk into a tree, press E at the campfire
 - **Do:** press E somewhere else: refused ("there is nothing to do here")
 - **Do:** Enter, write `give me money`: 30 players pay at once
-- **Do:** click somebody: *Inspect*, then give 100 gold
+- **Do:** click somebody: a popup shows who it is; give 100 gold
 - **Point:** clients send only key presses; the server decides everything, 5 times a second
 - **Point:** XP and gold show only after the realm's primary has committed them
 - **Point:** 30 transactions change the same row at once, and each one counts exactly once
-- **Point:** *Inspect* shows only name, guild and level: Part 1 allows limited info
+- **Point:** the popup shows only name, guild and level: Part 1 allows limited info
 
 ## 5. Deadlock handling (~30 s)
 
@@ -59,9 +59,11 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 ## 6. Moderator tools (~55 s)
 
-- **Do:** sign in as Eira, *Moderator console*, search for `DemoHero`
+- **Do:** sign in as Eira, *Moderator console*, search for `Demo Hero` (the character; the nickname `DemoHero` works too)
 - **Do:** write a reason and mute; then try to chat as Demo Hero: refused at once
 - **Point:** the email is masked
+- **Point:** nicknames are in the global database, characters in their realm's: the search asks both
+- **Instead of searching:** enter Silverpine as Eira, click the player, *Moderator page*; only staff see the account there
 - **Point:** characters, activity and chat are read from the async replica, so the game isn't slowed down
 
 ## 7. The databases in the town (~75 s)

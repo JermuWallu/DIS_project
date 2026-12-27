@@ -18,4 +18,6 @@ pub mod sparks;
 pub mod sprites;
 pub mod task;
 pub mod theme;
+#[cfg(test)]
+mod ui_test;
 pub mod world_view;

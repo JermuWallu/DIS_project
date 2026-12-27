@@ -123,7 +123,17 @@ impl eframe::App for WoahApp {
         }
         // The town fills the window; every other screen is a page that can scroll.
         if let Screen::Play(play) = &mut self.screen {
-            play.show(ui, &self.api);
+            if let Some(player) = play.show(ui, &self.api)
+                && let Some(acc) = &self.account
+            {
+                self.screen = Screen::Moderator(Box::new(ModeratorScreen::for_player(
+                    &ctx,
+                    &self.api,
+                    acc.account_id,
+                    acc.role,
+                    player,
+                )));
+            }
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| {

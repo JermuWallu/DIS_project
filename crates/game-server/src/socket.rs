@@ -9,7 +9,7 @@
 //!
 //! Admins also get the state of the realm's databases ([`ServerMsg::Cluster`]) and the progress of
 //! every save ([`ServerMsg::Save`]), and nobody else does. While no admin is here, it isn't even
-//! read.
+//! read. Moderators and admins who inspect a player also learn which account it belongs to.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -24,11 +24,13 @@ use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
 use common::world_msg::{ClientMsg, SaveKind, ServerMsg, TICK_MS};
+use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::chat::store_chat;
 use crate::failover::realm_group;
+use crate::moderation::character_owner;
 use crate::play::{Trade, TradeMode, trade_with_retry, train};
 use crate::realms::{load_characters, public_character};
 use crate::saves::Save;
@@ -79,8 +81,8 @@ pub(crate) struct Conn {
     /// Tells connections of the same character apart.
     id: u64,
     out: mpsc::Sender<Outgoing>,
-    /// May see the databases.
-    admin: bool,
+    /// Admins may see the databases; staff see whose a character is.
+    role: Role,
 }
 
 /// What connection tasks and database jobs send to the loop.
@@ -157,7 +159,7 @@ impl Default for WorldHandle {
 pub fn start_worlds(st: &AppState) {
     for realm in st.realms_in_order() {
         if let Some(inbox) = realm.world.inbox.lock().expect("world inbox").take() {
-            tokio::spawn(run_world(realm.clone(), inbox));
+            tokio::spawn(run_world(realm.clone(), st.profile_replica.clone(), inbox));
             tokio::spawn(watch_databases(st.clone(), realm.clone()));
         }
     }
@@ -190,8 +192,9 @@ async fn watch_databases(st: AppState, realm: Arc<RealmHandle>) {
 
 /// The loop of one realm's world.
 ///
-/// **Inputs:** `realm`; `inbox` – events from the connections. **Output:** never returns.
-async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
+/// **Inputs:** `realm`; `profiles` – the region's profile replica; `inbox` – events from the
+/// connections. **Output:** never returns.
+async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::Receiver<Event>) {
     let (saver, positions) = mpsc::unbounded_channel();
     tokio::spawn(save_positions(realm.clone(), positions));
     let mut world = World::new(town());
@@ -206,7 +209,7 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
         while let Ok(event) = inbox.try_recv() {
             inputs.extend(accept(&mut conns, event));
         }
-        let admins = conns.values().filter(|c| c.admin).count();
+        let admins = conns.values().filter(|c| c.role == Role::Admin).count();
         realm.world.admins.store(admins, Ordering::Relaxed);
         for effect in world.tick(inputs) {
             match effect {
@@ -231,7 +234,10 @@ async fn run_world(realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
                     tokio::spawn(run_trade(realm.clone(), from, to, amount));
                 }
                 Effect::Inspect { by, id } => {
-                    tokio::spawn(run_inspect(realm.clone(), by, id));
+                    // Only staff may know whose character it is.
+                    let staff = conns.get(&by).is_some_and(|c| c.role >= Role::Moderator);
+                    let profiles = staff.then(|| profiles.clone());
+                    tokio::spawn(run_inspect(realm.clone(), profiles, by, id));
                 }
                 Effect::StoreChat(id, body) => {
                     tokio::spawn(run_chat(realm.clone(), id, body));
@@ -265,7 +271,7 @@ fn tell(conns: &HashMap<i64, Conn>, id: i64, msg: &ServerMsg) {
 /// **Inputs:** `conns`, `msg`. **Output:** none.
 fn tell_admins(conns: &HashMap<i64, Conn>, msg: &ServerMsg) {
     let msg = Outgoing::new(msg);
-    for c in conns.values().filter(|c| c.admin) {
+    for c in conns.values().filter(|c| c.role == Role::Admin) {
         let _ = c.out.try_send(msg.clone());
     }
 }
@@ -350,15 +356,25 @@ async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
     save.follow().await;
 }
 
-/// Reads another player's public details and sends them.
+/// Reads another player's public details, for staff also the account, and sends them.
 ///
-/// **Inputs:** `realm`; `by` – who asks; `id` – whom about. **Output:** none.
-async fn run_inspect(realm: Arc<RealmHandle>, by: i64, id: i64) {
+/// **Inputs:** `realm`; `profiles` – the region's profile replica if a staff member asks, else
+/// `None`; `by` – who asks; `id` – whom about. **Output:** none.
+async fn run_inspect(realm: Arc<RealmHandle>, profiles: Option<PgPool>, by: i64, id: i64) {
     let primary = realm.primary();
-    let msg = match public_character(&primary.pool, id).await {
-        Ok(character) => ServerMsg::Inspected {
+    let read = async {
+        let character = public_character(&primary.pool, id).await?;
+        let owner = match &profiles {
+            Some(profiles) => Some(character_owner(&primary.pool, profiles, id).await?),
+            None => None,
+        };
+        Ok::<_, AppError>((character, owner))
+    };
+    let msg = match read.await {
+        Ok((character, owner)) => ServerMsg::Inspected {
             character,
             source: primary.name,
+            owner,
         },
         Err(e) => ServerMsg::Notice { text: explain(&e) },
     };
@@ -621,7 +637,7 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
         conn: Conn {
             id: conn,
             out,
-            admin: role == Role::Admin,
+            role,
         },
         welcome,
     };

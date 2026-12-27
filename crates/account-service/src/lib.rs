@@ -6,8 +6,8 @@
 //! - `POST /login` – checks the Argon2 hash, returns a JWT (S1, Fig 1)
 //! - `GET /me` – the caller's profile
 //! - `GET /regions` – regions, realms and game-server ports for the client
-//! - `GET /mod/accounts?nick=`, `POST /mod/accounts/{id}/{action}` – moderator lookup and
-//!   warn/mute/unmute/kick (S3, Fig 3; see [`moderation`])
+//! - `GET /mod/accounts?nick=`, `GET /mod/accounts/{id}`, `POST /mod/accounts/{id}/{action}` –
+//!   moderator lookup and warn/mute/unmute/kick (S3, Fig 3; see [`moderation`])
 //! - `POST /admin/accounts/{id}/ban|unban`, `PUT /admin/accounts/{id}/role`,
 //!   `DELETE /admin/accounts/{id}` – admin actions; deletion uses two-phase commit ([`delete`])
 
@@ -78,6 +78,7 @@ pub fn app(state: AppState) -> Router {
         .route("/me", get(me))
         .route("/regions", get(regions))
         .route("/mod/accounts", get(moderation::search))
+        .route("/mod/accounts/{id}", get(moderation::open))
         .route("/mod/accounts/{id}/{action}", post(moderation::act))
         .route("/admin/accounts/{id}", delete(delete::delete))
         .route("/admin/accounts/{id}/role", put(moderation::change_role))
