@@ -2,7 +2,8 @@
 # Deploys the prototype to the three demo VMs, one site per VM. Run it again to redeploy.
 #   1. builds the Rust image on this machine and prepares the VMs (Docker, firewall);
 #   2. copies the image, compose files, scripts and SQL, and writes each VM's /opt/woah/.env;
-#   3. starts the global site first, then EU and NA, and copies the static data to every realm.
+#   3. starts the global site first, then EU and NA, and copies the static data to every realm;
+#   4. deletes what the build and earlier deployments left on the disks, here and on the VMs.
 #
 # Input:  deploy.env; the VMs from create_vms.sh. `--seed` also (re)creates the mock data, which
 #         DELETES everything in the databases on the VMs. Needed on the first deployment.
@@ -59,4 +60,10 @@ vm global "$run patch_static"
 if [ $seed -eq 1 ]; then vm global "$run seed --reset"; fi
 
 for s in "${SITES[@]}"; do vm "$s" /opt/woah/scripts/check_replication.sh; done
+
+# Only this project's images that no longer have a name (see the label in docker/rust.Dockerfile).
+clean="docker image prune -f --filter label=project=woah"
+for s in "${SITES[@]}"; do vm "$s" "$clean" >/dev/null; done
+$clean >/dev/null
+rm -f .deploy/image.tar.gz
 echo "deployed; client: cargo run -p client -- --account-url http://${GLOBAL_IP}:8080"

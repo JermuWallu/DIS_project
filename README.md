@@ -29,6 +29,8 @@ cargo run -p tools --bin seed -- --reset              # mock data (deletes exist
 cargo run -p client -- --account-url http://localhost:8080
 ```
 
+A rebuild leaves the previous image behind without a name. `docker image prune --filter label=project=woah` deletes these and nothing else; `scripts/deploy.sh` does it by itself.
+
 `scripts/install_launcher.sh [account service URL]` adds the client to the desktop's application menu, with its icon (Linux).
 
 `docker compose down` stops everything and keeps the data; `docker compose down -v` also deletes it.

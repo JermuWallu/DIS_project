@@ -175,15 +175,16 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
 
 Details: `tasks/plan.md`, Phase 7.
 
-- [ ] **Task 33: The full disk: clean up, and stop it from filling again (S)** **Verify:** two builds in a row with a changed source file; compare free space and leftovers before and after; the containers still start **Depends on:** none. The other tasks don't wait for your steps as long as 5 GB are free after my part
-  - [ ] **Smaller builds:** in `docker/rust.Dockerfile`, compiling, copying the programs and deleting the compile folder become one step. A leftover is then about 50 MB instead of 1 GB, with the old and the new builder
-  - [ ] **Cleaning up after itself:** the image and its steps get a label, and `deploy.sh` deletes unnamed images with that label after each deployment, here and on the VMs. It also deletes the packed image it copied
-  - [ ] **Cleaned now:** the 36 leftovers here and the 12 on the VMs. I check each one's build history first, so only images of this project go. Nothing with a name and none of your other projects is touched
+- [x] **Task 33: The full disk: clean up, and stop it from filling again (S)** **Verify:** two builds in a row with a changed source file; compare free space and leftovers before and after; the containers still start **Depends on:** none. The other tasks don't wait for your steps as long as 5 GB are free after my part
+  - [x] **Smaller builds:** in `docker/rust.Dockerfile`, compiling, copying the programs and deleting the compile folder become one step. A leftover is then about 50 MB instead of 1 GB, with the old and the new builder
+  - [x] **Cleaning up after itself:** the image and its steps get a label, and `deploy.sh` deletes unnamed images with that label after each deployment, here and on the VMs. It also deletes the packed image it copied
+  - [x] **Cleaned now:** the 36 leftovers here and the 12 on the VMs. I check each one's build history first, so only images of this project go. Nothing with a name and none of your other projects is touched
   - [ ] **Steps for you,** because they need your password. I send them as a short list with what each one does:
     - install `docker-buildx`
     - delete old package versions (2.7 GB if the last two are kept) and let a timer do it from now on
     - show the snapshots, then delete the old ones and keep fewer
     - later, when nothing depends on Docker running: move Docker's files out of the snapshots
+  - Result on 27 Dec: 3.4 GB free before, 27 GB after. The leftovers took far more room than Docker showed. A second build with changed code now costs 45 MB, and the cleanup returns it
 - [ ] **Task 34: Small packets: only changes since the confirmed tick, names once (M)** **Verify:** unit tests for packets and tick rules; client tests for adding, moving and removing; `game-server/tests/tick_world.rs`, `chat.rs`, `play.rs`; `tools/tests/crowd.rs` **Depends on:** none (33 comes first because you asked for it)
   - [ ] a newcomer gets all names and all players at once; after that only who changed, came or left. A second window and a reconnect get the full picture again
   - [ ] standing still costs nothing once the last change is confirmed
