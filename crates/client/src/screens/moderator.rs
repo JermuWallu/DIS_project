@@ -267,6 +267,11 @@ impl ModeratorScreen {
         self.selected = None;
         self.account_source = source;
         let id = acc.account_id;
+        if self.account.as_ref().is_none_or(|a| a.account_id != id) {
+            // What was typed and ticked was meant for the account before.
+            self.reason.clear();
+            self.confirm_delete = false;
+        }
         self.account = Some(acc);
         if let Some(region) = self.regions.get(self.region) {
             let (a, game) = (api.clone(), api.game_url(region));
@@ -1023,5 +1028,39 @@ mod tests {
             until(&ctx, &mut s, |s| !s.undecided);
             assert_eq!(s.message, Some((true, expected.to_string())));
         }
+    }
+
+    /// The tick that arms the delete button, and the reason, count for one account only.
+    #[test]
+    fn another_account_starts_with_a_clean_slate() {
+        let ctx = egui::Context::default();
+        let api = Api::new("http://localhost:1");
+        let mut s = ModeratorScreen::new(&ctx, &api, 1, Role::Admin);
+        s.open(&ctx, &api, account(2, "Arlo"), "global-primary".into());
+        (s.confirm_delete, s.reason) = (true, "spamming".into());
+        // The same account again, e.g. in another region.
+        s.open(&ctx, &api, account(2, "Arlo"), "global-primary".into());
+        assert_eq!((s.confirm_delete, s.reason.as_str()), (true, "spamming"));
+        s.open(&ctx, &api, account(3, "Aria"), "global-primary".into());
+        assert_eq!((s.confirm_delete, s.reason.as_str()), (false, ""));
+    }
+
+    /// Choosing another region reads the open account's characters there.
+    #[test]
+    fn another_region_shows_its_characters() {
+        let ctx = egui::Context::default();
+        let api = Api::new("http://localhost:1");
+        let mut s = ModeratorScreen::new(&ctx, &api, 1, Role::Moderator);
+        until(&ctx, &mut s, |s| s.t_regions.is_none());
+        s.regions = vec![region("eu"), region("na")];
+        s.open(&ctx, &api, account(2, "Arlo"), "global-primary".into());
+        s.t_realms = done(&ctx, vec![view("silverpine", &[20])]);
+        until(&ctx, &mut s, |s| s.t_realms.is_none());
+        assert_eq!(s.realms.len(), 1);
+        let mut draw = |ui: &mut egui::Ui| s.show(ui, &api);
+        click(&ctx, &mut draw, "Region: EU");
+        click(&ctx, &mut draw, "NA");
+        assert_eq!(s.region_name(), "NA");
+        assert!(s.realms.is_empty(), "Silverpine is not in this region");
     }
 }

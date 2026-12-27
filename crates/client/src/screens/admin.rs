@@ -59,6 +59,21 @@ impl Form {
         }
     }
 
+    /// Follows a change that somebody else has made, except where something was typed here.
+    ///
+    /// **Inputs:** `old`, `new` – the entity's values before and after. **Output:** none.
+    fn follow(&mut self, old: Form, new: Form) {
+        for (mine, old, new) in [
+            (&mut self.name, old.name, new.name),
+            (&mut self.level, old.level, new.level),
+            (&mut self.npc_role, old.npc_role, new.npc_role),
+        ] {
+            if *mine == old {
+                *mine = new;
+            }
+        }
+    }
+
     /// The level as a number. **Inputs:** `self`. **Output:** it. **Errors:** the text to show.
     fn level(&self) -> Result<i32, String> {
         let level = self.level.trim().parse().ok();
@@ -100,6 +115,14 @@ impl Form {
     }
 }
 
+/// A change the server has made.
+struct Done {
+    /// What to tell the admin.
+    text: String,
+    /// The form has done its work. After a drag it stays open, with what was typed.
+    close: bool,
+}
+
 /// An entity as the map draws it. **Inputs:** `e`. **Output:** the view.
 fn view(e: &WorldEntity) -> EntityView {
     EntityView {
@@ -128,7 +151,9 @@ pub struct AdminScreen {
     t_regions: Option<Task<Vec<RegionInfo>>>,
     t_realms: Option<Task<Vec<RealmStatus>>>,
     t_list: Option<Task<Sourced<Vec<WorldEntity>>>>,
-    t_change: Option<Task<String>>,
+    t_change: Option<Task<Done>>,
+    /// The entity that was dragged last and the tile it came from, until the server has agreed.
+    dragged: Option<(i64, (i32, i32))>,
     cluster: Vec<ClusterGroup>,
     cluster_error: Option<String>,
     last_cluster: Option<Instant>,
@@ -159,6 +184,7 @@ impl AdminScreen {
             t_realms: None,
             t_list: None,
             t_change: None,
+            dragged: None,
             cluster: Vec::new(),
             cluster_error: None,
             last_cluster: None,
@@ -195,16 +221,62 @@ impl AdminScreen {
         }
     }
 
-    /// Shows the entities the server sent. The form is closed if its entity is gone.
+    /// Shows the entities the server sent. An open form follows its entity, or is closed if that
+    /// is gone.
     ///
     /// **Inputs:** `list`. **Output:** none.
     fn take_over(&mut self, list: Sourced<Vec<WorldEntity>>) {
-        if let Subject::Existing(id) = self.subject
-            && list.data.iter().all(|e| e.entity_id != id)
-        {
-            self.subject = Subject::Nothing;
+        if let Subject::Existing(id) = self.subject {
+            let new = list.data.iter().find(|e| e.entity_id == id);
+            match (self.entity(id).map(Form::of_entity), new) {
+                (Some(old), Some(new)) => self.form.follow(old, Form::of_entity(new)),
+                (_, None) => self.subject = Subject::Nothing,
+                (None, Some(_)) => {}
+            }
         }
         self.entities = Some(list);
+    }
+
+    /// Switches to another region. **Inputs:** `ctx`, `api`, `region` – its index. **Output:** none.
+    fn choose_region(&mut self, ctx: &egui::Context, api: &Api, region: usize) {
+        self.region = region;
+        self.realms.clear();
+        self.leave_town();
+        self.load_realms(ctx, api);
+    }
+
+    /// Forgets everything about the town on the map. Entity numbers are used again in every realm,
+    /// so nothing that is still on its way may be taken for the next town.
+    ///
+    /// **Inputs:** `self`. **Output:** none.
+    fn leave_town(&mut self) {
+        self.t_list = None;
+        self.entities = None;
+        self.dragged = None;
+        self.subject = Subject::Nothing;
+    }
+
+    /// Puts an entity on another tile and asks the server to agree.
+    ///
+    /// **Inputs:** `ctx`, `api`, `id`, `place`. **Output:** none.
+    fn move_entity(&mut self, ctx: &egui::Context, api: &Api, id: i64, place: (i32, i32)) {
+        self.dragged = self.put(id, place).map(|from| (id, from));
+        let req = EditEntityRequest {
+            place: Some(place),
+            ..Default::default()
+        };
+        self.change(ctx, api, id, req);
+    }
+
+    /// Moves an entity on the map only.
+    ///
+    /// **Inputs:** `id`, `place`. **Output:** the tile it was on, if it is there.
+    fn put(&mut self, id: i64, place: (i32, i32)) -> Option<(i32, i32)> {
+        let all = &mut self.entities.as_mut()?.data;
+        let e = all.iter_mut().find(|e| e.entity_id == id)?;
+        let from = (e.x, e.y);
+        (e.x, e.y) = place;
+        Some(from)
     }
 
     /// Collects finished requests.
@@ -261,13 +333,20 @@ impl AdminScreen {
         ctx.request_repaint_after(POLL);
         if let Some(r) = take(&mut self.t_change) {
             match r {
-                Ok(msg) => {
-                    self.message = Some((false, msg));
-                    self.subject = Subject::Nothing;
+                Ok(done) => {
+                    self.message = Some((false, done.text));
+                    if done.close {
+                        self.subject = Subject::Nothing;
+                    }
                 }
-                Err(e) => self.message = Some((true, e)),
+                Err(e) => {
+                    self.message = Some((true, e));
+                    if let Some((id, from)) = self.dragged {
+                        self.put(id, from);
+                    }
+                }
             }
-            // Also after a refusal: it puts back what was dragged.
+            self.dragged = None;
             self.load_entities(ctx, api);
         }
     }
@@ -323,15 +402,10 @@ impl AdminScreen {
             });
         });
         if region != self.region {
-            self.region = region;
-            self.realms.clear();
-            self.entities = None;
-            self.subject = Subject::Nothing;
-            self.load_realms(&ctx, api);
+            self.choose_region(&ctx, api, region);
         } else if realm != self.realm {
             self.realm = realm;
-            self.entities = None;
-            self.subject = Subject::Nothing;
+            self.leave_town();
             self.load_entities(&ctx, api);
         }
         ui.add_space(6.0);
@@ -432,21 +506,7 @@ impl AdminScreen {
                 self.subject = Subject::New(tile);
             }
             Some(MapAction::Move(id, place)) if self.t_change.is_none() => {
-                // It stays where it was dropped until the server has answered.
-                let all = self.entities.iter_mut().flat_map(|l| &mut l.data);
-                for e in all.filter(|e| e.entity_id == id) {
-                    (e.x, e.y) = place;
-                }
-                let place = Some(place);
-                self.change(
-                    ctx,
-                    api,
-                    id,
-                    EditEntityRequest {
-                        place,
-                        ..Default::default()
-                    },
-                );
+                self.move_entity(ctx, api, id, place);
             }
             _ => {}
         }
@@ -471,7 +531,10 @@ impl AdminScreen {
                 } else {
                     format!("{} changed", e.data.name)
                 };
-                Ok(format!("{what} · saved on {}", e.source))
+                Ok(Done {
+                    text: format!("{what} · saved on {}", e.source),
+                    close: req.place.is_none(),
+                })
             }));
         }
     }
@@ -542,7 +605,10 @@ impl AdminScreen {
                         let a = api.clone();
                         self.t_change = Some(Task::spawn(ctx, move || {
                             let e = a.spawn_entity(&game, &realm, &req)?;
-                            Ok(format!("{} placed · saved on {}", e.data.name, e.source))
+                            Ok(Done {
+                                text: format!("{} placed · saved on {}", e.data.name, e.source),
+                                close: true,
+                            })
                         }));
                     }
                     Err(why) => self.message = Some((true, why)),
@@ -590,7 +656,10 @@ impl AdminScreen {
                 let (a, id, name) = (api.clone(), e.entity_id, e.name.clone());
                 self.t_change = Some(Task::spawn(ctx, move || {
                     a.delete_entity(&game, &realm, id)?;
-                    Ok(format!("{name} deleted"))
+                    Ok(Done {
+                        text: format!("{name} deleted"),
+                        close: true,
+                    })
                 }));
             }
         });
@@ -772,5 +841,96 @@ mod tests {
         assert_eq!(s.subject, Subject::Existing(1));
         s.take_over(list(vec![entity(2, 1, "Fang")]));
         assert_eq!(s.subject, Subject::Nothing);
+    }
+
+    /// A list from the server. **Inputs:** `data`. **Output:** the list.
+    fn list(data: Vec<WorldEntity>) -> Sourced<Vec<WorldEntity>> {
+        Sourced {
+            source: "silverpine-primary".into(),
+            data,
+        }
+    }
+
+    /// Another admin renames an NPC while its form is open: the form shows the new name, and
+    /// saving another field doesn't bring the old one back. What was typed here stays.
+    #[test]
+    fn changes_by_others_are_not_undone() {
+        let ctx = egui::Context::default();
+        let mut s = editing(&ctx, vec![entity(1, 14, "Old Hobb")], 1);
+        s.form.npc_role = "towner".into();
+        s.take_over(list(vec![entity(1, 14, "Runa")]));
+        assert_eq!(s.form.name, "Runa");
+        let sent = s.form.edit(s.entity(1).unwrap()).unwrap().unwrap();
+        let expected = EditEntityRequest {
+            npc_role: Some("towner".into()),
+            ..Default::default()
+        };
+        assert_eq!(sent, expected);
+
+        s.form.name = "Mine".into();
+        s.take_over(list(vec![entity(1, 14, "Theirs")]));
+        assert_eq!(s.form.name, "Mine");
+    }
+
+    /// Waits for the answer to a change. **Inputs:** `ctx`, `s`; `answer`. **Output:** none.
+    fn answer(ctx: &egui::Context, s: &mut AdminScreen, answer: Result<Done, String>) {
+        let api = Api::new("http://localhost:1");
+        s.t_change = Some(Task::spawn(ctx, move || answer));
+        while s.t_change.is_some() {
+            s.poll(ctx, &api);
+        }
+    }
+
+    /// Dragging an entity leaves its form open with what was typed; saving or deleting closes it.
+    #[test]
+    fn a_drag_keeps_the_form() {
+        let ctx = egui::Context::default();
+        for (close, subject) in [(false, Subject::Existing(1)), (true, Subject::Nothing)] {
+            let mut s = editing(&ctx, vec![entity(1, 14, "Old Hobb")], 1);
+            s.form.name = "Runa".into();
+            let done = Done {
+                text: "done".into(),
+                close,
+            };
+            answer(&ctx, &mut s, Ok(done));
+            assert_eq!(s.subject, subject);
+            assert_eq!(s.form.name, "Runa");
+        }
+    }
+
+    /// A refused drag puts the entity back and says why.
+    #[test]
+    fn a_refused_drag_is_put_back() {
+        let ctx = egui::Context::default();
+        let api = Api::new("http://localhost:1");
+        let mut s = editing(&ctx, vec![entity(1, 14, "Old Hobb")], 1);
+        s.move_entity(&ctx, &api, 1, (20, 16));
+        assert_eq!((s.entity(1).unwrap().x, s.entity(1).unwrap().y), (20, 16));
+        let why = "400 – nothing can be placed at 20, 16";
+        answer(&ctx, &mut s, Err(why.into()));
+        assert_eq!((s.entity(1).unwrap().x, s.entity(1).unwrap().y), (10, 12));
+        assert_eq!(s.message, Some((true, why.to_string())));
+    }
+
+    /// Entities of the region that was left don't appear in the new one, however late they come.
+    #[test]
+    fn a_late_list_of_another_region_is_ignored() {
+        let ctx = egui::Context::default();
+        let api = Api::new("http://localhost:1");
+        let mut s = AdminScreen::new(&ctx, &api);
+        let region = |id: &str| RegionInfo {
+            id: id.into(),
+            name: id.to_uppercase(),
+            game_server_port: 1,
+            game_server_host: None,
+            realms: vec![],
+        };
+        s.t_regions = None;
+        s.regions = vec![region("eu"), region("na")];
+        s.t_list = Some(Task::spawn(&ctx, || Ok(list(vec![]))));
+        s.choose_region(&ctx, &api, 1);
+        std::thread::sleep(Duration::from_millis(100));
+        s.poll(&ctx, &api);
+        assert!(s.entities.is_none());
     }
 }
