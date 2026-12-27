@@ -110,7 +110,7 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] your own actions show the databases that confirmed them and the measured time
   - [x] stopping only the standby makes sparks hang, and they land when it is back
 - [x] **Task 22: Docs and final deploy (M)** **Depends on:** 19, and 20–21 if done in time
-  - [x] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
+  - [x] SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_notes.md` match the new game; the demo stays under 10 minutes
   - [x] the final version runs on the VMs; NA-off, Silverpine failover and account deletion re-checked there
     - 30 players and an admin in the town: a tick every 200 ms (at most 206), 531 of 531 saves reached all three databases
     - primary killed during "give me money": 3 payments stored, 27 refused, no gold lost or created; standby in charge after ~5 s; rebuild ~20 s, 614 of 614 confirmed sessions still there
@@ -155,7 +155,7 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] full suite passes, including failover
   - [ ] you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him
 - [x] **Task 30: Docs, then the VMs (S)** **Depends on:** 28, 29
-  - [x] SPEC (S4, Decision 11, new success criteria), README and `docs/demo_script.md` match; the demo stays under 10 minutes
+  - [x] SPEC (S4, Decision 11, new success criteria), README and `docs/demo_notes.md` match; the demo stays under 10 minutes
   - [x] merged into `main` (you asked for it on 27 Dec, once the tests passed)
   - [x] pushed, and the VMs updated, each with your yes
   - [x] `scripts/deploy.sh --seed` on 27 Dec, 12:37: all data on the VMs reset. Checked there with the real client: moderator search, 30 crowd players walking around the entities, talking to a soldier, the map editor; 0 orphans. The crash test with the new version ran on the PC only
@@ -169,7 +169,7 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] on the VMs since 27 Dec, 19:12
 - [x] **Task 32: Network traffic, documented and measured (S)** (asked for on 27 Dec, after the feedback on Part 1) **Verify:** unit tests of `tools/src/traffic.rs`, `tools/tests/crowd.rs`
   - [x] `traffic` shows what the game server sends to one player; its numbers agree with the kernel's byte counter
-  - [x] a chapter in the README and a section in `docs/demo_script.md`: what happens now, what it costs, what isn't solved
+  - [x] a chapter in the README and a section in `docs/demo_notes.md`: what happens now, what it costs, what isn't solved
   - [x] found and fixed: the crowd stopped for good when all of its players happened to stand still in the same tick
 ## Phase 7: The Full Disk, Positions over UDP, then the Final Video (approved 2026-12-27)
 
@@ -205,7 +205,7 @@ Details: `tasks/plan.md`, Phase 7.
 - [x] **Task 37: Measure again, and update the docs (S)** **Verify:** the same measurement as today, 60 s for each size **Depends on:** 35, 36
   - [x] the game server logs the bytes it sends; its total and `traffic` fit together
   - [x] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
-  - [x] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
+  - [x] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_notes.md` sections 4 and 5; `tasks/todo.md`
   - Result with 31 players: 143 bytes a second to each instead of 12,966, and 5 kB/s from the server instead of 402. The byte count also showed that training results repeated the whole character; now they hold only what has changed
 - [x] **Checkpoint H: ready for the VMs**
   - [x] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
@@ -250,7 +250,7 @@ Details: `tasks/plan.md`, Phase 8.
 - [x] **Task 44: Docs (S)** **Depends on:** 41, 43
   - [x] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
   - [x] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
-  - [x] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
+  - [x] `docs/demo_notes.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
 - [x] **Checkpoint J: ready**
   - [x] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
   - [x] a guild founded before a crash of Silverpine is still there after the failover and after the rebuild
@@ -347,6 +347,6 @@ Details: `tasks/plan.md`, Phase 9.
 ## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [x] `docs/demo_script.md` (planned 9 min 45 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
+  - [x] `docs/demo_notes.md` (planned 9 min 45 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
   - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle

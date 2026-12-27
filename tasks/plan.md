@@ -170,7 +170,7 @@ Every task's definition of done:
 12. **Docs and demo:**
     - `orphan_check` (§4.1)
     - README: setup, demo logins, architecture → containers, Part 1 traceability table, limitations (replica timeline after failover), library references and credit for any adapted code (Moodle: not plagiarised)
-    - `docs/demo_script.md` for the video (you record it)
+    - `docs/demo_notes.md` for the video (you record it)
 
 **Schedule:**
 
@@ -352,7 +352,7 @@ Work happens on a branch `world-2d`. Each task is one commit, test first, with c
 - **Depends on:** 20. **First thing to cut.**
 
 #### Task 22: Docs and final deploy (M)
-- SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_script.md` match the new game; the demo stays under 10 minutes
+- SPEC (world rules, WebSockets, `tungstenite`), README and `docs/demo_notes.md` match the new game; the demo stays under 10 minutes
 - the final version runs on the VMs; NA-off, Silverpine failover and account deletion re-checked there
 - I ask you before merging to `main` and before pushing
 - **Depends on:** 19, and 20–21 if done in time
@@ -474,7 +474,7 @@ One commit each, test first, with clippy, fmt, `check_docs.sh` and the full suit
 - you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him
 
 #### Task 30: Docs, then the VMs (S)
-- SPEC (S4, Decision 10, new success criterion), README and `docs/demo_script.md` match; the demo stays under 10 minutes
+- SPEC (S4, Decision 10, new success criterion), README and `docs/demo_notes.md` match; the demo stays under 10 minutes
 - I ask you before merging to `main`, before pushing, and before updating the VMs
 - on the VMs, only with your yes: `scripts/deploy.sh --seed`, which **resets all data there** and puts the new entities in
 - **Depends on:** 28, 29
@@ -644,7 +644,7 @@ Still over the WebSocket, so that the rules are proven before the transport chan
 #### Task 37: Measure again, and update the docs (S)
 - [ ] the game server logs the bytes it sends; its total and `traffic` fit together
 - [ ] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
-- [ ] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
+- [ ] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_notes.md` sections 4 and 5; `tasks/todo.md`
 - **Verify:** the same measurement as today, 60 s for each size
 - **Depends on:** 35, 36
 
@@ -860,7 +860,7 @@ One commit each, test first, on the branch `friends-and-guilds`. clippy, fmt and
 #### Task 44: Docs (S)
 - [ ] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
 - [ ] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
-- [ ] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
+- [ ] `docs/demo_notes.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
 - **Depends on:** 41, 43
 
 #### Checkpoint J: ready

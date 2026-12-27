@@ -176,7 +176,7 @@ docker/postgres/           init + follower entrypoint scripts
 docker/rust.Dockerfile     image for all Rust services
 scripts/                   check/test/failover/reset/deploy shell scripts
 tasks/                     plan.md, todo.md
-docs/demo_script.md        notes for the video
+docs/demo_notes.md         notes for the video
 README.md                  setup, logins, architecture → containers, Part 1 traceability, limitations
 ```
 
@@ -226,7 +226,7 @@ pub async fn trade_gold(pool: &PgPool, from: i64, to: i64, amount: i64) -> Resul
 | Unit | pure logic: the town's map and tick rules, how sparks and crystals behave, JWT round trip and tamper, role ordering and gates, sign-up validation, email masking, lock ordering, topology parsing, XP → level | `#[cfg(test)]` in each crate | `cargo test --workspace` |
 | Integration | real behaviour against the running stack: sign-up and login cases, cross-realm isolation, gold conservation over 200 concurrent trades, deadlock retry, 403s, 2PC rollback, the world connection, 30 players at once, failover | `crates/*/tests/*.rs`, `#[ignore]` | `cargo test --workspace -- --ignored` |
 | Infrastructure acceptance | replication states, read-only followers, blocking sync commit, container health, logical slots, fragment placement | `scripts/test_*.sh` | run directly; exit 0 = pass |
-| Manual | egui screens against the mock-ups, the whole demo flow | `docs/demo_script.md` | click through before each checkpoint |
+| Manual | egui screens against the mock-ups, the whole demo flow | `docs/demo_notes.md` | click through before each checkpoint |
 
 - Write a failing test first, then the code (TDD).
 - No coverage percentage is targeted. Instead, every acceptance bullet in `tasks/todo.md` has an automated test or script, except the egui visuals, which are checked by hand.
@@ -301,7 +301,7 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 9. **M4/M5:** every function in `crates/` and every script has an inputs/outputs comment, and clippy is clean. The README lists every library used and references any complete function adapted from elsewhere.
 10. **Realm chat:** a message posted on Silverpine shows up in a second client on Silverpine within ~1 s and never on Ironhollow; chat works again after a Silverpine failover; a moderator sees the message from the async replica.
 11. **Scalability:** stopping `game-server-na`, or shutting down the whole `woah-na` VM, doesn't affect EU play or login; NA comes back when it's started again, and its profile replica catches up.
-12. **Docs:** the README has setup, demo logins, an architecture → containers map, a Part 1 traceability table (section → file/test), a chapter on the network traffic during play with measurements, limitations and library references. `docs/demo_script.md` exists and fits in 10 minutes.
+12. **Docs:** the README has setup, demo logins, an architecture → containers map, a Part 1 traceability table (section → file/test), a chapter on the network traffic during play with measurements, limitations and library references. `docs/demo_notes.md` exists and fits in 10 minutes.
 13. **2D town:**
     - Two players in one realm see each other walk; other realms don't. A blocked tile, training on the wrong tile and somebody else's character are refused.
     - With 30 players and all of them trading with one player at once, every trade is applied exactly once, the total gold is unchanged, and ticks stay at 200 ms.

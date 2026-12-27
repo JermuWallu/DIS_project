@@ -15,7 +15,7 @@ A working prototype of the distributed database designed in Part 1 for LUT cours
 - **Front end:** a desktop client (egui) with the four screens from Part 1 and a small 2D town for every realm, where players walk, train, trade, chat, make friends and run guilds. Most panels show which database they were read from.
 - **For admins, the town shows the databases at work:** each database node is a crystal, and every save flies through them as a spark.
 
-The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the demo notes in [`docs/demo_script.md`](docs/demo_script.md).
+The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the demo notes in [`docs/demo_notes.md`](docs/demo_notes.md).
 
 ## Run it on one machine
 

@@ -2,9 +2,11 @@
 
 Features in recording order. **Do** is what to click or run, **Point** is what to mention. The times are for the finished video (9 min 45 s): cut or speed up the waiting in 5, 10 and 11.
 
-## Before recording
+## Suggested setup
 
-- Start the VMs if they are off:
+None of this is required; it is one way to get a lively town for the demo.
+
+- If the VMs are off, you can start them with:
 
   ```bash
   ssh r710 qm start 201
@@ -12,28 +14,28 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
   ssh r710 qm start 203
   ```
 
-- Reset the data (deletes everything in the VM databases):
+- For a clean start, you could reset the data (this deletes everything in the VM databases):
 
   ```bash
   scripts/deploy.sh --seed
   ```
 
-- Fill Silverpine with players:
+- To fill Silverpine with players, you could run:
 
   ```bash
   scripts/remote.sh global crowd.sh silverpine --count 30
   ```
 
-- Open two clients:
+- Two open clients are handy, for example:
 
   ```bash
   cargo run -p client -- --account-url http://192.168.1.61:8080
   ```
 
-- Try the window size: standing at the campfire on the square, all three pedestals should be visible
-- Open a terminal in the repository, large font, `deploy.env` not visible
-- Build the measuring tool, so that it starts at once: `cargo build -p tools`. It logs in as Aria, so don't play Aria meanwhile
-- Every password is `woah-demo`; pick the email from the arrow beside the email field
+- A good window size shows all three pedestals while you stand at the campfire on the square
+- A terminal in the repository with a large font is easier to read; `deploy.env` is better kept out of view
+- The measuring tool starts at once if you build it first: `cargo build -p tools`. It logs in as Aria, so somebody else is the better choice for playing meanwhile
+- Every password is `woah-demo`, and the arrow beside the email field lists the emails. Suggested logins:
 
 | Login | Role |
 |---|---|

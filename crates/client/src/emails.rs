@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-/// Logins used in the demo (`docs/demo_script.md`), always offered.
+/// Logins used in the demo (`docs/demo_notes.md`), always offered.
 pub const DEMO_EMAILS: [&str; 4] = [
     "hero@example.test",
     "aria@woah.test",
