@@ -66,6 +66,18 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** not solved: a crowd in one place still costs the square of its players
 - **Point:** next steps: show your own steps at once, more zones, everything but the chat over UDP
 
+## Optional: friends and a guild (~40 s)
+
+Shows best here, while Demo Hero and Kelvorn stand in the same town in two clients. If you show it, leave out the `\dt` command (2) and stopping the standby (9), so the video stays under 10 minutes.
+
+- **Do:** as Demo Hero, click Kelvorn, *Add friend*; as Kelvorn, click *Accept* in the popup
+- **Do:** open the *Friends* tab: Kelvorn is online, with realm and character
+- **Do:** in the *Guild* tab, found a guild; click Kelvorn, *Invite to guild*; Kelvorn accepts; make Kelvorn a Warden with the gear beside the name
+- **Point:** you can only ask somebody you meet; after a denial you have to wait 5 minutes
+- **Point:** friends belong to the account and are in the global database; a guild belongs to characters and is in the realm's database
+- **Point:** the status also crosses regions: each region writes its own players, and logical replication carries them over
+- **Point, in section 11:** deleting DemoHero also passes the guild on to Kelvorn, in the same two-phase commit
+
 ## 6. Deadlock handling (~40 s)
 
 - **Do:** `scripts/remote.sh eu compose run --rm --no-deps -T game-server-eu demo_trades --unordered --trades 50`
@@ -123,7 +135,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 ## If something goes wrong
 
 - Running late: skip the `\dt` command (2) and stopping the standby (9)
-- Time left: in the *World editor*, give a soldier a name and the role *Towner*, then talk to him again
+- Time left: friends and a guild (after 5), or in the *World editor*, give a soldier a name and the role *Towner*, then talk to him again
 - The crowd is gone or stuck: `scripts/remote.sh global crowd.sh silverpine --count 30`
 - Silverpine doesn't recover: `scripts/remote.sh eu reset_realm.sh silverpine`
 - The town stays empty: the client is older than the servers, build it again (`cargo run` does it)

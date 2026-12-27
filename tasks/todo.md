@@ -247,10 +247,10 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] whoever is kicked, promoted or demoted is told at once if they are in the town
   - [x] promoting, kicking and handing over at the same moment never leave a guild with no leader or with two
   - [x] deleting a leader's account passes the guild on; if the deletion is aborted, nothing has changed
-- [ ] **Task 44: Docs (S)** **Depends on:** 41, 43
-  - [ ] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
-  - [ ] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
-  - [ ] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
+- [x] **Task 44: Docs (S)** **Depends on:** 41, 43
+  - [x] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
+  - [x] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
+  - [x] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
 - [ ] **Checkpoint J: ready**
   - [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
   - [ ] a guild founded before a crash of Silverpine is still there after the failover and after the rebuild

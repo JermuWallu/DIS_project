@@ -34,7 +34,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 | # | Scenario | Reads | Modifies |
 |---|---|---|---|
 | S1 | Sign up, then log in (Fig 1) | `account_login` on the global primary | `account_login` + `account_profile` (new account, one transaction), `audit_log` (sign-up and each login attempt) |
-| S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players, talk to NPCs (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`; `leaderboard_entry` through the push |
+| S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players, talk to NPCs, make friends, found and run a guild (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`, `guild`, `guild_member`, `guild_invite`; on the global primary `friend_request`, `friendship`, and `leaderboard_entry` and `presence` through the pushes |
 | S3 | Moderator looks up a player by nickname or character name, or clicks them in the town, reads their characters, activity and chat, and warns, mutes or kicks them (Fig 3) | regional profile replica, realm async replica | `account_profile.status`, `audit_log` |
 | S4 | Admin places, changes, moves or deletes world entities on a map of the realm's town, bans an account, changes a role, deletes an account with 2PC, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
 
@@ -65,7 +65,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
      - Both rows are written in one transaction on the global primary, and an audit row records it.
      - A duplicate email or nickname returns 409.
    - The seed creates the bulk mock accounts, including all staff accounts.
-   - Friendships and guild memberships are also seeded. Players can read them but not change them in V1 (see Deferred).
+   - Friendships and guild memberships are also seeded. Players change them in the town (Decision 13).
 4. **Staff actions on accounts:**
    - Warn, mute, kick and ban are allowed only when the actor's role is **strictly higher** than the target's role. So a moderator can act on players; an admin can act on players and moderators; nobody can act on an admin or on themselves. Any other attempt returns 403.
    - *warn*: writes an audit row and increments `warning_count`.
@@ -157,11 +157,12 @@ topology.toml              regions → realms → node DSNs; read by every servi
 crates/common/             topology loader, JWT sign/verify, Role, DTOs, error type, email masking,
                            town map, world messages and world connection (client side)
 crates/account-service/    global layer: /register /login /me /regions /mod/* /admin/accounts/* (2PC delete)
-crates/game-server/        regional layer, --region eu|na: realms, characters, friends/leaderboard,
+crates/game-server/        regional layer, --region eu|na: realms, characters, friends, guilds, leaderboard,
                            /mod/characters, /admin/entities, /admin/cluster; the 2D world
                            (/realms/:realm/world: walk, train, trade, chat, inspect,
-                           talk to NPCs);
-                           background tasks: world loop per realm, leaderboard push, failover monitor
+                           talk to NPCs, ask for a friendship, invite to a guild);
+                           background tasks: world loop per realm, leaderboard push, online status,
+                           failover monitor
 crates/client/             eframe/egui: Login (with sign-up form and a list of used emails), RealmSelect, town, Moderator, Admin screens
 crates/tools/              bins: patch_static, seed, demo_trades, orphan_check, crowd, traffic
 crates/*/tests/            integration tests (#[ignore], need the running stack)
@@ -182,9 +183,9 @@ Part 1 artefacts (the PDFs and mock-up PNGs) live in `Part-1/` and are not chang
 
 | DB | Tables | How it gets the data |
 |---|---|---|
-| global primary (+ sync standby) | `account_login(account_id, email UNIQUE, password_hash)`, `account_profile(account_id, nickname UNIQUE, role, status, warning_count, kicked_at, created_at)`, `friendship`, `leaderboard_entry`, `audit_log` | writes from account-service; leaderboard upserts from the game servers |
-| global-replica-eu / -na | `account_profile`, `friendship`, `leaderboard_entry` only (**no** `account_login`) | logical replication, publication `profile_pub` |
-| `<realm>` primary (+ sync standby + async replica) | `character` (`CHECK gold >= 0`, `CHECK realm_id = '<realm>'`), `character_skill`, `guild`, `guild_member`, `world_entity` (one per tile of the town), `activity_log`, `chat_message`, `audit_log` | writes from its region's game server only |
+| global primary (+ sync standby) | `account_login(account_id, email UNIQUE, password_hash)`, `account_profile(account_id, nickname UNIQUE, role, status, warning_count, kicked_at, created_at)`, `friendship`, `friend_request`, `leaderboard_entry`, `presence` (who is online), `audit_log` | writes from account-service; friend requests, leaderboard and online status from the game servers |
+| global-replica-eu / -na | `account_profile`, `friendship`, `leaderboard_entry`, `presence` only (**no** `account_login`) | logical replication, publication `profile_pub` |
+| `<realm>` primary (+ sync standby + async replica) | `character` (`CHECK gold >= 0`, `CHECK realm_id = '<realm>'`), `character_skill`, `guild`, `guild_member` (one guild per character, one leader per guild), `guild_invite`, `world_entity` (one per tile of the town), `activity_log`, `chat_message`, `audit_log` | writes from its region's game server only |
 | every realm DB | `region`, `realm`, `skill`, `entity_template` (identical copies) | `patch_static` |
 
 Every primary sets `synchronous_standby_names = 'FIRST 1 (<name>_standby)'` and `max_prepared_transactions = 20`.
@@ -313,10 +314,16 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
     - A packet without a valid key gets no answer and changes nothing.
     - Whatever the window size and position, everybody the window can show is told to the client.
     - The README compares the traffic for 1, 11, 31 and 61 players before and after.
+15. **Friends and guilds (Decision 13):**
+    - Accepting a request makes both friends in both directions, or makes the character a normal member. After a denial the same request is refused for 5 minutes, also after a restart of the game server; for friends also on every other realm.
+    - Friends see each other's status across regions within about 15 seconds. When a region goes down, its players turn offline after about a minute.
+    - Every rank can do exactly what the table in Decision 13 says. Whatever happens at the same moment, a guild has exactly one leader and a character at most one guild.
+    - Deleting a leader's account passes the guild on, or changes nothing at all if the deletion is aborted.
+    - `patch_static` brings existing databases up to date without losing data, and can be run again.
 
 ## Out of Scope (Deferred to V2)
 
-- **Adding friends and joining or leaving guilds in the UI.** These are seeded and shown read-only; S2 already covers read + modify.
+- **Guild chat, renaming a guild, searching for guilds, blocking players.** Friends and guilds are made by meeting in the town (Decision 13).
 - **TLS, encryption at rest, daily backups and WAL archiving/PITR (§4.1).** Infrastructure only, adding no DB-design value to the demo. Listed under README limitations.
 - **Automatic failover of the global primary (§3.4).** Only realm failover is automated; the global standby exists and can be promoted by hand.
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
@@ -377,3 +384,17 @@ None.
     - **Fallback:** if UDP isn't confirmed for 2 seconds, the packets also go over the WebSocket, until UDP works again.
     - **`traffic`** makes the measurements repeatable, and `--udp-loss` (client and `traffic`) throws packets away on purpose to show that it does no harm.
     - **Known limit:** where many people stand together, the traffic still grows with the square of their number.
+13. **Friends and guilds are made in the town (`tasks/plan.md` Phase 8).** Part 1 lets players add friends and join guilds; the first version only showed seeded ones.
+    - **Asking:** the only way is to click a character who is in the same town. There is no search. The other player gets a popup and accepts or denies. A denial counts for 5 minutes. An unanswered popup disappears after 60 seconds, and the request can then be made again. If two players ask each other to be friends, that is a yes.
+    - **Friends** belong to the account: requests and friendships are written to the global primary, and the list is read from the region's replica. Players never learn whose character somebody plays before they are friends.
+    - **Online status:** each game server writes who is online in its region to `presence` in the global database, at once when somebody comes or goes and every 20 seconds for everybody, in one statement. Logical replication carries it to all regions. A row counts for 60 seconds, so nobody has to notice that a region is down. In the menus the client's request for the friends list, every 10 seconds, is the sign of life; in a town it is the connection.
+    - **Guilds** belong to the character and stay in the realm's database. The founder is the leader. Requests are kept in the database for both, so a denial survives a restart.
+
+      | | Leader | Warden | Member |
+      |---|---|---|---|
+      | invite, send normal members away | yes | yes | no |
+      | send Wardens away, change ranks, hand over, disband | yes | no | no |
+      | leave | after handing over | yes | yes |
+
+    - **Changes at the same moment:** friend requests lock both accounts, the lower id first; every change of a guild locks the guild first. The database itself allows one guild per character and one leader per guild.
+    - **A deleted account** can be a leader. The two-phase commit then also passes the guild on: to the longest-serving Warden, or else the longest-serving member. A guild without members is deleted.

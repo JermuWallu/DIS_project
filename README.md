@@ -12,7 +12,7 @@ A working prototype of the distributed database designed in Part 1 for LUT cours
 
 - **Databases:** 13 PostgreSQL 17 servers. One global cluster holds the accounts, every realm has its own cluster, and each region has its own copy of the account profiles.
 - **Back end:** a global account service and one game server per region, in Rust.
-- **Front end:** a desktop client (egui) with the four screens from Part 1 and a small 2D town for every realm, where players walk, train, trade and chat. Most panels show which database they were read from.
+- **Front end:** a desktop client (egui) with the four screens from Part 1 and a small 2D town for every realm, where players walk, train, trade, chat, make friends and run guilds. Most panels show which database they were read from.
 - **For admins, the town shows the databases at work:** each database node is a crystal, and every save flies through them as a spark.
 
 The Part 1 design is in [`Part-1/`](Part-1/), the requirements in [`SPEC.md`](SPEC.md) and the demo notes in [`docs/demo_script.md`](docs/demo_script.md).
@@ -60,7 +60,7 @@ Sign in, pick a realm and choose *Enter World*.
 | W A S D | walk |
 | E | train, on a plate with golden corners; again to stop. Facing an NPC: talk |
 | Enter | chat |
-| click a player | see level and guild, or give gold; staff also see the account and can open its moderator page |
+| click a player | see level and guild, give gold, ask to be friends, invite to your guild; staff also see the account and can open its moderator page |
 | C | admins: show or hide the databases |
 
 Fill the town with players that walk, train and trade by themselves, then write "give me money" in the chat:
@@ -69,6 +69,11 @@ Fill the town with players that walk, train and trade by themselves, then write 
 scripts/crowd.sh silverpine --count 30
 scripts/crowd.sh stop
 ```
+
+**Friends and guilds** have their own tabs beside the town. You can only ask somebody you meet there; they get a popup and accept or deny, and after a denial you can't ask again for 5 minutes. (The crowd says yes to everything.)
+
+- **Friends** are shared by all your characters. The list shows who is online, and in which realm with which character, also in the other region.
+- **A guild** belongs to one realm. Whoever founds it leads it: invites characters, makes them *Wardens*, who may invite too and send normal members away, and can hand it over or disband it. If the leader's account is deleted, the longest-serving Warden takes over.
 
 **World editor** (admins, in the top bar): a map of the realm's town. Click a free tile to place a monster, NPC, resource or object, click one to change or delete it, drag it to move it. Players in the town see it at once.
 
@@ -109,7 +114,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 ```
 
 - **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby.
-- **Regional profile replicas:** nicknames, roles, friends and the leaderboard, copied with logical replication.
+- **Regional profile replicas:** nicknames, roles, friends, who is online, and the leaderboard, copied with logical replication.
 - **Realm primaries:** all writes of a realm. A commit waits for the synchronous standby. Moderators read from the asynchronous replica.
 - **The town** of each realm is one loop in the game server that runs in ticks, 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and tells each player what is new: positions over UDP, everything that must arrive over a WebSocket ([details](#network-traffic-during-play)). The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them.
 - **`topology.toml`** lists which node holds what. Every service and tool reads it.
@@ -122,7 +127,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 | `docker/`, `compose*.yml` | replication setup and containers |
 | `crates/common` | topology, roles and tokens, password hashing, errors, API types, town map, world connection |
 | `crates/account-service` | sign-up, login, staff actions, account deletion with two-phase commit |
-| `crates/game-server` | characters, the 2D world (`tick.rs` rules, `socket.rs` connections, `udp.rs` positions, `saves.rs` reports to admins), training, trading, chat, leaderboard push, world editor, failover |
+| `crates/game-server` | characters, the 2D world (`tick.rs` rules, `socket.rs` connections, `udp.rs` positions, `saves.rs` reports to admins), training, trading, chat, friends, guilds, online status, leaderboard push, world editor, failover |
 | `crates/client` | the desktop client |
 | `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check`, `crowd`, `traffic` |
 | `scripts/` | tests, failover demo and deployment |
@@ -145,9 +150,10 @@ The game runs on **ticks** of 200 ms. In each one, the server takes the inputs t
 | Chat | one message | a check for a mute, one insert | everybody in the realm |
 | Click a player | one message | one lookup | only who clicked |
 | Talk to an NPC | one message | none | only the player |
+| Ask to be friends, or invite to a guild | one message, and one for the answer | one short transaction for each, on the global or the realm's primary | both players; the guild if somebody joins |
 | Stand still | nothing | none | nobody |
 
-In the background, the game server checks every player's account every 5 s on the profile replica in its own region, reads the entities of each realm every 5 s, and sends the leaderboard totals to the global database every minute.
+In the background, the game server checks every player's account every 5 s on the profile replica in its own region, reads the entities of each realm every 5 s, and sends the leaderboard totals to the global database every minute. It also writes there who is online, when somebody comes or goes and every 20 s for all of them in one statement.
 
 ### UDP for positions, TCP for the rest
 
@@ -172,6 +178,7 @@ After a lost packet, TCP holds back everything newer until the old one has been 
 - **Only what is near.** Players hear about the part of the town that fits into the largest window (24 × 17 tiles) and one tile around it. `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` of the game server set how many tiles around it, or `all`. Admins see everything by default, because every save is shown to them as a spark that starts at its player.
 - **Small packets.** Positions are packed as numbers, about 5 bytes per player, and not as text. A packet stays under 1,200 bytes, so it isn't split on the way.
 - **Fixed data is in the client.** The map, the pictures and the skills are never sent. What stands in the town is sent once on entering, and again only when an admin changes it.
+- **Only while it is shown.** The friends list is read every 10 s while its tab is open. The guild is read when its tab opens or something has changed; who of its members is in the town costs nothing, because the client knows everybody there.
 - **Only to those who need it.** Results of training, trades and lookups go to the players concerned. The state of the databases goes only to admins, and isn't even read while none is in the town.
 - **Memory first, database second.** In one minute with 31 players, about 2,000 steps and turns cause 6 database writes. XP and gold must not be lost, so they are committed one by one, about 10 transactions a second.
 
@@ -225,7 +232,8 @@ Next steps:
 | §2.1, Table 1, §4.2: roles and rights | `common/src/auth.rs`, `common/src/extract.rs` | `account-service/tests/moderation.rs`, `admin.rs` |
 | Fig 1: login | `account-service/src/lib.rs`, `client/src/screens/login.rs` | `account-service/tests/api.rs` |
 | Fig 2: region and realm selection | `game-server/src/realms.rs`, `social.rs`, `client/src/screens/realm_select.rs` | `game-server/tests/realms.rs` |
-| §2.1: players see limited info about others | `game-server/src/realms.rs` (`public_character`), `client/src/screens/play.rs` | `game-server/tests/play.rs` |
+| §2.1: players see limited info about others | `game-server/src/realms.rs` (`public_character`), `client/src/screens/player_card.rs` | `game-server/tests/play.rs` |
+| §2.1, Table 2: players add friends (global) and join guilds (realm) | `game-server/src/friends.rs`, `presence.rs`, `guild.rs`, `client/src/friends.rs`, `guild.rs`, `requests.rs` | `game-server/tests/friends.rs`, `presence.rs`, `guild.rs` |
 | Fig 3: moderator console | `account-service/src/moderation.rs`, `game-server/src/moderation.rs`, `client/src/screens/moderator.rs` | `moderation.rs` tests of both services |
 | Fig 4, Table 1: world editor, entities in the realm's world | `game-server/src/world.rs`, `tick.rs`, `client/src/screens/admin.rs`, `town_map.rs`, `entities.rs` | `game-server/tests/admin.rs`, `tick_world.rs`, `tools/src/townsfolk.rs` |
 | Fig 4: database status | `game-server/src/failover.rs`, `client/src/screens/admin.rs` | `game-server/tests/failover.rs` |
@@ -241,7 +249,7 @@ Next steps:
 | §4.1: characters without an account | `tools/src/orphans.rs`, `orphan_check` | `tools/tests/orphan_check.rs` |
 | §4.1: password hashes, masked emails, audit log | `common/src/password.rs`, `auth.rs`, both `moderation.rs` | `account-service/tests/moderation.rs` |
 | §4.3: locking order, deadlock detection and retry, timeouts | `game-server/src/play.rs`, `tools/src/bin/demo_trades.rs` | `game-server/tests/play.rs` |
-| §4.3: two-phase commit | `account-service/src/delete.rs` | `account-service/tests/admin.rs` |
+| §4.3: two-phase commit, also for a guild that loses its leader | `account-service/src/delete.rs` | `account-service/tests/admin.rs` |
 | Feedback on Part 1: traffic during play | `common/src/packet.rs`, `udp.rs`, `world_msg.rs`, `game-server/src/tick.rs`, `udp.rs`, `socket.rs` | `game-server/tests/udp.rs`, `tick.rs` (lost packets), `tools/src/traffic.rs` |
 
 ### See it happen
@@ -278,7 +286,7 @@ scripts/test_all.sh          # everything; needs the running stack
 **Not built**
 - **Encryption and backups (§4.1):** no TLS, encryption at rest, daily backups or point-in-time recovery.
 - **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in. While only its standby is away, logging in works, but sign-ups and staff actions wait for it.
-- **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold and chatting. Monsters can't be fought, NPCs don't move, and the ground of the town can't be edited. Friends and guilds come from the seed and can't be changed.
+- **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold, chatting, and making friends and guilds. Monsters can't be fought, NPCs don't move, and the ground of the town can't be edited. Guilds have no chat of their own.
 - **Chapter 5:** no GDPR data export, age rating or DDoS protection. Account deletion is an admin action.
 
 **Simplified**
