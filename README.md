@@ -2,6 +2,11 @@
 
 <img src="crates/client/assets/logo.png" width="160" alt="WOAH logo: a shield with a W and two crossed swords">
 
+## Demo video
+Here is the [link](https://youtu.be/5fNdV1T5mjY)
+
+Apologies for it being over 10 minutes long. I had troubles with my laptop while also trying to finish the project, which is why i had mistakes and forgot to mention stuff. 
+
 ## Declaration of AI usage
 
 I used Claude a lot during the development of this project, including for writing and refining plans and for generating code. I approved all of the ideas and have reviewed every line of code in this repository, and I am responsible for everything in it. The full statement is in [`AI_USAGE.md`](AI_USAGE.md).
