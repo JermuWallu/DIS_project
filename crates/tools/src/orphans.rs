@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use anyhow::{Context, bail};
 use common::db::connect;
-use common::topology::{Realm, Topology};
+use common::topology::{Node, Topology};
 use sqlx::PgPool;
 
 /// A character that refers to an account missing from the global DB.
@@ -20,13 +20,16 @@ pub struct Orphan {
     pub account_id: i64,
 }
 
-/// Connects to the node that accepts writes for a realm: the standby if it was promoted (it then
-/// has the newest data), otherwise the primary.
+/// Connects to the node that accepts writes: the standby if it was promoted (it then has the newest
+/// data), otherwise the primary.
 ///
-/// **Inputs:** `realm`. **Output:** a pool on that node.
-/// **Errors:** when neither node is reachable and writable.
-async fn writable_node(realm: &Realm) -> anyhow::Result<PgPool> {
-    for node in [&realm.standby, &realm.primary] {
+/// **Inputs:** `primary`, `standby` – of a realm or of the global database.
+/// **Output:** that node and a pool on it. **Errors:** when neither is reachable and writable.
+pub async fn writable<'a>(
+    primary: &'a Node,
+    standby: &'a Node,
+) -> anyhow::Result<(&'a Node, PgPool)> {
+    for node in [standby, primary] {
         let Ok(pool) = connect(node, 1).await else {
             continue;
         };
@@ -34,10 +37,10 @@ async fn writable_node(realm: &Realm) -> anyhow::Result<PgPool> {
             .fetch_one(&pool)
             .await?;
         if !in_recovery {
-            return Ok(pool);
+            return Ok((node, pool));
         }
     }
-    bail!("no writable database for realm {}", realm.id)
+    bail!("no writable database for {}", primary.db)
 }
 
 /// Compares the characters of every realm with the accounts in the global DB.
@@ -57,7 +60,7 @@ pub async fn find_orphans(topo: &Topology) -> anyhow::Result<Vec<Orphan>> {
         let characters: Vec<(i64, String, i64)> = sqlx::query_as(
             "SELECT character_id, name, account_id FROM character ORDER BY character_id",
         )
-        .fetch_all(&writable_node(realm).await?)
+        .fetch_all(&writable(&realm.primary, &realm.standby).await?.1)
         .await?;
         let accounts: Vec<i64> = characters.iter().map(|c| c.2).collect();
         let missing: HashSet<i64> = sqlx::query_scalar(

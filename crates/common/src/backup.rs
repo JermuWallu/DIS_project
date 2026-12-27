@@ -376,6 +376,21 @@ pub async fn dump(node: &Node) -> Result<String, AppError> {
     String::from_utf8(out.stdout).map_err(|e| trouble("read the dump", e))
 }
 
+/// Reads a database and keeps the backup.
+///
+/// **Inputs:** `vault`; `node` – where to read; `new` – what it is about.
+/// **Output:** its description. **Errors:** 503 if it can't be read, or the file not be written.
+pub async fn back_up(vault: &Vault, node: &Node, new: NewBackup) -> Result<BackupInfo, AppError> {
+    let text = dump(node).await?;
+    let vault = vault.clone();
+    // Deriving the key and writing the file would hold up everybody else on this thread.
+    let info = tokio::task::spawn_blocking(move || vault.store(new, &text))
+        .await
+        .map_err(|e| trouble("keep the backup", e))??;
+    tracing::info!(database = %info.database, id = %info.id, source = %info.source, bytes = info.size, kind = ?info.kind, "backup made");
+    Ok(info)
+}
+
 /// The rows of one table in a dump.
 #[derive(Debug, PartialEq, Eq)]
 struct Block<'a> {

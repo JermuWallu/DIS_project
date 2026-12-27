@@ -13,13 +13,15 @@
 # The dump is deleted only when it has been restored. If a step fails after the old databases are
 # gone, the script prints where the dump is and how to go on with it.
 #
-# Input:  realm id, e.g. `scripts/reset_realm.sh silverpine`; optionally a dump that an earlier run
-#         has kept: it is restored, and nothing is read from the databases there are now.
+# Input:  realm id, e.g. `scripts/reset_realm.sh silverpine`; optionally the data to use instead of
+#         what is in the databases now, which are not even read: a dump that an earlier run has kept,
+#         or the id of a backup. So a realm can be rebuilt when all three of its databases are gone.
+#         The ids are in the admins' console, or: docker compose exec game-server-eu backup list <realm>
 # Output: a healthy realm cluster; the replication table of the new primary is printed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-realm="${1:?usage: scripts/reset_realm.sh <realm> [kept dump]}"
+realm="${1:?usage: scripts/reset_realm.sh <realm> [kept dump | backup id]}"
 kept="${2:-}"
 p="${realm}-primary" s="${realm}-standby" r="${realm}-replica"
 
@@ -56,7 +58,8 @@ state=reading
 finish() {
 	case "$state" in
 	reading)
-		if [ -z "$kept" ]; then rm -f -- "$dump"; unfreeze; fi
+		if [ -z "$kept" ]; then unfreeze; fi
+		if [ -z "$kept" ] || [ -n "$backup" ]; then rm -f -- "$dump"; fi
 		;;
 	removing)
 		echo "!! not finished: the data of ${realm} is only in ${dump}" >&2
@@ -69,7 +72,29 @@ finish() {
 # pg_dump writes this line last, so a dump without it is not complete. Input: none. Output: exit code.
 complete() { grep -q '^-- PostgreSQL database dump complete' "$dump"; }
 
-if [ -n "$kept" ]; then
+# Writes a backup as a dump to $dump. The game server of the realm's region has the file and the key.
+# Input: its id. Output: exit code 1 if no game server here has it.
+decrypt() {
+	local g
+	for g in $(docker compose config --services | grep '^game-server-'); do
+		if docker compose run --rm --no-deps -T "$g" backup show "$realm" "$1" >"$dump" 2>/dev/null; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+# In the repository and not in /tmp, which a restart empties.
+mkdir -p .deploy
+backup=""
+if [ -n "$kept" ] && [ ! -f "$kept" ]; then
+	backup="$kept"
+	dump="$(mktemp ".deploy/${realm}.XXXXXX.sql")"
+	trap finish EXIT
+	decrypt "$backup" || { echo "there is no backup ${backup} of ${realm} that can be read" >&2; exit 1; }
+	complete || { echo "the backup ${backup} is not complete" >&2; exit 1; }
+	echo "== using the backup ${backup}"
+elif [ -n "$kept" ]; then
 	dump="$kept"
 	complete || { echo "${dump} is not a complete dump" >&2; exit 1; }
 	trap finish EXIT
@@ -83,8 +108,6 @@ else
 	done
 	[ -n "$src" ] || { echo "no writable node for ${realm}" >&2; exit 1; }
 
-	# In the repository and not in /tmp, which a restart empties.
-	mkdir -p .deploy
 	dump="$(mktemp ".deploy/${realm}.XXXXXX.sql")"
 	trap finish EXIT
 	echo "== no more saves on ${src}; dumping ${realm} from it"

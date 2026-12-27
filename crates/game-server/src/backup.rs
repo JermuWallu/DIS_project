@@ -20,7 +20,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use common::api::{BackupInfo, BackupKind, BackupList};
 use common::auth::Role;
-use common::backup::{KEPT_IN_REALMS, NewBackup, dump, lock_data, replace_data};
+use common::backup::{KEPT_IN_REALMS, NewBackup, back_up, lock_data, replace_data};
 use common::characters::delete_characters;
 use common::error::AppError;
 use common::extract::AuthUser;
@@ -165,7 +165,6 @@ async fn read_and_store(
     by: Option<String>,
 ) -> Result<BackupInfo, AppError> {
     let node = source(realm).await;
-    let text = dump(node).await?;
     let new = NewBackup {
         database: realm.realm.id.clone(),
         kind,
@@ -173,13 +172,7 @@ async fn read_and_store(
         source: node.service.clone(),
         counted: "character",
     };
-    let vault = st.opts.vault.clone();
-    // Deriving the key and writing the file would hold up everybody else on this thread.
-    let info = tokio::task::spawn_blocking(move || vault.store(new, &text))
-        .await
-        .map_err(|e| AppError::Unavailable(format!("the backup stopped: {e}")))??;
-    tracing::info!(realm = %info.database, id = %info.id, source = %info.source, bytes = info.size, ?kind, "backup made");
-    Ok(info)
+    back_up(&st.opts.vault, node, new).await
 }
 
 /// Opens a realm again when it goes out of scope, however the restore ends.

@@ -1,13 +1,15 @@
 //! Binary entry point of the account service.
 //!
-//! Environment: `WOAH_LISTEN` (default `0.0.0.0:8080`), `WOAH_JWT_SECRET`, and the DB variables
-//! described in `common::topology` (`WOAH_DB_NETWORK=docker` inside Compose).
+//! Environment: `WOAH_LISTEN` (default `0.0.0.0:8080`), `WOAH_JWT_SECRET`, `BACKUP_INTERVAL` (seconds,
+//! default a day) and the variables of `common::backup::Vault`, and the DB variables described in
+//! `common::topology` (`WOAH_DB_NETWORK=docker` inside Compose).
 
 use std::time::Duration;
 
 use account_service::{AppState, app};
 use anyhow::Context;
 use common::auth::JwtKeys;
+use common::backup::Vault;
 use common::db::{connect_lazy, wait_for_sync_standby};
 use common::topology::Topology;
 
@@ -46,6 +48,14 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
+    let every = std::env::var("BACKUP_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse().ok());
+    tokio::spawn(account_service::backup::run(
+        Vault::from_env(),
+        topo.global.primary.clone(),
+        Duration::from_secs(every.unwrap_or(24 * 60 * 60)),
+    ));
     let listen = std::env::var("WOAH_LISTEN").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

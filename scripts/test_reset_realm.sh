@@ -32,6 +32,12 @@ case "$*" in
 *"ps -a -q"*) echo container ;;
 inspect*) echo volume ;;
 *PGOPTIONS*) cat >"$RESTORED"; [ "$FAIL" != restore ] ;;
+"compose config --services") printf 'silverpine-primary\ngame-server-eu\ngame-server-na\n' ;;
+*"game-server-na backup show silverpine 17-ab"*)
+	echo "from the backup"
+	[ "$FAIL" = cut ] || echo "-- PostgreSQL database dump complete"
+	;;
+*"backup show"*) echo "no such backup" >&2; exit 1 ;;
 esac
 FAKE
 chmod +x "$work/bin/docker"
@@ -71,6 +77,15 @@ again="$(grep -o 'scripts/reset_realm.sh silverpine .*' "$work/out" | tail -1)"
 read -ra args <<<"${again#scripts/reset_realm.sh silverpine }"
 run "" "${args[@]}"; check "going on with the kept dump succeeds" $?
 ! grep -q pg_dump "$LOG" && grep -q "only copy" "$RESTORED"; check "it restores that dump and not the empty database" $?
+
+run "" 17-ab; check "a rebuild from a backup succeeds" $?
+! grep -q pg_dump "$LOG" && grep -q "from the backup" "$RESTORED"; check "it restores the backup and reads no database" $?
+[ -z "$(find "$work/repo" -name '*.sql' -newer "$LOG")" ]; check "the decrypted backup is gone" $?
+for bad in "" cut; do
+	id=$([ "$bad" = cut ] && echo 17-ab || echo 99-ff)
+	run "$bad" "$id"; [ $? -ne 0 ]; check "backup ${id} ${bad}: the script stops" $?
+	! grep -Eq "volume rm|compose rm|default_transaction_read_only" "$LOG"; check "backup ${id} ${bad}: nothing was changed" $?
+done
 
 echo
 [ "$failures" -eq 0 ] && echo "ALL CHECKS PASSED" || echo "${failures} CHECK(S) FAILED"

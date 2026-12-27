@@ -11,6 +11,7 @@
 //! - `POST /admin/accounts/{id}/ban|unban`, `PUT /admin/accounts/{id}/role`,
 //!   `DELETE /admin/accounts/{id}` – admin actions; deletion uses two-phase commit ([`delete`])
 
+pub mod backup;
 pub mod delete;
 pub mod moderation;
 

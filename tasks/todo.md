@@ -285,9 +285,9 @@ Details: `tasks/plan.md`, Phase 9.
   - [x] nothing saved before the restore appears after it, also with 30 players who trade until they are sent out
   - [x] deleted accounts don't come back, and every guild has a leader
   - [x] it also works while the realm runs on its promoted standby; a failure leaves the old data and opens the realm
-- [ ] **Task 49: Global backups, and a realm from nothing (S)** **Verify:** delete Ironhollow's databases on this PC and get them back; `test_reset_realm.sh` **Depends on:** 46
-  - [ ] the account service backs up the global database daily, with the same rules
-  - [ ] `scripts/reset_realm.sh <realm> <backup>` builds a realm from a backup, also when all three of its databases are gone
+- [x] **Task 49: Global backups, and a realm from nothing (S)** **Verify:** delete Ironhollow's databases on this PC and get them back; `test_reset_realm.sh` **Depends on:** 46
+  - [x] the account service backs up the global database daily, with the same rules
+  - [x] `scripts/reset_realm.sh <realm> <backup>` builds a realm from a backup, also when all three of its databases are gone
 - [ ] **Checkpoint K: backups**
   - [ ] `scripts/test_all.sh` passes (it resets the data on this PC)
   - [ ] real clients off-screen: back up, change gold and a guild, restore; players see the warning, land at the realm selection and enter again

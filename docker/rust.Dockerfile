@@ -12,7 +12,7 @@ COPY crates ./crates
 # still in it, each build would leave 1 GB behind.
 RUN cargo build --release --target-dir /tmp/target -p account-service -p game-server -p tools \
  && mkdir /out && cd /tmp/target/release \
- && cp account-service game-server patch_static seed demo_trades orphan_check crowd traffic /out/ \
+ && cp account-service game-server patch_static seed demo_trades orphan_check crowd traffic backup /out/ \
  && rm -rf /tmp/target /usr/local/cargo/registry
 
 FROM debian:trixie-slim
