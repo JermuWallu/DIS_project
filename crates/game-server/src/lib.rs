@@ -4,7 +4,8 @@
 //! - `GET /realms` – realms of this region with status (Fig 2)
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
 //! - `GET /realms/{realm}/chat` – earlier realm chat (SPEC Assumption 8)
-//! - `GET|POST /realms/{realm}/guild` – a character's guild; found one
+//! - `GET|POST|DELETE /realms/{realm}/guild` – a character's guild; found or disband one
+//! - `PUT|DELETE /realms/{realm}/guild/members/{member}` – ranks; send away or leave
 //! - `GET /realms/{realm}/world` – WebSocket of the 2D world: walk, train, trade, chat, inspect
 //!   (SPEC S2 and Decision 10)
 //! - `GET /mod/accounts/{id}/realms`, `GET /mod/characters?name=` – moderator reads from the realm
@@ -38,7 +39,7 @@ pub mod udp;
 pub mod world;
 
 use axum::Router;
-use axum::routing::{delete, get, patch};
+use axum::routing::{delete, get, patch, put};
 
 pub use state::{AppState, Options};
 
@@ -57,7 +58,11 @@ pub fn app(state: AppState) -> Router {
         .route("/realms/{realm}/chat", get(chat::read_chat))
         .route(
             "/realms/{realm}/guild",
-            get(guild::show).post(guild::create),
+            get(guild::show).post(guild::create).delete(guild::end),
+        )
+        .route(
+            "/realms/{realm}/guild/members/{member}",
+            put(guild::rank_member).delete(guild::remove_member),
         )
         .route("/realms/{realm}/world", get(socket::world))
         .route("/mod/accounts/{id}/realms", get(moderation::account_realms))

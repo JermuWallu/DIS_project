@@ -190,6 +190,19 @@ impl GuildRank {
     pub fn may_invite(self) -> bool {
         self >= GuildRank::Warden
     }
+
+    /// Whether this rank may send a member away: Wardens only normal members, the leader everybody
+    /// else. **Inputs:** `member` – their rank. **Output:** `true` if so.
+    pub fn may_remove(self, member: GuildRank) -> bool {
+        self >= GuildRank::Warden && self > member
+    }
+
+    /// Whether this rank may change the ranks of others, hand the guild over and disband it.
+    ///
+    /// **Inputs:** `self`. **Output:** `true` if so.
+    pub fn may_lead(self) -> bool {
+        self == GuildRank::Leader
+    }
 }
 
 /// A member of a guild as the others see it. Whether they are in the town isn't in here: the client
@@ -217,6 +230,15 @@ pub struct FoundGuildRequest {
     /// The caller's character, who becomes the leader.
     pub character_id: i64,
     pub name: String,
+}
+
+/// `PUT /realms/{realm}/guild/members/{member}` body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetRankRequest {
+    /// The caller's character, who must be the leader.
+    pub character_id: i64,
+    /// The member's new rank. `leader` hands the guild over; the old leader becomes a Warden.
+    pub rank: GuildRank,
 }
 
 /// One row of the global leaderboard.
@@ -481,6 +503,26 @@ impl ClusterGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table of guild rights: what each rank may do, also to whom. Nobody sends the leader away.
+    #[test]
+    fn guild_rights() {
+        use GuildRank::{Leader, Member, Warden};
+        for (rank, invite, removes, lead) in [
+            (Member, false, &[][..], false),
+            (Warden, true, &[Member][..], false),
+            (Leader, true, &[Member, Warden][..], true),
+        ] {
+            assert_eq!(rank.may_invite(), invite, "{rank:?}");
+            assert_eq!(rank.may_lead(), lead, "{rank:?}");
+            for other in [Member, Warden, Leader] {
+                let may = removes.contains(&other);
+                assert_eq!(rank.may_remove(other), may, "{rank:?} removes {other:?}");
+            }
+            assert_eq!(GuildRank::parse(rank.as_str()), Some(rank));
+        }
+        assert_eq!(GuildRank::parse("officer"), None);
+    }
 
     /// A realm's health from `(role, up, sync_state)` per node. **Inputs:** `status`, `nodes`.
     /// **Output:** the health of each node.

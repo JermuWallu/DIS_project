@@ -1,4 +1,4 @@
-//! Guilds (SPEC Decision 13): founding one, inviting characters, and joining.
+//! Guilds (SPEC Decision 13): founding one, inviting characters, joining, ranks, and leaving.
 //!
 //! A guild belongs to **characters** and therefore to their realm: everything here is written to the
 //! realm's primary, like characters themselves. Who may do what is decided by [`GuildRank`].
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use common::api::{FoundGuildRequest, GuildInfo, GuildMember, GuildRank, Sourced};
+use common::api::{FoundGuildRequest, GuildInfo, GuildMember, GuildRank, SetRankRequest, Sourced};
 use common::error::{AppError, constraint};
 use common::extract::AuthUser;
 use common::game::{ANSWER_WITHIN, DENIED_FOR};
@@ -250,6 +250,132 @@ pub async fn answer(pool: &PgPool, by: i64, from: i64, accept: bool) -> Result<S
     Ok(guild)
 }
 
+/// The rank of another member of a guild that is locked.
+///
+/// **Inputs:** `db`; `guild_id`, `who` – character. **Output:** the rank.
+/// **Errors:** 404 not a member; database errors.
+async fn rank_of(db: &mut PgConnection, guild_id: i64, who: i64) -> Result<GuildRank, AppError> {
+    let rank: Option<String> = sqlx::query_scalar(
+        "SELECT rank FROM guild_member WHERE guild_id = $1 AND character_id = $2",
+    )
+    .bind(guild_id)
+    .bind(who)
+    .fetch_optional(db)
+    .await?;
+    rank.as_deref()
+        .and_then(GuildRank::parse)
+        .ok_or_else(|| AppError::NotFound("they are not in your guild".into()))
+}
+
+/// Writes a member's rank. **Inputs:** `db`; `who`, `rank`. **Output:** none.
+/// **Errors:** database errors.
+async fn write_rank(db: &mut PgConnection, who: i64, rank: GuildRank) -> Result<(), AppError> {
+    sqlx::query("UPDATE guild_member SET rank = $2 WHERE character_id = $1")
+        .bind(who)
+        .bind(rank.as_str())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Changes a member's rank. Making somebody the leader hands the guild over: the old leader becomes a
+/// Warden in the same transaction.
+///
+/// **Inputs:** `pool` – realm primary; `by`, `who` – characters; `rank`. **Output:** the guild's name.
+/// **Errors:** 404 not a member; 422 no guild, not the leader, or the own rank; database errors.
+pub async fn set_rank(
+    pool: &PgPool,
+    by: i64,
+    who: i64,
+    rank: GuildRank,
+) -> Result<String, AppError> {
+    let mut tx = begin(pool).await?;
+    let me = lock_guild(&mut tx, by).await?;
+    if !me.rank.may_lead() {
+        return Err(AppError::Rejected(
+            "only the leader can change ranks".into(),
+        ));
+    }
+    if by == who {
+        return Err(AppError::Rejected(
+            "a guild needs a leader; make somebody else the leader".into(),
+        ));
+    }
+    rank_of(&mut tx, me.guild_id, who).await?;
+    if rank == GuildRank::Leader {
+        // First, because there are never two.
+        write_rank(&mut tx, by, GuildRank::Warden).await?;
+    }
+    write_rank(&mut tx, who, rank).await?;
+    log(
+        &mut tx,
+        who,
+        format!("is now {} of {}", rank.as_str(), me.guild),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(me.guild)
+}
+
+/// Takes a member out of the guild: themselves, or somebody of a lower rank.
+///
+/// **Inputs:** `pool` – realm primary; `by`, `who` – characters. **Output:** the guild's name.
+/// **Errors:** 404 not a member; 422 no guild, the leader wants to leave, or not allowed; database
+/// errors.
+pub async fn remove(pool: &PgPool, by: i64, who: i64) -> Result<String, AppError> {
+    let mut tx = begin(pool).await?;
+    let me = lock_guild(&mut tx, by).await?;
+    let detail = if by == who {
+        if me.rank.may_lead() {
+            return Err(AppError::Rejected(
+                "a guild needs a leader; hand it over first, or disband it".into(),
+            ));
+        }
+        format!("left {}", me.guild)
+    } else {
+        let rank = rank_of(&mut tx, me.guild_id, who).await?;
+        if !me.rank.may_remove(rank) {
+            return Err(AppError::Rejected(
+                "Wardens can send normal members away, and the leader everybody".into(),
+            ));
+        }
+        format!("was sent away from {}", me.guild)
+    };
+    sqlx::query("DELETE FROM guild_member WHERE character_id = $1")
+        .bind(who)
+        .execute(&mut *tx)
+        .await?;
+    log(&mut tx, who, detail).await?;
+    tx.commit().await?;
+    Ok(me.guild)
+}
+
+/// Deletes a guild with all memberships and invitations.
+///
+/// **Inputs:** `pool` – realm primary; `by` – its leader. **Output:** the guild's name and the
+/// characters who were in it. **Errors:** 422 no guild, or not the leader; database errors.
+pub async fn disband(pool: &PgPool, by: i64) -> Result<(String, Vec<i64>), AppError> {
+    let mut tx = begin(pool).await?;
+    let me = lock_guild(&mut tx, by).await?;
+    if !me.rank.may_lead() {
+        return Err(AppError::Rejected(
+            "only the leader can disband the guild".into(),
+        ));
+    }
+    let members: Vec<i64> =
+        sqlx::query_scalar("DELETE FROM guild_member WHERE guild_id = $1 RETURNING character_id")
+            .bind(me.guild_id)
+            .fetch_all(&mut *tx)
+            .await?;
+    sqlx::query("DELETE FROM guild WHERE guild_id = $1")
+        .bind(me.guild_id)
+        .execute(&mut *tx)
+        .await?;
+    log(&mut tx, by, format!("disbanded {}", me.guild)).await?;
+    tx.commit().await?;
+    Ok((me.guild, members))
+}
+
 /// The members of a guild: `(character id, name, rank)`, highest rank first, then by name.
 ///
 /// **Inputs:** `pool`; `character` – one of them. **Output:** the guild's name and its members, or
@@ -283,28 +409,27 @@ async fn members(
     Ok(Some((name, members.collect())))
 }
 
-/// Tells everybody of a guild who is in the town that something has changed.
+/// Tells characters about their guild, those who are in the town.
 ///
-/// **Inputs:** `realm`; `character` – a member; `text` – what has happened; `also` – others to tell.
-/// **Output:** none. If the database can't be read now, only `also` hear of it; the others see it
-/// when they open the tab.
-async fn tell_guild(realm: &RealmHandle, character: i64, text: &str, also: &[i64]) {
-    let guild = members(&realm.primary().pool, character).await;
-    let mut ids: Vec<i64> = match guild {
-        Ok(Some((_, members))) => members.into_iter().map(|m| m.0).collect(),
-        _ => Vec::new(),
-    };
-    ids.retain(|id| !also.contains(id));
-    ids.extend(also);
-    let news = ServerMsg::Social {
-        bond: Bond::Guild,
-        text: text.to_string(),
-    };
+/// **Inputs:** `realm`; `whom` – characters; `text` – what has happened. **Output:** none.
+async fn tell(realm: &RealmHandle, whom: Vec<i64>, text: String) {
+    let bond = Bond::Guild;
+    let news = ServerMsg::Social { bond, text };
     let done = Event::Done {
-        replies: ids.into_iter().map(|id| (id, news.clone())).collect(),
+        replies: whom.into_iter().map(|id| (id, news.clone())).collect(),
         input: None,
     };
     realm.world.post(done).await;
+}
+
+/// Tells everybody of a guild who is in the town that something has changed.
+///
+/// **Inputs:** `realm`; `member` – one of the guild; `text` – what has happened.
+/// **Output:** none. If the database can't be read now, they see it when they open the tab.
+async fn tell_guild(realm: &RealmHandle, member: i64, text: String) {
+    if let Ok(Some((_, all))) = members(&realm.primary().pool, member).await {
+        tell(realm, all.into_iter().map(|m| m.0).collect(), text).await;
+    }
 }
 
 /// Stores an invitation and shows it to the other player.
@@ -339,7 +464,7 @@ pub(crate) async fn run_reply(realm: Arc<RealmHandle>, by: i64, to: i64, accept:
         let me = who_is(&realm, by).await?;
         let guild = answer(&realm.primary().pool, by, to, accept).await?;
         if accept {
-            tell_guild(&realm, by, &format!("{} has joined {guild}", me.name), &[]).await;
+            tell_guild(&realm, by, format!("{} has joined {guild}", me.name)).await;
             return Ok(Vec::new());
         }
         let text = format!("{} doesn't want to join {guild}", me.name);
@@ -425,14 +550,89 @@ pub async fn create(
     let (pool, name) = (realm.primary().pool, req.name.trim());
     own(&pool, &user, req.character_id).await?;
     found(&pool, req.character_id, name).await?;
-    tell_guild(
-        &realm,
-        req.character_id,
-        &format!("You founded {name}"),
-        &[],
-    )
-    .await;
+    tell_guild(&realm, req.character_id, format!("You founded {name}")).await;
     Ok((StatusCode::CREATED, Json(())))
+}
+
+/// `PUT /realms/{realm}/guild/members/{member}`: changes a member's rank, or hands the guild over.
+///
+/// **Inputs:** realm id; the member's character id; JSON [`SetRankRequest`]; bearer token.
+/// **Output:** 204; everybody of the guild in the town hears of it.
+/// **Errors:** 403 someone else's character; 404 realm, character or member; 422 not the leader.
+pub async fn rank_member(
+    State(st): State<AppState>,
+    Path((realm, member)): Path<(String, i64)>,
+    user: AuthUser,
+    Json(req): Json<SetRankRequest>,
+) -> Result<StatusCode, AppError> {
+    let realm = st.realm(&realm)?;
+    let pool = realm.primary().pool;
+    own(&pool, &user, req.character_id).await?;
+    let guild = set_rank(&pool, req.character_id, member, req.rank).await?;
+    let name = who_is(&realm, member).await?.name;
+    let text = match req.rank {
+        GuildRank::Leader => format!("{name} leads {guild} now"),
+        GuildRank::Warden => format!("{name} is a Warden of {guild} now"),
+        GuildRank::Member => format!("{name} is a normal member of {guild} now"),
+    };
+    tell_guild(&realm, member, text).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /realms/{realm}/guild/members/{member}?character=`: sends a member away, or leaves the
+/// guild if `member` is the caller's character itself.
+///
+/// **Inputs:** realm id; the member's character id; `character` – who acts; bearer token.
+/// **Output:** 204; the member and everybody of the guild in the town hear of it.
+/// **Errors:** 403 someone else's character; 404 realm, character or member; 422 not allowed.
+pub async fn remove_member(
+    State(st): State<AppState>,
+    Path((realm, member)): Path<(String, i64)>,
+    Query(q): Query<Actor>,
+    user: AuthUser,
+) -> Result<StatusCode, AppError> {
+    let realm = st.realm(&realm)?;
+    let pool = realm.primary().pool;
+    own(&pool, &user, q.character).await?;
+    // Read before the change: afterwards the one who has left no longer leads to the others.
+    let all = members(&pool, q.character).await?;
+    let guild = remove(&pool, q.character, member).await?;
+    let name = who_is(&realm, member).await?.name;
+    let (to_member, to_others) = if q.character == member {
+        (
+            format!("You left {guild}"),
+            format!("{name} has left {guild}"),
+        )
+    } else {
+        (
+            format!("You were sent away from {guild}"),
+            format!("{name} was sent away from {guild}"),
+        )
+    };
+    let all = all.map_or(Vec::new(), |(_, all)| all);
+    let others = all.into_iter().map(|m| m.0).filter(|id| *id != member);
+    tell(&realm, others.collect(), to_others).await;
+    tell(&realm, vec![member], to_member).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /realms/{realm}/guild?character=`: disbands the guild of one of the caller's characters.
+///
+/// **Inputs:** realm id; `character`; bearer token.
+/// **Output:** 204; everybody who was in it and is in the town hears of it.
+/// **Errors:** 403 someone else's character; 404 realm or character; 422 not the leader.
+pub async fn end(
+    State(st): State<AppState>,
+    Path(realm): Path<String>,
+    Query(q): Query<Actor>,
+    user: AuthUser,
+) -> Result<StatusCode, AppError> {
+    let realm = st.realm(&realm)?;
+    let pool = realm.primary().pool;
+    own(&pool, &user, q.character).await?;
+    let (guild, all) = disband(&pool, q.character).await?;
+    tell(&realm, all, format!("{guild} has been disbanded")).await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

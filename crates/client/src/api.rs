@@ -5,8 +5,8 @@ use common::api::{
     AccountInfo, CharacterInfo, CharacterSearch, ChatMessage, ClusterGroup, CreateCharacterRequest,
     DeleteAccountResult, EditEntityRequest, ErrorBody, FoundGuildRequest, FriendInfo, GuildInfo,
     Leaderboard, LoginRequest, LoginResponse, ModAccount, RealmModView, RealmStatus, RegionInfo,
-    RegisterRequest, RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest,
-    WorldEntity,
+    RegisterRequest, RoleChangeRequest, SetRankRequest, Sourced, SpawnEntityRequest,
+    StaffActionRequest, WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -224,6 +224,39 @@ impl Api {
         req: &FoundGuildRequest,
     ) -> Result<(), String> {
         self.post(&format!("{game}/realms/{realm}/guild"), req)
+    }
+
+    /// Changes a member's rank, or hands the guild over (rank `leader`).
+    ///
+    /// **Inputs:** `game`, `realm`; `member` – character; `req` – who acts, and the rank.
+    /// **Output:** none. **Errors:** see [`Api::send`].
+    pub fn set_guild_rank(
+        &self,
+        game: &str,
+        realm: &str,
+        member: i64,
+        req: &SetRankRequest,
+    ) -> Result<(), String> {
+        let url = format!("{game}/realms/{realm}/guild/members/{member}");
+        self.send(self.http.put(url).json(req))
+    }
+
+    /// Sends a member away from the guild, or leaves it.
+    ///
+    /// **Inputs:** `game`, `realm`; `by` – the own character; `member` – who goes.
+    /// **Output:** none. **Errors:** see [`Api::send`].
+    pub fn leave_guild(&self, game: &str, realm: &str, by: i64, member: i64) -> Result<(), String> {
+        let path = format!("guild/members/{member}?character={by}");
+        self.delete(&format!("{game}/realms/{realm}/{path}"))
+    }
+
+    /// Disbands the guild that a character leads.
+    ///
+    /// **Inputs:** `game`, `realm`, `character`. **Output:** none. **Errors:** see [`Api::send`].
+    pub fn disband_guild(&self, game: &str, realm: &str, character: i64) -> Result<(), String> {
+        self.delete(&format!(
+            "{game}/realms/{realm}/guild?character={character}"
+        ))
     }
 
     /// Ends a friendship, for both.

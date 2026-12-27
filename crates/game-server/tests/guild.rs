@@ -4,9 +4,10 @@
 
 mod support;
 
+use common::api::GuildRank::{Leader, Member, Warden};
 use common::api::{GuildInfo, GuildRank, Sourced};
 use common::world_msg::Bond;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use sqlx::PgPool;
 use support::{Harness, Someone, start, unique};
@@ -79,7 +80,7 @@ async fn a_guild_is_founded() {
     );
     a.wait_news(&format!("You founded {name}"));
     let mine = guild(&h, &a).await.unwrap();
-    assert_eq!((&mine.name, mine.rank), (&name, GuildRank::Leader));
+    assert_eq!((&mine.name, mine.rank), (&name, Leader));
     assert_eq!(mine.members.len(), 1);
     assert_eq!(mine.members[0].name, a.name());
 
@@ -118,19 +119,13 @@ async fn an_invitation_is_accepted() {
         who.wait_news(&format!("{} has joined {name}", b.name()));
     }
     let seen = guild(&h, &b).await.unwrap();
-    assert_eq!(
-        (seen.name.as_str(), seen.rank),
-        (name.as_str(), GuildRank::Member)
-    );
+    assert_eq!((seen.name.as_str(), seen.rank), (name.as_str(), Member));
     let ranks: Vec<_> = seen
         .members
         .iter()
         .map(|m| (m.character_id, m.rank))
         .collect();
-    assert_eq!(
-        ranks,
-        [(a.id, GuildRank::Leader), (b.id, GuildRank::Member)]
-    );
+    assert_eq!(ranks, [(a.id, Leader), (b.id, Member)]);
 
     b.ask(&c, Bond::Guild);
     assert!(b.conn.wait_notice().contains("only the leader and Wardens"));
@@ -182,7 +177,7 @@ async fn a_denied_invitation_counts_for_the_whole_guild() {
     c.wait_asked(&a);
     c.answer(&a, Bond::Guild, true);
     c.wait_news("has joined");
-    assert_eq!(rank(&h, &c).await, Some(GuildRank::Member));
+    assert_eq!(rank(&h, &c).await, Some(Member));
 }
 
 /// Somebody who accepts two guilds at the same moment is in exactly one of them.
@@ -211,4 +206,172 @@ async fn two_guilds_at_once_make_one() {
             .await
             .unwrap();
     assert_eq!(guilds, 1);
+}
+
+/// Changes a rank. **Inputs:** `h`; `by` – who acts; `who`, `rank`. **Output:** the status.
+async fn set_rank(h: &Harness, by: &Someone, who: &Someone, rank: GuildRank) -> StatusCode {
+    let path = format!("/realms/{REALM}/guild/members/{}", who.id);
+    let body = json!({"character_id": by.id, "rank": rank});
+    h.call(Method::PUT, &path, Some(&by.token), Some(body))
+        .await
+        .0
+}
+
+/// Sends a member away, or leaves. **Inputs:** `h`; `by` – who acts; `who`. **Output:** the status.
+async fn remove(h: &Harness, by: &Someone, who: &Someone) -> StatusCode {
+    let path = format!(
+        "/realms/{REALM}/guild/members/{}?character={}",
+        who.id, by.id
+    );
+    h.call(Method::DELETE, &path, Some(&by.token), None).await.0
+}
+
+/// Disbands a guild. **Inputs:** `h`; `by` – who acts. **Output:** the status.
+async fn disband(h: &Harness, by: &Someone) -> StatusCode {
+    let path = format!("/realms/{REALM}/guild?character={}", by.id);
+    h.call(Method::DELETE, &path, Some(&by.token), None).await.0
+}
+
+/// A guild with a leader, a Warden and a normal member. **Inputs:** `h`.
+/// **Output:** its name and the three, all in the town.
+async fn three(h: &Harness) -> (String, [Someone; 3]) {
+    let all = [
+        h.someone(REALM).await,
+        h.someone(REALM).await,
+        h.someone(REALM).await,
+    ];
+    let name = unique("Guild ", 30);
+    assert_eq!(found(h, &all[0], &name).await, StatusCode::CREATED);
+    take_in(&all[0], &all[1]);
+    take_in(&all[0], &all[2]);
+    assert_eq!(
+        set_rank(h, &all[0], &all[1], Warden).await,
+        StatusCode::NO_CONTENT
+    );
+    (name, all)
+}
+
+const DONE: StatusCode = StatusCode::NO_CONTENT;
+const REFUSED: StatusCode = StatusCode::UNPROCESSABLE_ENTITY;
+
+/// What members and Wardens may not do is refused and changes nothing; the leader can't simply go.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn ranks_limit_what_members_can_do() {
+    let h = start("eu").await;
+    let (_, [a, b, c]) = three(&h).await;
+    let stranger = h.someone(REALM).await;
+    for (by, who) in [(&c, &b), (&c, &a), (&b, &a)] {
+        assert_eq!(remove(&h, by, who).await, REFUSED);
+    }
+    for (by, who, rank) in [
+        (&c, &c, Warden),
+        (&b, &c, Warden),
+        (&b, &b, Leader),
+        (&a, &a, Member),
+    ] {
+        assert_eq!(set_rank(&h, by, who, rank).await, REFUSED);
+    }
+    assert_eq!(disband(&h, &b).await, REFUSED);
+    assert_eq!(disband(&h, &c).await, REFUSED);
+    assert_eq!(
+        remove(&h, &a, &a).await,
+        REFUSED,
+        "a leader can't just leave"
+    );
+    assert_eq!(remove(&h, &stranger, &c).await, REFUSED, "no guild");
+    assert_eq!(remove(&h, &a, &stranger).await, StatusCode::NOT_FOUND);
+    let path = format!("/realms/{REALM}/guild/members/{}?character={}", c.id, a.id);
+    let (status, _) = h.call(Method::DELETE, &path, Some(&c.token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "somebody else's character");
+    let ranks = [rank(&h, &a).await, rank(&h, &b).await, rank(&h, &c).await];
+    assert_eq!(ranks, [Some(Leader), Some(Warden), Some(Member)]);
+}
+
+/// Wardens invite people and send normal members away; the leader does the same to Wardens. All
+/// hear of it at once, also the one who is sent away.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn wardens_guard_the_gate() {
+    let h = start("eu").await;
+    let (name, [a, b, c]) = three(&h).await;
+    for who in [&a, &b, &c] {
+        who.wait_news(&format!("{} is a Warden of {name} now", b.name()));
+    }
+    let d = h.someone(REALM).await;
+    take_in(&b, &d);
+    assert_eq!(remove(&h, &b, &d).await, DONE);
+    d.wait_news(&format!("You were sent away from {name}"));
+    a.wait_news(&format!("{} was sent away from {name}", d.name()));
+    assert_eq!(rank(&h, &d).await, None);
+
+    assert_eq!(remove(&h, &c, &c).await, DONE);
+    c.wait_news(&format!("You left {name}"));
+    b.wait_news(&format!("{} has left {name}", c.name()));
+    assert_eq!(set_rank(&h, &a, &b, Member).await, DONE);
+    b.wait_news(&format!("{} is a normal member", b.name()));
+    b.ask(&d, Bond::Guild);
+    assert!(b.conn.wait_notice().contains("only the leader and Wardens"));
+    set_rank(&h, &a, &b, Warden).await;
+    assert_eq!(remove(&h, &a, &b).await, DONE);
+    assert_eq!(rank(&h, &b).await, None);
+    assert_eq!(guild(&h, &a).await.unwrap().members.len(), 1);
+}
+
+/// The leader hands the guild over and becomes a Warden, or disbands it, also with an invitation
+/// still open.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn a_guild_changes_hands_and_ends() {
+    let h = start("eu").await;
+    let (name, [a, b, c]) = three(&h).await;
+    assert_eq!(set_rank(&h, &a, &c, Leader).await, DONE);
+    b.wait_news(&format!("{} leads {name} now", c.name()));
+    assert_eq!(rank(&h, &c).await, Some(Leader));
+    assert_eq!(rank(&h, &a).await, Some(Warden));
+    assert_eq!(remove(&h, &a, &a).await, DONE, "now they may leave");
+
+    c.ask(&a, Bond::Guild);
+    a.wait_asked(&c);
+    assert_eq!(disband(&h, &c).await, DONE);
+    b.wait_news(&format!("{name} has been disbanded"));
+    a.answer(&c, Bond::Guild, true);
+    assert!(a.conn.wait_notice().contains("no longer open"));
+    for who in [&a, &b, &c] {
+        assert_eq!(guild(&h, who).await, None);
+    }
+    assert_eq!(
+        found(&h, &b, &name).await,
+        StatusCode::CREATED,
+        "name is free"
+    );
+}
+
+/// Whatever happens at the same moment, a guild has exactly one leader afterwards: here the leader
+/// hands it over to two members and sends one of them away, and that one leaves, all at once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn there_is_always_one_leader() {
+    let h = start("eu").await;
+    let db = h.realm_db(REALM).await;
+    for _ in 0..5 {
+        let (_, [a, b, c]) = three(&h).await;
+        let (to_b, to_c, away, leaves) = tokio::join!(
+            set_rank(&h, &a, &b, Leader),
+            set_rank(&h, &a, &c, Leader),
+            remove(&h, &a, &c),
+            remove(&h, &b, &b),
+        );
+        let all = [to_b, to_c, away, leaves];
+        assert!(all.iter().all(|s| !s.is_server_error()), "{all:?}");
+        assert!(all.contains(&DONE), "{all:?}");
+        let leaders: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM guild_member WHERE rank = 'leader' AND character_id = ANY($1)",
+        )
+        .bind(vec![a.id, b.id, c.id])
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(leaders, 1, "{all:?}");
+    }
 }

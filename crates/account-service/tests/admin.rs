@@ -7,7 +7,7 @@ mod support;
 use common::auth::Role;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
-use support::{Harness, start, start_with};
+use support::{Harness, start, start_with, unique_nick};
 
 /// Counts prepared transactions of one account's deletions on the global primary and on every
 /// realm primary (scoped to this account, so parallel tests don't interfere).
@@ -291,6 +291,117 @@ async fn injected_prepare_failure_changes_nothing() {
         .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     assert_eq!(remains(&h, target, &chars).await, (0, 0, 0, 0));
+}
+
+/// Creates a guild on Silverpine with characters of the given accounts, the first as its leader; each
+/// joined an hour after the one before.
+///
+/// **Inputs:** `h`; `members` – account and rank. **Output:** the guild and the characters.
+async fn guild_of(h: &Harness, members: &[(i64, &str)]) -> (i64, Vec<i64>) {
+    let mut characters = Vec::new();
+    for (account, _) in members {
+        characters.push(h.realm_character("silverpine", *account).await);
+    }
+    // At once, as the game does it: a guild without members is removed by the next deletion.
+    let mut tx = h.realm_db("silverpine").await.begin().await.unwrap();
+    let guild: i64 = sqlx::query_scalar("INSERT INTO guild (name) VALUES ($1) RETURNING guild_id")
+        .bind(unique_nick("G"))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    for (i, (id, (_, rank))) in characters.iter().zip(members).enumerate() {
+        sqlx::query(
+            "INSERT INTO guild_member (guild_id, character_id, rank, joined_at)
+             VALUES ($1, $2, $3, now() - make_interval(hours => $4))",
+        )
+        .bind(guild)
+        .bind(id)
+        .bind(rank)
+        .bind(24 - i as i32)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    tx.commit().await.unwrap();
+    (guild, characters)
+}
+
+/// The ranks in a guild on Silverpine, by character. **Inputs:** `h`, `guild`.
+/// **Output:** `(character, rank)`, ordered by character; empty if the guild is gone.
+async fn ranks(h: &Harness, guild: i64) -> Vec<(i64, String)> {
+    sqlx::query_as(
+        "SELECT character_id, rank FROM guild_member WHERE guild_id = $1 ORDER BY character_id",
+    )
+    .bind(guild)
+    .fetch_all(&h.realm_db("silverpine").await)
+    .await
+    .unwrap()
+}
+
+/// When a leader's account is deleted, the longest-serving Warden takes over, or else the
+/// longest-serving member; without anybody left the guild goes too. If the deletion is aborted, the
+/// guild is as it was.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn a_guild_outlives_its_leader() {
+    let h = start_with(true).await;
+    let (_, _, admin) = h.account(Role::Admin).await;
+    let mut accounts = Vec::new();
+    for _ in 0..4 {
+        accounts.push(h.signup().await.2);
+    }
+    let [a, b, c, d] = accounts[..] else {
+        unreachable!()
+    };
+    let start = [(a, "leader"), (b, "member"), (c, "warden"), (d, "warden")];
+    let (guild, ids) = guild_of(&h, &start).await;
+    let with = |ranks: &[&str]| -> Vec<(i64, String)> {
+        let left = &ids[ids.len() - ranks.len()..];
+        let both = left.iter().zip(ranks);
+        both.map(|(id, rank)| (*id, rank.to_string())).collect()
+    };
+    let delete = async |account: i64, query: &str| {
+        let path = format!("/admin/accounts/{account}{query}");
+        h.call(Method::DELETE, &path, Some(&admin), None).await.0
+    };
+
+    let aborted = delete(a, "?fail_prepare=stonebrook-primary").await;
+    assert_eq!(aborted, StatusCode::SERVICE_UNAVAILABLE);
+    let before = with(&["leader", "member", "warden", "warden"]);
+    assert_eq!(ranks(&h, guild).await, before, "aborted");
+
+    assert_eq!(delete(a, "").await, StatusCode::OK);
+    let after = with(&["member", "leader", "warden"]);
+    assert_eq!(ranks(&h, guild).await, after, "the Warden who joined first");
+    // Somebody who isn't the leader goes without a succession.
+    assert_eq!(delete(b, "").await, StatusCode::OK);
+    assert_eq!(ranks(&h, guild).await, with(&["leader", "warden"]));
+    assert_eq!(delete(c, "").await, StatusCode::OK);
+    assert_eq!(ranks(&h, guild).await, with(&["leader"]));
+    assert_eq!(delete(d, "").await, StatusCode::OK);
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM guild WHERE guild_id = $1")
+        .bind(guild)
+        .fetch_one(&h.realm_db("silverpine").await)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "nobody is left");
+}
+
+/// Without a Warden the member who joined first leads the guild, also when the deleted account had
+/// several characters in it.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn a_member_takes_over_without_a_warden() {
+    let h = start().await;
+    let (_, _, admin) = h.account(Role::Admin).await;
+    let (a, b, c) = (h.signup().await.2, h.signup().await.2, h.signup().await.2);
+    let start = [(a, "leader"), (a, "warden"), (b, "member"), (c, "member")];
+    let (guild, ids) = guild_of(&h, &start).await;
+    let path = format!("/admin/accounts/{a}");
+    let (status, body) = h.call(Method::DELETE, &path, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let expected = [(ids[2], "leader".into()), (ids[3], "member".into())];
+    assert_eq!(ranks(&h, guild).await, expected);
 }
 
 /// Deletion follows the role rules and prepares nothing when refused; failure injection is off

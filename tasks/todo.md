@@ -242,11 +242,11 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] denial, 5 minutes and expiry as for friends, for the whole guild
   - [x] two guilds accepted at the same moment: exactly one counts
   - [x] seeded and existing officers are Wardens
-- [ ] **Task 43: Wardens, kicking, leaving, and leaders who are gone (M)** **Verify:** `game-server/tests/guild.rs`; `account-service/tests/admin.rs` for the deletion, including the abort **Depends on:** 42
-  - [ ] every cell of the table above is tested, the empty ones as refusals
-  - [ ] whoever is kicked, promoted or demoted is told at once if they are in the town
-  - [ ] promoting, kicking and handing over at the same moment never leave a guild with no leader or with two
-  - [ ] deleting a leader's account passes the guild on; if the deletion is aborted, nothing has changed
+- [x] **Task 43: Wardens, kicking, leaving, and leaders who are gone (M)** **Verify:** `game-server/tests/guild.rs`; `account-service/tests/admin.rs` for the deletion, including the abort **Depends on:** 42
+  - [x] every cell of the table above is tested, the empty ones as refusals
+  - [x] whoever is kicked, promoted or demoted is told at once if they are in the town
+  - [x] promoting, kicking and handing over at the same moment never leave a guild with no leader or with two
+  - [x] deleting a leader's account passes the guild on; if the deletion is aborted, nothing has changed
 - [ ] **Task 44: Docs (S)** **Depends on:** 41, 43
   - [ ] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
   - [ ] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed

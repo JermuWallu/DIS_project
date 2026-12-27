@@ -1,17 +1,45 @@
-//! The guild tab beside the town (SPEC Decision 13): the guild of the character being played, or a
-//! form to found one.
+//! The guild tab beside the town (SPEC Decision 13): the guild of the character being played, with
+//! what its rank may do, or a form to found one.
 //!
 //! The members are read when the tab opens and whenever the server says that something has changed.
 //! Who of them is in the town costs nothing extra: the client knows everybody there.
 
 use std::cmp::Reverse;
 
-use common::api::{FoundGuildRequest, GuildInfo, GuildMember, GuildRank, Sourced};
+use common::api::{FoundGuildRequest, GuildInfo, GuildMember, GuildRank, SetRankRequest, Sourced};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::api::Api;
 use crate::task::{Task, take};
 use crate::theme;
+
+/// Something the player wants to change in the guild.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Give a member another rank; `Leader` hands the guild over.
+    Rank(i64, GuildRank),
+    /// Send a member away.
+    Remove(i64),
+    Leave,
+    Disband,
+}
+
+impl Change {
+    /// What to ask before doing it, if it can't easily be undone.
+    ///
+    /// **Inputs:** `name` – of the member it is about. **Output:** the question.
+    fn question(&self, name: &str) -> Option<String> {
+        match self {
+            Change::Rank(_, GuildRank::Leader) => {
+                Some(format!("Make {name} the leader, and yourself a Warden?"))
+            }
+            Change::Rank(..) => None,
+            Change::Remove(_) => Some(format!("Send {name} away?")),
+            Change::Leave => Some("Leave the guild?".into()),
+            Change::Disband => Some("Disband the guild for everybody?".into()),
+        }
+    }
+}
 
 /// The guild of one character.
 pub struct Guild {
@@ -25,6 +53,8 @@ pub struct Guild {
     error: Option<String>,
     /// The name for a new guild, as typed.
     name: String,
+    /// A change that waits for a yes, with the question.
+    sure: Option<(Change, String)>,
     t_read: Option<Task<Sourced<Option<GuildInfo>>>>,
     t_change: Option<Task<()>>,
 }
@@ -41,6 +71,7 @@ impl Guild {
             info: None,
             error: None,
             name: String::new(),
+            sure: None,
             t_read: None,
             t_change: None,
         }
@@ -89,7 +120,10 @@ impl Guild {
         match &read.data {
             Some(guild) => {
                 heading(ui, &guild.name, &source);
-                members(ui, guild, self.me, is_here);
+                let clicked = members(ui, guild, self.me, is_here);
+                if let Some(change) = self.confirmed(ui, clicked) {
+                    self.change(ui.ctx(), api, change);
+                }
             }
             None => {
                 heading(ui, "No guild", &source);
@@ -104,6 +138,63 @@ impl Guild {
                 }
             }
         }
+    }
+
+    /// Asks before a change that can't easily be undone.
+    ///
+    /// **Inputs:** `ui`; `clicked` – what was clicked just now, with the question.
+    /// **Output:** the change to make, once it is certain.
+    fn confirmed(
+        &mut self,
+        ui: &mut egui::Ui,
+        clicked: Option<(Change, Option<String>)>,
+    ) -> Option<Change> {
+        match clicked {
+            Some((change, Some(question))) => self.sure = Some((change, question)),
+            Some((change, None)) => {
+                self.sure = None;
+                return Some(change);
+            }
+            None => {}
+        }
+        let (change, question) = self.sure.clone()?;
+        let mut answer = None;
+        // Over the list, so it is seen wherever the list has been scrolled to.
+        egui::Window::new("guild question")
+            .title_bar(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-40.0, 210.0))
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new(question).strong());
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new(YES).color(theme::RED)).clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.button("No").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        let yes = answer?;
+        self.sure = None;
+        yes.then_some(change)
+    }
+
+    /// Sends a change to the server. **Inputs:** `ctx`, `api`, `change`. **Output:** none.
+    fn change(&mut self, ctx: &egui::Context, api: &Api, change: Change) {
+        let (a, game, realm, me) = (api.clone(), self.game.clone(), self.realm.clone(), self.me);
+        self.t_change = Some(Task::spawn(ctx, move || match change {
+            Change::Rank(member, rank) => {
+                let req = SetRankRequest {
+                    character_id: me,
+                    rank,
+                };
+                a.set_guild_rank(&game, &realm, member, &req)
+            }
+            Change::Remove(member) => a.leave_guild(&game, &realm, me, member),
+            Change::Leave => a.leave_guild(&game, &realm, me, me),
+            Change::Disband => a.disband_guild(&game, &realm, me),
+        }));
     }
 
     /// Draws the form for a new guild. **Inputs:** `ui`. **Output:** `true` if it is to be founded.
@@ -124,6 +215,12 @@ impl Guild {
         .inner
     }
 }
+
+/// The button that confirms a change.
+const YES: &str = "Yes";
+
+/// The menu beside a member.
+const MENU: &str = "⚙";
 
 /// The button that founds a guild.
 const FOUND: &str = "Found guild";
@@ -147,10 +244,43 @@ fn title(rank: GuildRank) -> (&'static str, Color32) {
     }
 }
 
+/// Draws the menu with what the own rank may do to a member; nothing if that is nothing.
+///
+/// **Inputs:** `ui`; `rank` – the own; `member`. **Output:** what was clicked.
+fn menu(ui: &mut egui::Ui, rank: GuildRank, member: &GuildMember) -> Option<Change> {
+    let id = member.character_id;
+    let mut all = Vec::new();
+    if rank.may_lead() {
+        all.push(match member.rank {
+            GuildRank::Member => ("Make a Warden", Change::Rank(id, GuildRank::Warden)),
+            _ => ("Make a normal member", Change::Rank(id, GuildRank::Member)),
+        });
+        all.push(("Hand the guild over", Change::Rank(id, GuildRank::Leader)));
+    }
+    if rank.may_remove(member.rank) {
+        all.push(("Send away", Change::Remove(id)));
+    }
+    if all.is_empty() {
+        return None;
+    }
+    let shown = ui.menu_button(MENU, |ui| {
+        let clicked = |(text, _): &(&str, Change)| ui.button(*text).clicked();
+        all.into_iter().find(clicked).map(|(_, change)| change)
+    });
+    shown.inner.flatten()
+}
+
 /// Draws the members: by rank, and in each rank those who are in the town first.
 ///
-/// **Inputs:** `ui`, `guild`; `me` – the own character; `is_here`. **Output:** none.
-fn members(ui: &mut egui::Ui, guild: &GuildInfo, me: i64, is_here: impl Fn(i64) -> bool) {
+/// **Inputs:** `ui`, `guild`; `me` – the own character; `is_here`.
+/// **Output:** the change that was clicked, with the question to ask first, if there is one.
+fn members(
+    ui: &mut egui::Ui,
+    guild: &GuildInfo,
+    me: i64,
+    is_here: impl Fn(i64) -> bool,
+) -> Option<(Change, Option<String>)> {
+    let mut clicked = None;
     let mut all: Vec<(bool, &GuildMember)> = guild
         .members
         .iter()
@@ -158,10 +288,22 @@ fn members(ui: &mut egui::Ui, guild: &GuildInfo, me: i64, is_here: impl Fn(i64) 
         .collect();
     all.sort_by_key(|(here, m)| (Reverse(m.rank), !here));
     let here = all.iter().filter(|(here, _)| *here).count();
-    ui.label(RichText::new(format!("{} members, {here} in the town", all.len())).small());
+    ui.horizontal(|ui| {
+        let members = if all.len() == 1 { "member" } else { "members" };
+        let count = format!("{} {members}, {here} in the town", all.len());
+        ui.label(RichText::new(count).small());
+        let (text, change) = if guild.rank.may_lead() {
+            ("Disband", Change::Disband)
+        } else {
+            ("Leave", Change::Leave)
+        };
+        if ui.small_button(text).clicked() {
+            clicked = Some((change, change.question("")));
+        }
+    });
     egui::Grid::new("guild")
         .striped(true)
-        .num_columns(2)
+        .num_columns(3)
         .show(ui, |ui| {
             for (here, m) in all {
                 ui.horizontal(|ui| {
@@ -172,9 +314,15 @@ fn members(ui: &mut egui::Ui, guild: &GuildInfo, me: i64, is_here: impl Fn(i64) 
                 });
                 let (rank, color) = title(m.rank);
                 ui.label(RichText::new(rank).color(color));
+                if m.character_id != me
+                    && let Some(change) = menu(ui, guild.rank, m)
+                {
+                    clicked = Some((change, change.question(&m.name)));
+                }
                 ui.end_row();
             }
         });
+    clicked
 }
 
 #[cfg(test)]
@@ -233,6 +381,53 @@ mod tests {
         assert!(has(&texts, "Leader") && has(&texts, "Warden") && has(&texts, "Member"));
         let order = ["Aria", "Brann", "Dorn", "Cora"].map(|name| height(&texts, name));
         assert!(order.is_sorted(), "{order:?}");
+    }
+
+    /// Clicks through the tab. **Inputs:** `rank` – the own; `path` – the texts to click in turn.
+    /// **Output:** the texts on the screen after the last click, and the changes to be made.
+    fn clicks(rank: GuildRank, path: &[&str]) -> (Texts, Vec<Change>) {
+        let ctx = egui::Context::default();
+        let mut guild = tab(None);
+        // One Warden and one member besides the own character.
+        let mut info = dawnguard(rank);
+        info.members.truncate(3);
+        let mut changes = Vec::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            let clicked = members(ui, &info, 1, |_| true);
+            changes.extend(guild.confirmed(ui, clicked));
+        };
+        let mut texts = frame(&ctx, &mut draw, vec![]);
+        for text in path {
+            texts = click(&ctx, &mut draw, text);
+        }
+        (texts, changes)
+    }
+
+    /// Every rank finds exactly what it may do. What can't easily be undone needs a yes.
+    #[test]
+    fn each_rank_has_its_buttons() {
+        use GuildRank::{Leader, Member, Warden};
+        let (texts, _) = clicks(Member, &[]);
+        assert!(!has(&texts, MENU) && has(&texts, "Leave") && !has(&texts, "Disband"));
+
+        // `click` takes the last menu, which is the normal member's.
+        let (texts, _) = clicks(Warden, &[MENU]);
+        assert!(has(&texts, "Send away") && !has(&texts, "Make a Warden"));
+        assert_eq!(texts.iter().filter(|(t, _)| t == MENU).count(), 1);
+        let (texts, changes) = clicks(Warden, &[MENU, "Send away"]);
+        assert!(has(&texts, "Send Cora away?") && changes.is_empty());
+        let (texts, changes) = clicks(Warden, &[MENU, "Send away", "No"]);
+        assert!(!has(&texts, "Send Cora away?") && changes.is_empty());
+        let (_, changes) = clicks(Warden, &[MENU, "Send away", YES]);
+        assert_eq!(changes, [Change::Remove(3)]);
+
+        let (_, changes) = clicks(Leader, &[MENU, "Make a Warden"]);
+        assert_eq!(changes, [Change::Rank(3, Warden)], "can be undone");
+        let (_, changes) = clicks(Leader, &[MENU, "Hand the guild over", YES]);
+        assert_eq!(changes, [Change::Rank(3, Leader)]);
+        let (texts, changes) = clicks(Leader, &["Disband", YES]);
+        assert!(!has(&texts, "Leave"));
+        assert_eq!(changes, [Change::Disband]);
     }
 
     /// Without a guild there is a form, and a name that is too short can't be sent.
