@@ -28,7 +28,7 @@ use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
-use common::world_msg::{ClientMsg, SaveKind, ServerMsg, TICK_MS};
+use common::world_msg::{ClientMsg, Progress, SaveKind, ServerMsg, TICK_MS};
 use sqlx::PgPool;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{MissedTickBehavior, interval, timeout};
@@ -70,6 +70,8 @@ const MAX_MESSAGE: usize = 4096;
 #[derive(Clone)]
 struct Outgoing {
     msg: Message,
+    /// Length without the headers of WebSocket, TCP and IP.
+    size: usize,
     last: bool,
 }
 
@@ -80,6 +82,7 @@ impl Outgoing {
     fn new(msg: &ServerMsg) -> Outgoing {
         let text = serde_json::to_string(msg).expect("server messages are valid JSON");
         Outgoing {
+            size: text.len(),
             msg: Message::text(text),
             last: matches!(msg, ServerMsg::Closed { .. }),
         }
@@ -88,6 +91,7 @@ impl Outgoing {
     /// An update for the WebSocket. **Inputs:** `packet`. **Output:** the message.
     fn packet(packet: Vec<u8>) -> Outgoing {
         Outgoing {
+            size: packet.len(),
             msg: Message::binary(packet),
             last: false,
         }
@@ -103,6 +107,16 @@ pub(crate) struct Conn {
     role: Role,
     /// The way for updates.
     route: Route,
+    /// Bytes sent over the WebSocket since the last report in the log.
+    sent: usize,
+}
+
+impl Conn {
+    /// Puts a message into the player's queue. **Inputs:** `msg`. **Output:** `false` if it is full.
+    fn queue(&mut self, msg: Outgoing) -> bool {
+        self.sent += msg.size;
+        self.out.try_send(msg).is_ok()
+    }
 }
 
 /// What connection tasks and database jobs send to the loop.
@@ -344,8 +358,13 @@ async fn run_world(
         }
         slowest = slowest.max(started.elapsed());
         if world.ticks().is_multiple_of(60_000 / TICK_MS) {
+            let (mut udp_bytes, mut tcp_bytes) = (0, 0);
+            for c in conns.values_mut() {
+                udp_bytes += std::mem::take(&mut c.route.sent);
+                tcp_bytes += std::mem::take(&mut c.sent);
+            }
             if !conns.is_empty() {
-                tracing::info!(realm = %realm.realm.id, players = conns.len(), slowest_tick_us = slowest.as_micros(), "world");
+                tracing::info!(realm = %realm.realm.id, players = conns.len(), slowest_tick_us = slowest.as_micros(), udp_bytes, tcp_bytes, "world, last minute");
             }
             slowest = Duration::ZERO;
         }
@@ -357,7 +376,7 @@ async fn run_world(
 ///
 /// **Inputs:** `conns`, `id`, `msg`. **Output:** none.
 fn send_to(conns: &mut HashMap<i64, Conn>, id: i64, msg: Outgoing) {
-    if conns.get(&id).is_some_and(|c| c.out.try_send(msg).is_err()) {
+    if conns.get_mut(&id).is_some_and(|c| !c.queue(msg)) {
         conns.remove(&id);
     }
 }
@@ -369,7 +388,7 @@ fn tell(conns: &mut HashMap<i64, Conn>, to: Option<i64>, msg: &ServerMsg) {
     let msg = Outgoing::new(msg);
     match to {
         Some(id) => send_to(conns, id, msg),
-        None => conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok()),
+        None => conns.retain(|_, c| c.queue(msg.clone())),
     }
 }
 
@@ -378,7 +397,7 @@ fn tell(conns: &mut HashMap<i64, Conn>, to: Option<i64>, msg: &ServerMsg) {
 /// **Inputs:** `conns`, `msg`. **Output:** none.
 fn tell_admins(conns: &mut HashMap<i64, Conn>, msg: &ServerMsg) {
     let msg = Outgoing::new(msg);
-    conns.retain(|_, c| c.role != Role::Admin || c.out.try_send(msg.clone()).is_ok());
+    conns.retain(|_, c| c.role != Role::Admin || c.queue(msg.clone()));
 }
 
 /// What a player is told when a job fails: rule violations as they are, database trouble in
@@ -404,9 +423,8 @@ async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16)
     let (replies, result) = match trained {
         Ok((character, gained_xp)) => {
             let reply = ServerMsg::Trained {
-                skill_id,
                 gained_xp,
-                character: Box::new(character),
+                progress: Progress::of(&character, skill_id),
                 source: primary.name,
             };
             (vec![(character_id, reply)], Ok(()))
@@ -520,11 +538,11 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
     match event {
         Event::Enter {
             player,
-            conn,
+            mut conn,
             welcome,
         } => {
             let id = player.character_id;
-            let _ = conn.out.try_send(Outgoing::new(&welcome));
+            conn.queue(Outgoing::new(&welcome));
             if let Some(old) = conns.insert(id, conn) {
                 let _ = old.out.try_send(Outgoing::new(&ServerMsg::Closed {
                     reason: "this character entered from another window".into(),
@@ -776,6 +794,7 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
             out,
             role,
             route: Route::default(),
+            sent: 0,
         },
         welcome,
     };

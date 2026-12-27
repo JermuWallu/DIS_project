@@ -279,13 +279,13 @@ async fn failover_keeps_the_realm_playable() {
             loop {
                 let msg = trainee.wait(|m| matches!(m, ServerMsg::Trained { .. }));
                 let ServerMsg::Trained {
-                    character, source, ..
+                    progress, source, ..
                 } = msg
                 else {
                     unreachable!()
                 };
-                assert!(character.total_xp > shown, "round {round}: XP was lost");
-                shown = character.total_xp;
+                assert!(progress.total_xp > shown, "round {round}: XP was lost");
+                shown = progress.total_xp;
                 if source == node {
                     return shown;
                 }

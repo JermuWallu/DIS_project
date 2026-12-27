@@ -363,15 +363,14 @@ impl PlayScreen {
             ServerMsg::Players(update) => self.view.update(update, Instant::now()),
             ServerMsg::Entities { entities } => self.view.set_entities(ctx, entities),
             ServerMsg::Trained {
-                skill_id,
                 gained_xp,
-                character,
+                progress,
                 source,
             } => {
-                let skill = skill(skill_id).map_or("?", |s| s.name);
+                let skill = skill(progress.skill_id).map_or("?", |s| s.name);
                 let how = self.view.crystals.describe_own(SaveKind::Training);
                 self.view.float(format!("+{gained_xp} {skill}{how}"));
-                self.world.character = *character;
+                progress.apply(&mut self.world.character);
                 self.source = source;
                 self.message = None;
             }

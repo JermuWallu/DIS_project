@@ -45,12 +45,11 @@ async fn training_updates_skill_total_and_gold() {
     let h = start("eu").await;
     let (_, token) = h.account(Role::Player).await;
     let id = h.character("silverpine", &token).await;
-    let ch = h.train("silverpine", &token, id, 5).await;
-    let mining = ch.skills.iter().find(|s| s.skill_id == 5).unwrap();
+    let mining = h.train("silverpine", &token, id, 5).await;
     assert!(mining.xp > 0);
     assert!(mining.level > 1, "first session reaches at least level 2");
-    assert_eq!(ch.total_xp, mining.xp);
-    assert!(ch.gold > 0);
+    assert_eq!(mining.total_xp, mining.xp);
+    assert!(mining.gold > 0);
 
     let db = h.realm_db("silverpine").await;
     let consistent: bool = sqlx::query_scalar(
@@ -72,7 +71,7 @@ async fn training_updates_skill_total_and_gold() {
     assert_eq!(logged, 1);
     assert_eq!(
         gold(&db, id).await,
-        ch.gold,
+        mining.gold,
         "the player saw what is stored"
     );
 }

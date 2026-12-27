@@ -68,6 +68,46 @@ pub struct EntityView {
     pub level: i32,
 }
 
+/// What a training session has changed about a character.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    pub skill_id: i16,
+    /// Of this skill.
+    pub level: i16,
+    pub xp: i64,
+    pub gold: i64,
+    pub total_xp: i64,
+    pub total_level: i64,
+}
+
+impl Progress {
+    /// Takes the numbers from a character that has just trained.
+    ///
+    /// **Inputs:** `character` – after the commit; `skill_id`. **Output:** the progress.
+    pub fn of(character: &CharacterInfo, skill_id: i16) -> Progress {
+        let skill = character.skills.iter().find(|s| s.skill_id == skill_id);
+        Progress {
+            skill_id,
+            level: skill.map_or(1, |s| s.level),
+            xp: skill.map_or(0, |s| s.xp),
+            gold: character.gold,
+            total_xp: character.total_xp,
+            total_level: character.total_level,
+        }
+    }
+
+    /// Puts the numbers into a character. **Inputs:** `character`. **Output:** none.
+    pub fn apply(&self, character: &mut CharacterInfo) {
+        let skills = &mut character.skills;
+        if let Some(s) = skills.iter_mut().find(|s| s.skill_id == self.skill_id) {
+            (s.level, s.xp) = (self.level, self.xp);
+        }
+        character.gold = self.gold;
+        character.total_xp = self.total_xp;
+        character.total_level = self.total_level;
+    }
+}
+
 /// What a save is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,9 +162,9 @@ pub enum ServerMsg {
     Entities { entities: Vec<EntityView> },
     /// A training session has been committed.
     Trained {
-        skill_id: i16,
         gained_xp: i64,
-        character: Box<CharacterInfo>,
+        #[serde(flatten)]
+        progress: Progress,
         /// Database node that committed it.
         source: String,
     },
@@ -175,4 +215,41 @@ pub enum ServerMsg {
     Notice { text: String },
     /// The session has ended and the client must not reconnect by itself.
     Closed { reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::SkillLevel;
+    use crate::static_data::SKILLS;
+
+    /// The result of a training session, put into the character from before, gives exactly the
+    /// character from after; and it is much shorter than the whole character.
+    #[test]
+    fn progress_is_all_that_changes() {
+        let skill = |id, name: &str, level, xp| SkillLevel {
+            skill_id: id,
+            name: name.into(),
+            level,
+            xp,
+        };
+        let mut before = CharacterInfo {
+            character_id: 7,
+            realm_id: "silverpine".into(),
+            name: "Aria".into(),
+            gold: 100,
+            total_xp: 5000,
+            total_level: 30,
+            guild: None,
+            skills: SKILLS.iter().map(|s| skill(s.id, s.name, 3, 500)).collect(),
+        };
+        let mut after = before.clone();
+        (after.gold, after.total_xp, after.total_level) = (112, 5150, 31);
+        (after.skills[4].level, after.skills[4].xp) = (4, 650);
+        let progress = Progress::of(&after, after.skills[4].skill_id);
+        let json = |v: &CharacterInfo| serde_json::to_string(v).unwrap();
+        assert!(4 * serde_json::to_string(&progress).unwrap().len() < json(&after).len());
+        progress.apply(&mut before);
+        assert_eq!(json(&before), json(&after));
+    }
 }

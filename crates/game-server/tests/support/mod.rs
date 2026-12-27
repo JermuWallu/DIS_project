@@ -11,14 +11,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::api::{CharacterInfo, ChatMessage, ClusterGroup};
+use common::api::{ChatMessage, ClusterGroup};
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
 use common::map::town;
 use common::packet::Picture;
 use common::topology::Topology;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, EntityView, PlayerView, SaveState, ServerMsg};
+use common::world_msg::{ClientMsg, EntityView, PlayerView, Progress, SaveState, ServerMsg};
 use game_server::{AppState, Options, app};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -224,8 +224,8 @@ impl Harness {
 
     /// Trains one session in the world and leaves again.
     ///
-    /// **Inputs:** `realm`, `token`, `id`, `skill`. **Output:** the character after the commit.
-    pub async fn train(&self, realm: &str, token: &str, id: i64, skill: i16) -> CharacterInfo {
+    /// **Inputs:** `realm`, `token`, `id`, `skill`. **Output:** what has changed.
+    pub async fn train(&self, realm: &str, token: &str, id: i64, skill: i16) -> Progress {
         let player = self.start_training(realm, token, id, skill).await;
         player.wait_trained(skill)
     }
@@ -380,16 +380,12 @@ impl Player {
         }
     }
 
-    /// Waits for a committed training session. **Inputs:** `skill`. **Output:** the character.
-    pub fn wait_trained(&self, skill: i16) -> CharacterInfo {
+    /// Waits for a committed training session. **Inputs:** `skill`. **Output:** what has changed.
+    pub fn wait_trained(&self, skill: i16) -> Progress {
         match self.wait(|m| matches!(m, ServerMsg::Trained { .. })) {
-            ServerMsg::Trained {
-                skill_id,
-                character,
-                ..
-            } => {
-                assert_eq!(skill_id, skill);
-                *character
+            ServerMsg::Trained { progress, .. } => {
+                assert_eq!(progress.skill_id, skill);
+                progress
             }
             _ => unreachable!(),
         }

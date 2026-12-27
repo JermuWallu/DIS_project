@@ -149,6 +149,8 @@ pub(crate) struct Route {
     tick: u64,
     /// Since when UDP hasn't confirmed what was sent.
     waiting: Option<Instant>,
+    /// Bytes sent since the last report in the log, without the headers of UDP and IP.
+    pub sent: usize,
 }
 
 impl Route {
@@ -170,7 +172,9 @@ impl Route {
         let Some(addr) = self.addr.filter(|_| packet.len() <= MAX_PACKET) else {
             return true;
         };
-        let _ = udp.socket.try_send_to(packet, addr);
+        if let Ok(n) = udp.socket.try_send_to(packet, addr) {
+            self.sent += n;
+        }
         now.duration_since(*self.waiting.get_or_insert(now)) > PATIENCE
     }
 }
@@ -207,6 +211,7 @@ mod tests {
             got.push(String::from_utf8(buf[..n].to_vec()).unwrap());
         }
         assert_eq!(got, ["abc", "def", "ghi", "jkl", "mno"], "UDP all the time");
+        assert_eq!(route.sent, 15);
     }
 
     /// Only the key opens the way to a player's loop, and only as long as the ticket is kept.
