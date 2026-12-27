@@ -16,6 +16,8 @@ pub struct Api {
     http: Client,
     account_url: String,
     token: Option<String>,
+    /// Percentage of UDP packets to throw away in the town, to show that it does no harm.
+    pub udp_loss: u8,
 }
 
 impl Api {
@@ -31,6 +33,7 @@ impl Api {
             http,
             account_url: account_url.trim_end_matches('/').to_string(),
             token: None,
+            udp_loss: 0,
         }
     }
 

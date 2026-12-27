@@ -33,12 +33,14 @@ pub struct WoahApp {
 impl WoahApp {
     /// Creates the app and applies the theme.
     ///
-    /// **Inputs:** `cc` – eframe creation context; `account_url` – account service URL.
-    /// **Output:** the app.
-    pub fn new(cc: &eframe::CreationContext<'_>, account_url: &str) -> WoahApp {
+    /// **Inputs:** `cc` – eframe creation context; `account_url` – account service URL; `udp_loss` –
+    /// percentage of UDP packets to throw away. **Output:** the app.
+    pub fn new(cc: &eframe::CreationContext<'_>, account_url: &str, udp_loss: u8) -> WoahApp {
         theme::apply(&cc.egui_ctx);
+        let mut api = Api::new(account_url);
+        api.udp_loss = udp_loss;
         WoahApp {
-            api: Api::new(account_url),
+            api,
             account: None,
             screen: Screen::Login(LoginScreen::new(None)),
             logo: Logo::new(&cc.egui_ctx),

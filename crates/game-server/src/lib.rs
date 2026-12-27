@@ -13,7 +13,8 @@
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //!
 //! Background jobs: the leaderboard push ([`leaderboard`]) and the failover monitor ([`failover`]).
-//! Each realm's 2D world has its own loop ([`socket`]) that applies the rules in [`tick`].
+//! Each realm's 2D world has its own loop ([`socket`]) that applies the rules in [`tick`]. Positions
+//! travel over UDP ([`udp`]), on the same port number.
 
 pub mod chat;
 pub mod failover;
@@ -26,6 +27,7 @@ pub mod social;
 pub mod socket;
 pub mod state;
 pub mod tick;
+pub mod udp;
 pub mod world;
 
 use axum::Router;

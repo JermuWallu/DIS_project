@@ -209,6 +209,8 @@ fn popup_place(player: Rect, size: Vec2, town: Rect) -> Pos2 {
 pub struct PlayScreen {
     world: EnterWorld,
     conn: WorldConn,
+    /// UDP packets are thrown away on purpose; the panel then counts them.
+    lossy: bool,
     view: WorldView,
     keys: WalkKeys,
     /// Why the server ended the session, once it has.
@@ -238,15 +240,17 @@ impl PlayScreen {
     pub fn new(ctx: &egui::Context, api: &Api, world: EnterWorld) -> PlayScreen {
         let id = world.character.character_id;
         let wake = ctx.clone();
-        let conn = WorldConn::open(
+        let conn = WorldConn::open_lossy(
             &world.game,
             &world.realm_id,
             api.token().unwrap_or_default(),
             id,
+            api.udp_loss,
             move || wake.request_repaint(),
         );
         PlayScreen {
             conn,
+            lossy: api.udp_loss > 0,
             view: WorldView::new(ctx, id),
             keys: WalkKeys::default(),
             closed: None,
@@ -549,6 +553,11 @@ impl PlayScreen {
             ))
             .small(),
         );
+        if self.lossy {
+            let (received, lost, _) = self.conn.counts.read();
+            let text = format!("UDP: {received} packets arrived, {lost} thrown away on purpose");
+            ui.label(RichText::new(text).color(theme::AMBER).strong());
+        }
         // Always one line high, so the panel doesn't jump when a message appears.
         ui.horizontal(|ui| {
             ui.set_height(20.0);

@@ -150,7 +150,13 @@ async fn a_crowd_pays_whoever_asks() {
     // One more client, which only counts what it is sent.
     let url = format!("http://127.0.0.1:{account_port}");
     let report = tokio::task::spawn_blocking(move || {
-        watch(&url, "silverpine", "aria@woah.test", Duration::from_secs(3))
+        watch(
+            &url,
+            "silverpine",
+            "aria@woah.test",
+            0,
+            Duration::from_secs(3),
+        )
     });
     let report = report.await.unwrap().unwrap();
     assert_eq!(report.players, COUNT + 2);

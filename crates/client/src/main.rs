@@ -16,6 +16,9 @@ struct Args {
         default_value = "http://localhost:8080"
     )]
     account_url: String,
+    /// Throw away this percentage of the UDP packets, to show that the town copes with it.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
+    udp_loss: u8,
 }
 
 /// Opens the client window.
@@ -35,6 +38,9 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "World of Amazing Heroes",
         options,
-        Box::new(move |cc| Ok(Box::new(client::app::WoahApp::new(cc, &args.account_url)))),
+        Box::new(move |cc| {
+            let app = client::app::WoahApp::new(cc, &args.account_url, args.udp_loss);
+            Ok(Box::new(app))
+        }),
     )
 }

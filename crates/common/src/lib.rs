@@ -12,6 +12,7 @@
 //! - [`map`]: the 2D town's tiles
 //! - [`packet`]: the packets with everybody's positions
 //! - [`world_msg`]: the other messages of the 2D world
+//! - [`udp`]: the player's end of the UDP line
 //! - [`world_client`]: the player's side of the connection
 
 pub mod api;
@@ -25,5 +26,6 @@ pub mod packet;
 pub mod password;
 pub mod static_data;
 pub mod topology;
+pub mod udp;
 pub mod world_client;
 pub mod world_msg;

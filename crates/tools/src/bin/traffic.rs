@@ -23,6 +23,9 @@ struct Args {
     /// Player to log in as; needs a character on the realm.
     #[arg(long, default_value = "aria@woah.test")]
     email: String,
+    /// Throw away this percentage of the UDP packets.
+    #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=100))]
+    udp_loss: u8,
     /// Base URL of the account service.
     #[arg(
         long,
@@ -37,7 +40,13 @@ fn main() -> anyhow::Result<()> {
     tools::init_logging();
     let args = Args::parse();
     let time = Duration::from_secs(args.seconds);
-    let report = watch(&args.account_url, &args.realm, &args.email, time)?;
+    let report = watch(
+        &args.account_url,
+        &args.realm,
+        &args.email,
+        args.udp_loss,
+        time,
+    )?;
     println!("{report}");
     Ok(())
 }

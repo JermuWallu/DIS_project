@@ -19,6 +19,7 @@ use common::topology::{Realm, Region, Topology};
 use sqlx::PgPool;
 
 use crate::socket::WorldHandle;
+use crate::udp::UdpPort;
 
 /// Server options (from the environment in production, set directly in tests).
 #[derive(Debug, Clone)]
@@ -29,6 +30,11 @@ pub struct Options {
     pub leaderboard_interval: Duration,
     /// How often the failover monitor checks each realm primary.
     pub health_interval: Duration,
+    /// Where to listen for UDP packets. The server uses its HTTP address (`main.rs`); the default is
+    /// any free port on this machine, for tests.
+    pub udp_listen: String,
+    /// The UDP port to tell the clients, if it isn't the one above.
+    pub udp_public_port: Option<u16>,
 }
 
 impl Default for Options {
@@ -46,6 +52,8 @@ impl Default for Options {
             background_jobs: true,
             leaderboard_interval: Duration::from_secs(secs("LEADERBOARD_INTERVAL", 60)),
             health_interval: Duration::from_secs(secs("HEALTH_INTERVAL", 2)),
+            udp_listen: "127.0.0.1:0".into(),
+            udp_public_port: None,
         }
     }
 }
@@ -163,6 +171,8 @@ pub struct AppState {
     pub realms: Arc<BTreeMap<String, Arc<RealmHandle>>>,
     /// Realm ids in topology order (BTreeMap sorts by name).
     pub realm_order: Arc<Vec<String>>,
+    /// The way for everybody's positions.
+    pub udp: Arc<UdpPort>,
     pub opts: Options,
 }
 
@@ -171,7 +181,8 @@ impl AppState {
     /// node is down.
     ///
     /// **Inputs:** `topo`; `region_id` – e.g. `eu`; `jwt`; `opts`.
-    /// **Output:** the state. **Errors:** unknown region or malformed connection URL.
+    /// **Output:** the state.
+    /// **Errors:** unknown region, malformed connection URL, or the UDP port is taken.
     pub fn new(
         topo: Topology,
         region_id: &str,
@@ -210,6 +221,7 @@ impl AppState {
             region: Arc::new(region),
             topo: Arc::new(topo),
             jwt,
+            udp: Arc::new(UdpPort::bind(&opts.udp_listen, opts.udp_public_port)?),
             opts,
         })
     }

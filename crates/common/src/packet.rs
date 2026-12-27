@@ -123,6 +123,33 @@ impl Update {
     }
 }
 
+/// What a client sends: which player it is, and the newest update that reached it over UDP. The key
+/// takes 8 bytes, the tick follows as a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hello {
+    /// From the welcome message; nobody else knows it.
+    pub key: u64,
+    /// 0 if none has come yet.
+    pub tick: u64,
+}
+
+impl Hello {
+    /// Packs it. **Inputs:** `self`. **Output:** the bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = self.key.to_le_bytes().to_vec();
+        put(&mut out, self.tick);
+        out
+    }
+
+    /// Unpacks it. **Inputs:** `bytes`. **Output:** the packet, `None` if it is damaged.
+    pub fn decode(bytes: &[u8]) -> Option<Hello> {
+        let (key, mut rest) = bytes.split_first_chunk()?;
+        let tick = take(&mut rest)?;
+        let key = u64::from_le_bytes(*key);
+        rest.is_empty().then_some(Hello { key, tick })
+    }
+}
+
 /// Where everybody is, put together from the updates that arrived.
 #[derive(Debug, Clone, Default)]
 pub struct Picture {
@@ -226,6 +253,22 @@ mod tests {
                 .collect();
             let _ = Update::decode(&bytes);
         }
+    }
+
+    /// The client's packet: 9 bytes at first, and nothing but a whole one is accepted.
+    #[test]
+    fn hello_packs_and_unpacks() {
+        for tick in [0, 5, 432_000, u64::MAX] {
+            let hello = Hello {
+                key: 0xFEDC_BA98_7654_3210,
+                tick,
+            };
+            let bytes = hello.encode();
+            assert_eq!(Hello::decode(&bytes), Some(hello));
+            assert_eq!(Hello::decode(&bytes[..bytes.len() - 1]), None);
+            assert_eq!(Hello::decode(&[&bytes[..], &[1]].concat()), None);
+        }
+        assert_eq!(Hello::decode(b""), None);
     }
 
     /// 31 players take less than 200 bytes, and more than 200 fit into one packet.

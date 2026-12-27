@@ -295,8 +295,9 @@ impl WorldView {
                 Some(a) if (a.view.x, a.view.y) == (view.x, view.y) => Avatar { view, ..a },
                 Some(a) => {
                     let at = a.at(now);
-                    // Further than two tiles away is not a step: don't slide across the map.
-                    let from = if at.distance(to) > 2.0 { to } else { at };
+                    // After lost packets several steps come at once. Much further away is no step:
+                    // don't slide across the map.
+                    let from = if at.distance(to) > 5.0 { to } else { at };
                     Avatar {
                         view,
                         from,

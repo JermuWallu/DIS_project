@@ -190,13 +190,13 @@ Details: `tasks/plan.md`, Phase 7.
   - [x] standing still costs nothing once the last change is confirmed
   - [x] 1,000 random ticks with 30 % of all packets lost, late or doubled: afterwards every client's picture equals the server's
   - [x] damaged or foreign packets are refused without a crash
-- [ ] **Task 35: The positions travel over UDP (M)** **Verify:** tests with real sockets: normal, wrong key, blocked, and a relay that drops 30 %; crowd test; the kernel's packet counters beside `traffic` **Depends on:** 34
-  - [ ] after entering, positions arrive over UDP, and the WebSocket carries only what must arrive
-  - [ ] a wrong key gets no answer and changes nothing; a packet can't move or impersonate anybody
-  - [ ] with UDP blocked, the town works over the WebSocket within about 2 seconds
-  - [ ] with 30 % loss on real sockets, everybody ends up where the server has them, and trades are exact
-  - [ ] `--udp-loss` for the client and `traffic`; the side panel shows what was lost, and shows nothing without the setting
-  - [ ] it works through Docker's published port, with 30 crowd players and a tick every 200 ms
+- [x] **Task 35: The positions travel over UDP (M)** **Verify:** tests with real sockets: normal, wrong key, blocked, and a relay that drops 30 %; crowd test; the kernel's packet counters beside `traffic` **Depends on:** 34
+  - [x] after entering, positions arrive over UDP, and the WebSocket carries only what must arrive
+  - [x] a wrong key gets no answer and changes nothing; a packet can't move or impersonate anybody
+  - [x] with UDP blocked, the town works over the WebSocket within about 2 seconds
+  - [x] with 30 % loss on real sockets, everybody ends up where the server has them, and trades are exact
+  - [x] `--udp-loss` for the client and `traffic`; the side panel shows what was lost, and shows nothing without the setting
+  - [x] it works through Docker's published port, with 30 crowd players and a tick every 200 ms
 - [ ] **Task 36: Only what is near, configurable (M, low priority)** **Verify:** tick-rule tests for each setting; a test for reading the settings, also wrong ones; a test that compares camera and area; one test with two connected players at opposite ends of the town **Depends on:** 34
   - [ ] players see each other when one walks into the other's area, and are removed when they walk out of it
   - [ ] for every tile and many window sizes, everything the camera can show lies inside the area

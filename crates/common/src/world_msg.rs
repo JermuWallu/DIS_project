@@ -3,13 +3,14 @@
 //!
 //! Clients send only *inputs*. Every result comes from the server, which collects inputs and
 //! answers once per tick. Where everybody is travels apart from these messages, in small packets
-//! (see [`crate::packet`]).
+//! (see [`crate::packet`]), over UDP if it gets through.
 
 use serde::{Deserialize, Serialize};
 
 use crate::api::{CharacterInfo, CharacterOwner, ChatMessage, ClusterGroup, PublicCharacter};
 use crate::map::Dir;
 use crate::packet::Update;
+use crate::udp::UdpOffer;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
 pub const TICK_MS: u64 = 200;
@@ -103,6 +104,8 @@ pub enum ServerMsg {
         character: Box<CharacterInfo>,
         /// Database node the character was read from.
         source: String,
+        /// The way for the packets with positions.
+        udp: UdpOffer,
     },
     /// Who has come and who has left; on entering, everybody who is here.
     People {

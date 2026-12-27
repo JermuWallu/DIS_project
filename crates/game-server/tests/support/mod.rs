@@ -273,6 +273,11 @@ impl Player {
         msg
     }
 
+    /// How the updates have arrived. **Inputs:** none. **Output:** over UDP, lost, over TCP.
+    pub fn ways(&self) -> (u64, u64, u64) {
+        self.conn.counts.read()
+    }
+
     /// Throws away everything that has arrived. **Inputs:** none. **Output:** none.
     pub fn skip(&self) {
         while self.recv(Duration::ZERO).is_some() {}

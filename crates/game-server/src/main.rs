@@ -1,7 +1,8 @@
 //! Binary entry point of a regional game server.
 //!
 //! Usage: `game-server --region eu` (or `WOAH_REGION`). Listens on the region's
-//! `game_server_port` from `topology.toml` unless `WOAH_LISTEN` is set.
+//! `game_server_port` from `topology.toml` unless `WOAH_LISTEN` is set: TCP for HTTP and the
+//! WebSockets, UDP for the positions.
 
 use anyhow::Context;
 use clap::Parser;
@@ -31,10 +32,17 @@ async fn main() -> anyhow::Result<()> {
         .init();
     let args = Args::parse();
     let topo = Topology::load_default().context("load topology")?;
-    let state = AppState::new(topo, &args.region, JwtKeys::from_env(), Options::default())?;
-    game_server::spawn_background_jobs(&state);
+    let region = topo
+        .region(&args.region)
+        .with_context(|| format!("region {} is not in the topology", args.region))?;
     let listen = std::env::var("WOAH_LISTEN")
-        .unwrap_or_else(|_| format!("0.0.0.0:{}", state.region.game_server_port));
+        .unwrap_or_else(|_| format!("0.0.0.0:{}", region.game_server_port));
+    let opts = Options {
+        udp_listen: listen.clone(),
+        ..Options::default()
+    };
+    let state = AppState::new(topo, &args.region, JwtKeys::from_env(), opts)?;
+    game_server::spawn_background_jobs(&state);
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("bind {listen}"))?;

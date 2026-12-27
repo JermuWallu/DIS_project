@@ -1,6 +1,7 @@
 //! The 2D world's connections and loop (SPEC Decision 10).
 //!
-//! `GET /realms/{realm}/world` upgrades to a WebSocket. These tasks work together:
+//! `GET /realms/{realm}/world` upgrades to a WebSocket. It carries everything that must arrive;
+//! where people are goes over UDP ([`crate::udp`]). These tasks work together:
 //! - **one connection task per player** checks who it is, then passes inputs to the loop and
 //!   updates to the player. It re-checks the account every 5 s, so a ban or kick ends the session.
 //! - **one loop per realm** runs [`World::tick`] every [`TICK_MS`] and never waits for a database.
@@ -14,6 +15,7 @@
 //! read. Moderators and admins who inspect a player also learn which account it belongs to.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,11 +23,11 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
+use common::api::CharacterInfo;
 use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
-use common::packet::Update;
 use common::world_msg::{ClientMsg, SaveKind, ServerMsg, TICK_MS};
 use sqlx::PgPool;
 use tokio::sync::{Notify, mpsc};
@@ -39,6 +41,7 @@ use crate::realms::{load_characters, public_character};
 use crate::saves::Save;
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
+use crate::udp::{Route, UdpPort};
 use crate::world::town_entities;
 
 /// How often an open connection's account is checked again.
@@ -82,10 +85,10 @@ impl Outgoing {
         }
     }
 
-    /// Packs an update. **Inputs:** `update`. **Output:** the packet.
-    fn packet(update: &Update) -> Outgoing {
+    /// An update for the WebSocket. **Inputs:** `packet`. **Output:** the message.
+    fn packet(packet: Vec<u8>) -> Outgoing {
         Outgoing {
-            msg: Message::binary(update.encode()),
+            msg: Message::binary(packet),
             last: false,
         }
     }
@@ -98,6 +101,8 @@ pub(crate) struct Conn {
     out: mpsc::Sender<Outgoing>,
     /// Admins may see the databases; staff see whose a character is.
     role: Role,
+    /// The way for updates.
+    route: Route,
 }
 
 /// What connection tasks and database jobs send to the loop.
@@ -116,6 +121,14 @@ pub(crate) enum Event {
         character_id: i64,
         conn: u64,
         msg: ClientMsg,
+    },
+    /// A player's packet came over UDP.
+    Packet {
+        character_id: i64,
+        conn: u64,
+        from: SocketAddr,
+        /// The newest update that arrived there over UDP.
+        tick: u64,
     },
     /// A database job has finished.
     Done {
@@ -177,16 +190,22 @@ impl Default for WorldHandle {
     }
 }
 
-/// Starts the world loop of every realm that doesn't have one yet.
+/// Starts the world loop of every realm that doesn't have one yet, and the UDP socket's.
 ///
 /// **Inputs:** `st`. **Output:** none; the loops run as tokio tasks.
 pub fn start_worlds(st: &AppState) {
+    let mut first = false;
     for realm in st.realms_in_order() {
         if let Some(inbox) = realm.world.inbox.lock().expect("world inbox").take() {
-            tokio::spawn(run_world(realm.clone(), st.profile_replica.clone(), inbox));
+            first = true;
+            let (profiles, udp) = (st.profile_replica.clone(), st.udp.clone());
+            tokio::spawn(run_world(realm.clone(), profiles, udp, inbox));
             tokio::spawn(watch_databases(st.clone(), realm.clone()));
             tokio::spawn(watch_entities(realm.clone()));
         }
+    }
+    if first {
+        tokio::spawn(st.udp.clone().listen());
     }
 }
 
@@ -244,9 +263,14 @@ async fn watch_databases(st: AppState, realm: Arc<RealmHandle>) {
 
 /// The loop of one realm's world.
 ///
-/// **Inputs:** `realm`; `profiles` – the region's profile replica; `inbox` – events from the
-/// connections. **Output:** never returns.
-async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::Receiver<Event>) {
+/// **Inputs:** `realm`; `profiles` – the region's profile replica; `udp` – the server's UDP socket;
+/// `inbox` – events from the connections. **Output:** never returns.
+async fn run_world(
+    realm: Arc<RealmHandle>,
+    profiles: PgPool,
+    udp: Arc<UdpPort>,
+    mut inbox: mpsc::Receiver<Event>,
+) {
     let (saver, positions) = mpsc::unbounded_channel();
     tokio::spawn(save_positions(realm.clone(), positions));
     let mut world = World::new(town(), &realm.realm.name);
@@ -266,7 +290,11 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
         for effect in world.tick(inputs) {
             match effect {
                 Effect::Update { to, update } => {
-                    send_to(&mut conns, to, Outgoing::packet(&update));
+                    let packet = update.encode();
+                    let route = conns.get_mut(&to).map(|c| &mut c.route);
+                    if route.is_some_and(|r| r.send(&udp, &packet, started)) {
+                        send_to(&mut conns, to, Outgoing::packet(packet));
+                    }
                 }
                 Effect::People { to, here, left } => {
                     tell(&mut conns, to, &ServerMsg::People { here, left });
@@ -538,6 +566,16 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
                 ClientMsg::Join { .. } => None,
             }
         }
+        Event::Packet {
+            character_id,
+            conn,
+            from,
+            tick,
+        } => {
+            let c = conns.get_mut(&character_id).filter(|c| c.id == conn)?;
+            c.route.heard(from, tick);
+            Some(Input::Confirmed(character_id, tick))
+        }
         Event::Done { replies, input } => {
             for (id, msg) in replies {
                 tell(conns, Some(id), &msg);
@@ -619,17 +657,22 @@ async fn send(ws: &mut WebSocket, msg: Outgoing) -> bool {
     ws.send(msg.msg).await.is_ok()
 }
 
+/// Somebody who may enter.
+struct Guest {
+    token: String,
+    role: Role,
+    player: NewPlayer,
+    /// The character as stored now, and the node it was read from.
+    character: CharacterInfo,
+    source: String,
+}
+
 /// Reads the join message and checks the token and the character.
 ///
-/// **Inputs:** `st`, `realm`, `ws`.
-/// **Output:** the session token, the account's role, the player and the welcome message.
+/// **Inputs:** `st`, `realm`, `ws`. **Output:** who it is.
 /// **Errors:** 400 no join message; 401/403 token or account; 403 someone else's character;
 /// 404 unknown character; 503 database down.
-async fn admit(
-    st: &AppState,
-    realm: &RealmHandle,
-    ws: &mut WebSocket,
-) -> Result<(String, Role, NewPlayer, ServerMsg), AppError> {
+async fn admit(st: &AppState, realm: &RealmHandle, ws: &mut WebSocket) -> Result<Guest, AppError> {
     let first = timeout(JOIN_TIMEOUT, ws.recv()).await;
     let Ok(Some(Ok(Message::Text(text)))) = first else {
         return Err(AppError::BadRequest("no join message".into()));
@@ -666,13 +709,13 @@ async fn admit(
         .await?
         .pop()
         .ok_or_else(|| AppError::NotFound("character".into()))?;
-    let welcome = ServerMsg::Welcome {
-        character_id,
-        tick_ms: TICK_MS,
-        character: Box::new(character),
+    Ok(Guest {
+        token,
+        role: user.role,
+        player,
+        character,
         source: primary.name,
-    };
-    Ok((token, user.role, player, welcome))
+    })
 }
 
 /// Why a session must end for good, if the error is the player's and not the database's.
@@ -695,7 +738,13 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
 /// **Inputs:** `st`, `realm`, `ws`. **Output:** none.
 async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
-    let (token, role, player, welcome) = match admit(&st, &realm, &mut ws).await {
+    let Guest {
+        token,
+        role,
+        player,
+        character,
+        source,
+    } = match admit(&st, &realm, &mut ws).await {
         Ok(ok) => ok,
         Err(e) => {
             if let Some(msg) = refusal(&e) {
@@ -710,12 +759,22 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let (out, mut outbox) = mpsc::channel(OUTBOX);
     let events = &realm.world.events;
+    // The key works until this function returns.
+    let ticket = st.udp.admit(events, character_id, conn);
+    let welcome = ServerMsg::Welcome {
+        character_id,
+        tick_ms: TICK_MS,
+        character: Box::new(character),
+        source,
+        udp: ticket.offer(),
+    };
     let enter = Event::Enter {
         player,
         conn: Conn {
             id: conn,
             out,
             role,
+            route: Route::default(),
         },
         welcome,
     };

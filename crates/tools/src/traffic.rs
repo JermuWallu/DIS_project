@@ -35,6 +35,8 @@ pub struct Report {
     pub time: Duration,
     /// Players in the realm at the end.
     pub players: usize,
+    /// Updates that came over UDP, were thrown away on purpose, and came over the WebSocket.
+    pub ways: (u64, u64, u64),
     /// The first update has come.
     entered: bool,
 }
@@ -122,27 +124,35 @@ impl fmt::Display for Report {
             )?;
         }
         writeln!(f, "{:<12}{:>36.0}\n", "total", self.rate())?;
-        write!(f, "on entering, once: {:.1} kB", self.entering as f64 / 1e3)
+        writeln!(f, "on entering, once: {:.1} kB", self.entering as f64 / 1e3)?;
+        let (udp, lost, tcp) = self.ways;
+        write!(f, "positions: {udp} packets over UDP, {tcp} over TCP")?;
+        if lost > 0 {
+            write!(f, "; {lost} more thrown away on purpose")?;
+        }
+        Ok(())
     }
 }
 
 /// Joins a realm as a seeded player and counts what the server sends.
 ///
 /// **Inputs:** `account_url`; `realm`; `email` – a player with a character there, who should not be
-/// playing in another window; `time` – how long to watch. **Output:** the report.
+/// playing in another window; `loss` – percentage of UDP packets to throw away; `time` – how long to
+/// watch. **Output:** the report.
 /// **Errors:** a service can't be reached, the login is refused, there is no character on the
 /// realm, or the server ends the session.
 pub fn watch(
     account_url: &str,
     realm: &str,
     email: &str,
+    loss: u8,
     time: Duration,
 ) -> anyhow::Result<Report> {
     let http = Client::builder().timeout(Duration::from_secs(20)).build()?;
     let account_url = account_url.trim_end_matches('/');
     let game = game_server(&http, account_url, realm)?;
     let (token, id) = log_in(&http, account_url, &game, realm, email)?;
-    let conn = WorldConn::open(&game, realm, &token, id, || {});
+    let conn = WorldConn::open_lossy(&game, realm, &token, id, loss, || {});
     let mut report = Report::default();
     let asked = Instant::now();
     let mut entered: Option<Instant> = None;
@@ -164,6 +174,7 @@ pub fn watch(
         }
     }
     report.time = entered.map_or(time, |at| at.elapsed());
+    report.ways = conn.counts.read();
     Ok(report)
 }
 
