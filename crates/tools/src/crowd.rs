@@ -222,6 +222,8 @@ enum Plan {
 /// One player of the crowd.
 struct Walker {
     id: i64,
+    /// The town, with what stands in it.
+    map: Map,
     train: bool,
     rng: StdRng,
     plan: Plan,
@@ -240,6 +242,7 @@ impl Walker {
     fn new(id: i64, train: bool, seed: u64) -> Walker {
         Walker {
             id,
+            map: town().clone(),
             train,
             rng: StdRng::seed_from_u64(seed),
             plan: Plan::Rest(Instant::now()),
@@ -265,6 +268,11 @@ impl Walker {
                     if asks_for_money(&message.body) {
                         self.promise(message.character_id);
                     }
+                }
+                Some(ServerMsg::Entities { entities }) => {
+                    self.map.set_obstacles(entities.iter().map(|e| (e.x, e.y)));
+                    // The way may be blocked now; choose a new one.
+                    self.plan = Plan::Rest(Instant::now());
                 }
                 // A new connection starts with no key held.
                 Some(ServerMsg::Welcome { .. }) => (self.held, self.pressed) = (None, None),
@@ -312,7 +320,7 @@ impl Walker {
     ///
     /// **Inputs:** `conn`; `me` – as the server sees this player. **Output:** none.
     fn act(&mut self, conn: &WorldConn, me: &PlayerView) {
-        let (now, map, at) = (Instant::now(), town(), (me.x, me.y));
+        let (now, map, at) = (Instant::now(), &self.map, (me.x, me.y));
         let want = match &self.plan {
             Plan::Go(route, _) => route.next(map, at),
             _ => None,
@@ -353,7 +361,7 @@ impl Walker {
     ///
     /// **Inputs:** `now`. **Output:** the plan.
     fn new_plan(&mut self, now: Instant) -> Plan {
-        let map = town();
+        let map = &self.map;
         let to = if self.train && self.rng.random_bool(0.6) {
             let skill = SKILLS.choose(&mut self.rng).expect("there are skills");
             map.training_tile(skill.id).expect("every skill has a tile")

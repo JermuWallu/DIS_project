@@ -138,11 +138,11 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] refused with a reason: a blocked, training or spawn tile, an occupied tile (409), an unknown role, a role on something that isn't an NPC; moderators and players get 403
   - [x] `patch_static` upgrades an existing database and can be repeated; the seed places about 25 entities per realm and every training tile stays reachable
   - [x] the current editor keeps working, with x and y instead of the zone, until Task 29 replaces it
-- [ ] **Task 27: They stand in the town and block the way (M)** **Verify:** tick-rule tests, `game-server/tests/tick_world.rs`, one check in `failover.rs`, crowd test; off-screen pictures of the client **Depends on:** 26
-  - [ ] everybody in the realm sees the entities; other realms don't; an edit shows within a second
-  - [ ] walking into one only turns you; you start at the spawn if your saved tile is taken now
-  - [ ] monsters show name, level and health bar; NPCs show their name
-  - [ ] the crowd walks around them, and an entity placed before a failover is still there after it
+- [x] **Task 27: They stand in the town and block the way (M)** **Verify:** tick-rule tests, `game-server/tests/tick_world.rs`, one check in `failover.rs`, crowd test; off-screen pictures of the client **Depends on:** 26
+  - [x] everybody in the realm sees the entities; other realms don't; an edit shows within a second
+  - [x] walking into one only turns you; you start at the spawn if your saved tile is taken now
+  - [x] monsters show name, level and health bar; NPCs show their name
+  - [x] the crowd walks around them, and an entity placed before a failover is still there after it
 - [ ] **Task 28: Talk to NPCs (S)** **Verify:** tick-rule tests; one test with two connected players; client test for the chat panel **Depends on:** 27
   - [ ] facing an NPC shows "E  Talk to Elder Maren"; E shows the bubble and the line in your own chat panel
   - [ ] a second player next to you gets nothing, and `chat_message` has no new row

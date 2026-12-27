@@ -343,6 +343,7 @@ impl PlayScreen {
                 self.source = source;
             }
             ServerMsg::Players { players, .. } => self.view.update(players, Instant::now()),
+            ServerMsg::Entities { entities } => self.view.set_entities(ctx, entities),
             ServerMsg::Trained {
                 skill_id,
                 gained_xp,

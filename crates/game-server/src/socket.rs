@@ -1,9 +1,11 @@
 //! The 2D world's connections and loop (SPEC Decision 10).
 //!
-//! `GET /realms/{realm}/world` upgrades to a WebSocket. Three kinds of task work together:
+//! `GET /realms/{realm}/world` upgrades to a WebSocket. These tasks work together:
 //! - **one connection task per player** checks who it is, then passes inputs to the loop and
 //!   updates to the player. It re-checks the account every 5 s, so a ban or kick ends the session.
 //! - **one loop per realm** runs [`World::tick`] every [`TICK_MS`] and never waits for a database.
+//! - **one entity reader per realm** gives the loop what stands in the town, again after every change
+//!   by an admin.
 //! - **one saver per realm** writes positions to the realm primary, and keeps them for later while
 //!   the database is down.
 //!
@@ -25,7 +27,7 @@ use common::extract::{AuthUser, authenticate};
 use common::map::town;
 use common::world_msg::{ClientMsg, SaveKind, ServerMsg, TICK_MS};
 use sqlx::PgPool;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::chat::store_chat;
@@ -36,12 +38,17 @@ use crate::realms::{load_characters, public_character};
 use crate::saves::Save;
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
+use crate::world::town_entities;
 
 /// How often an open connection's account is checked again.
 const RECHECK: Duration = Duration::from_secs(5);
 
 /// How often the state of the realm's databases is read while an admin is in the town.
 const WATCH_EVERY: Duration = Duration::from_millis(500);
+
+/// How often the entities are read without a change on this server: after a restart of the database
+/// or when another tool has changed them.
+const ENTITIES_EVERY: Duration = Duration::from_secs(5);
 
 /// Time a new connection has to say who it is.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -120,6 +127,8 @@ pub struct WorldHandle {
     inbox: Mutex<Option<mpsc::Receiver<Event>>>,
     /// Admins in the town now.
     admins: AtomicUsize,
+    /// An admin has changed an entity.
+    entities: Notify,
 }
 
 impl WorldHandle {
@@ -132,12 +141,19 @@ impl WorldHandle {
             events,
             inbox: Mutex::new(Some(inbox)),
             admins: AtomicUsize::new(0),
+            entities: Notify::new(),
         }
     }
 
     /// Whether an admin is in the town now. **Inputs:** `self`. **Output:** `true` if so.
     pub(crate) fn has_admins(&self) -> bool {
         self.admins.load(Ordering::Relaxed) > 0
+    }
+
+    /// Has the entities read again, after a change has been committed. **Inputs:** `self`.
+    /// **Output:** none.
+    pub(crate) fn entities_changed(&self) {
+        self.entities.notify_one();
     }
 
     /// Sends an event to the loop. **Inputs:** `event`. **Output:** `false` if the loop is gone.
@@ -161,6 +177,34 @@ pub fn start_worlds(st: &AppState) {
         if let Some(inbox) = realm.world.inbox.lock().expect("world inbox").take() {
             tokio::spawn(run_world(realm.clone(), st.profile_replica.clone(), inbox));
             tokio::spawn(watch_databases(st.clone(), realm.clone()));
+            tokio::spawn(watch_entities(realm.clone()));
+        }
+    }
+}
+
+/// Reads what stands in a realm's town, at the start, after every change and every
+/// [`ENTITIES_EVERY`]. While the database is down, the town stays as it was.
+///
+/// **Inputs:** `realm`. **Output:** returns when the world loop is gone.
+async fn watch_entities(realm: Arc<RealmHandle>) {
+    let mut clock = interval(ENTITIES_EVERY);
+    clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = clock.tick() => {}
+            _ = realm.world.entities.notified() => {}
+        }
+        match town_entities(&realm.primary().pool).await {
+            Ok(all) => {
+                let read = Event::Done {
+                    replies: Vec::new(),
+                    input: Some(Input::Entities(all)),
+                };
+                if !realm.world.post(read).await {
+                    return;
+                }
+            }
+            Err(e) => tracing::debug!(realm = %realm.realm.id, error = %e, "entities not read"),
         }
     }
 }
@@ -220,6 +264,16 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
                     });
                     // A player who can't keep up loses the connection, not the others their tick.
                     conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
+                }
+                Effect::Entities { to, entities } => {
+                    let msg = ServerMsg::Entities { entities };
+                    match to {
+                        Some(id) => tell(&conns, id, &msg),
+                        None => {
+                            let msg = Outgoing::new(&msg);
+                            conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
+                        }
+                    }
                 }
                 Effect::Save(positions) => {
                     let _ = saver.send(positions);

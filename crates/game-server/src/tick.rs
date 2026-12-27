@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use common::api::ChatMessage;
 use common::map::{Dir, Map};
-use common::world_msg::{PlayerView, TICK_MS};
+use common::world_msg::{EntityView, PlayerView, TICK_MS};
 
 /// Positions are saved every 10 s (and when a player leaves).
 const SAVE_EVERY: u64 = 10_000 / TICK_MS;
@@ -24,6 +24,15 @@ pub struct NewPlayer {
     pub name: String,
     /// Position saved in the realm database, if any.
     pub saved: Option<(i32, i32)>,
+}
+
+/// Something that stands in the town, as stored in the realm database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entity {
+    /// What everybody sees.
+    pub view: EntityView,
+    /// What it says when talked to; only NPCs have a role.
+    pub npc_role: Option<String>,
 }
 
 /// Something that happened since the last tick.
@@ -52,6 +61,8 @@ pub enum Input {
     },
     /// The database's answer to [`Effect::StoreChat`].
     ChatStored(i64, Result<ChatMessage, String>),
+    /// Everything that stands in the town now, read from the database.
+    Entities(Vec<Entity>),
 }
 
 /// Something the loop has to do after a tick.
@@ -59,6 +70,11 @@ pub enum Input {
 pub enum Effect {
     /// Send everybody the state of the realm.
     Players(Vec<PlayerView>),
+    /// Tell somebody what stands in the town; everybody if `to` is `None`.
+    Entities {
+        to: Option<i64>,
+        entities: Vec<EntityView>,
+    },
     /// Save positions, as `(character_id, x, y)`.
     Save(Vec<(i64, i32, i32)>),
     /// Commit one training session, then answer with [`Input::Trained`].
@@ -93,7 +109,9 @@ struct Player {
 
 /// The state of one realm's world.
 pub struct World {
-    map: &'static Map,
+    /// The town, with the entities as obstacles.
+    map: Map,
+    entities: Vec<Entity>,
     ticks: u64,
     players: BTreeMap<i64, Player>,
     /// Where players stood when they left: newer than the database while the save is under way.
@@ -102,9 +120,10 @@ pub struct World {
 
 impl World {
     /// Creates an empty world. **Inputs:** `map`. **Output:** the world.
-    pub fn new(map: &'static Map) -> World {
+    pub fn new(map: &Map) -> World {
         World {
-            map,
+            map: map.clone(),
+            entities: Vec::new(),
             ticks: 0,
             players: BTreeMap::new(),
             left_at: HashMap::new(),
@@ -128,7 +147,7 @@ impl World {
             changed |= self.apply(input, &mut effects);
         }
         for p in self.players.values_mut() {
-            changed |= step(self.map, p);
+            changed |= step(&self.map, p);
             effects.extend(train(self.ticks, p));
         }
         if changed {
@@ -151,8 +170,18 @@ impl World {
     fn apply(&mut self, input: Input, effects: &mut Vec<Effect>) -> bool {
         match input {
             Input::Enter(new) => {
+                effects.push(self.announce(Some(new.character_id)));
                 self.enter(new);
                 true
+            }
+            Input::Entities(all) => {
+                if all != self.entities {
+                    self.map
+                        .set_obstacles(all.iter().map(|e| (e.view.x, e.view.y)));
+                    self.entities = all;
+                    effects.push(self.announce(None));
+                }
+                false
             }
             Input::Leave(id) => match self.players.remove(&id) {
                 Some(mut p) => {
@@ -230,8 +259,18 @@ impl World {
         }
     }
 
-    /// Adds a player at the last known position, or at the spawn if there is none (or the map has
-    /// changed and it is blocked now). A player who is already here stays where they are.
+    /// The message about what stands in the town.
+    ///
+    /// **Inputs:** `to` – a player, or `None` for everybody. **Output:** the effect.
+    fn announce(&self, to: Option<i64>) -> Effect {
+        Effect::Entities {
+            to,
+            entities: self.entities.iter().map(|e| e.view.clone()).collect(),
+        }
+    }
+
+    /// Adds a player at the last known position, or at the spawn if there is none (or the tile is
+    /// taken now, or the map has changed). A player who is already here stays where they are.
     ///
     /// **Inputs:** `new`. **Output:** none.
     fn enter(&mut self, new: NewPlayer) {
@@ -383,6 +422,71 @@ mod tests {
         };
         assert_eq!(views[0].dir, Dir::Left, "turned towards the tree");
         assert!(w.tick(vec![]).is_empty(), "nothing new to tell anyone");
+    }
+
+    /// A wolf. **Inputs:** `id`, `at`. **Output:** the entity.
+    fn wolf(id: i64, (x, y): (i32, i32)) -> Entity {
+        Entity {
+            view: EntityView {
+                entity_id: id,
+                template_id: 1,
+                name: "Forest Wolf".into(),
+                x,
+                y,
+                level: 5,
+            },
+            npc_role: None,
+        }
+    }
+
+    /// Entities can't be walked through; walking into one only turns the player. When it is gone,
+    /// the way is free.
+    #[test]
+    fn entities_block_the_way() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        w.tick(vec![Input::Entities(vec![wolf(9, (x - 1, y))])]);
+        w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
+        w.tick(vec![]);
+        assert_eq!(at(&w, 1), (x, y));
+        assert_eq!(w.players[&1].view.dir, Dir::Left);
+        w.tick(vec![Input::Entities(vec![])]);
+        assert_eq!(at(&w, 1), (x - 1, y));
+    }
+
+    /// Whoever comes back to a tile that is taken now starts at the spawn. Somebody an entity was
+    /// put on is not caught: they can walk away.
+    #[test]
+    fn a_taken_tile_is_nobodys_home() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x + 2, y));
+        w.tick(vec![Input::Entities(vec![wolf(9, (x + 2, y))])]);
+        w.tick(vec![enter(2, Some((x + 2, y)))]);
+        assert_eq!(at(&w, 2), (x, y));
+        w.tick(vec![Input::Walk(1, Some(Dir::Up)), Input::Walk(1, None)]);
+        assert_eq!(at(&w, 1), (x + 2, y - 1));
+    }
+
+    /// Everybody is told about entities when something has changed, and newcomers when they enter.
+    #[test]
+    fn entities_are_announced() {
+        let mut w = world_with(1, town().spawn);
+        let wolves = vec![wolf(9, (30, 16))];
+        let views: Vec<_> = wolves.iter().map(|e| e.view.clone()).collect();
+        let told = |to, effects: Vec<Effect>| {
+            effects.contains(&Effect::Entities {
+                to,
+                entities: views.clone(),
+            })
+        };
+        let list = || Input::Entities(wolves.clone());
+        assert!(told(None, w.tick(vec![list()])));
+        assert!(w.tick(vec![list()]).is_empty(), "nothing new");
+        assert!(told(Some(2), w.tick(vec![enter(2, None)])));
+        assert!(
+            told(Some(2), w.tick(vec![enter(2, None)])),
+            "also when they come back from another window"
+        );
     }
 
     /// Two players can stand on the same tile.

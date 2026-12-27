@@ -200,6 +200,12 @@ async fn failover_keeps_the_realm_playable() {
 
     for round in 1..=2 {
         let before = realm_gold().await;
+        // Placed by an admin just before the crash.
+        let post = "/admin/realms/silverpine/entities";
+        let wolf = serde_json::json!({"template_id": 1, "x": 36, "y": 9});
+        let (s, wolf) = h.post(post, &admin_token, wolf).await;
+        assert_eq!(s, StatusCode::CREATED, "round {round}: {wolf}");
+        let wolf = wolf["data"]["entity_id"].as_i64().unwrap();
         script("fail_realm.sh", "silverpine");
         let started = Instant::now();
         // Nobody can write now, but the world goes on.
@@ -238,6 +244,13 @@ async fn failover_keeps_the_realm_playable() {
         assert_eq!(silver["status"], "failover");
         assert_eq!(silver["primary_node"], "silverpine-standby");
         crystals([Down, Promoted, OutOfDate]);
+        // The wolf is still there for whoever enters now, read from the promoted standby.
+        let (_, list) = h.get(post, &admin_token).await;
+        assert_eq!(list["source"], "silverpine-standby");
+        let rows = list["data"].as_array().unwrap();
+        assert!(rows.iter().any(|e| e["entity_id"] == wolf), "round {round}");
+        let visitor = h.enter("silverpine", &token, b);
+        visitor.wait_entities(|all| all.iter().any(|e| e.entity_id == wolf));
         // Saves now reach one node only, and the admin is told so.
         let (_, saved) = admin.wait_save(
             c,
@@ -340,6 +353,11 @@ async fn failover_keeps_the_realm_playable() {
             before,
             "round {round}: data survived the rebuild"
         );
+        let path = format!("{post}/{wolf}");
+        let (s, _) = h
+            .call(reqwest::Method::DELETE, &path, Some(&admin_token), None)
+            .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "round {round}: wolf kept");
         let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_message WHERE body = $1")
             .bind(&text)
             .fetch_one(&handle.primary().pool)

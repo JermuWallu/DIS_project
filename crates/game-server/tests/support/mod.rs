@@ -16,7 +16,7 @@ use common::db::connect;
 use common::map::town;
 use common::topology::Topology;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, PlayerView, SaveState, ServerMsg};
+use common::world_msg::{ClientMsg, EntityView, PlayerView, SaveState, ServerMsg};
 use game_server::{AppState, Options, app};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -364,6 +364,16 @@ impl Player {
                 if *character_id == character && want(state))
         }) {
             ServerMsg::Save { id, state, .. } => (id, state),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Waits until the entities in the town are as wanted.
+    ///
+    /// **Inputs:** `want` – predicate. **Output:** the entities.
+    pub fn wait_entities(&self, want: impl Fn(&[EntityView]) -> bool) -> Vec<EntityView> {
+        match self.wait(|m| matches!(m, ServerMsg::Entities { entities } if want(entities))) {
+            ServerMsg::Entities { entities } => entities,
             _ => unreachable!(),
         }
     }

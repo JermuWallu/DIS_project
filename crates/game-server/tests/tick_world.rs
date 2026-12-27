@@ -3,12 +3,14 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::api::NodeHealth;
 use common::auth::Role;
 use common::map::{Dir, town};
 use common::world_msg::{ClientMsg, SaveKind, SaveState, ServerMsg};
+use reqwest::{Method, StatusCode};
+use serde_json::json;
 use support::{start, start_with};
 
 /// Two players in one realm see each other walk; a player in another realm sees neither.
@@ -287,9 +289,9 @@ async fn only_admins_get_the_database_state() {
     tokio::time::sleep(Duration::from_secs(7)).await;
     while admin.conn.try_recv().is_some() {}
     others.push(admin);
-    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + Duration::from_secs(2);
     let mut updates = 0;
-    while std::time::Instant::now() < end {
+    while Instant::now() < end {
         for o in &others {
             match o.conn.recv(Duration::from_millis(10)) {
                 Some(m @ (ServerMsg::Cluster { .. } | ServerMsg::Save { .. })) => {
@@ -304,4 +306,53 @@ async fn only_admins_get_the_database_state() {
     // The first two were connected all the time, so everything they ever got has been checked.
     others[2].send(ClientMsg::Walk { dir: Some(Dir::Up) });
     others[2].wait_player(id, |p| p.dir == Dir::Up);
+}
+
+/// An admin puts a wolf into Silverpine: everybody there sees it within a second and nobody can walk
+/// through it; Ironhollow never hears of it. When it is deleted, the way is free again.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn entities_stand_in_the_town() {
+    let h = start("eu").await;
+    let (_, admin) = h.account(Role::Admin).await;
+    let (_, token) = h.account(Role::Player).await;
+    let id = h.character("silverpine", &token).await;
+    let other = h.character("ironhollow", &token).await;
+    h.place("silverpine", id, (30, 22)).await;
+    let player = h.enter("silverpine", &token, id);
+    let elsewhere = h.enter("ironhollow", &token, other);
+    player.wait_player(id, |p| (p.x, p.y) == (30, 22));
+    elsewhere.wait_player(other, |_| true);
+
+    let name = support::unique("Fang ", 20);
+    let body = json!({"template_id": 1, "x": 31, "y": 22, "name": name});
+    let (s, body) = h
+        .post("/admin/realms/silverpine/entities", &admin, body)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{body}");
+    let placed = Instant::now();
+    let seen = player.wait_entities(|all| all.iter().any(|e| e.name == name));
+    assert!(placed.elapsed() < Duration::from_secs(1), "{placed:?}");
+    let wolf = seen.iter().find(|e| e.name == name).unwrap();
+    assert_eq!((wolf.template_id, wolf.x, wolf.y), (1, 31, 22));
+
+    player.send(ClientMsg::Walk {
+        dir: Some(Dir::Right),
+    });
+    player.wait_player(id, |p| p.dir == Dir::Right);
+    let steps = player.drain_players(Duration::from_millis(700));
+    let mine = steps.iter().filter(|p| p.character_id == id);
+    assert!(mine.clone().all(|p| p.x == 30), "{steps:?}");
+
+    let path = format!("/admin/realms/silverpine/entities/{}", wolf.entity_id);
+    let (s, _) = h.call(Method::DELETE, &path, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    player.wait_entities(|all| all.iter().all(|e| e.name != name));
+    player.wait_player(id, |p| p.x > 30);
+
+    while let Some(m) = elsewhere.conn.try_recv() {
+        if let ServerMsg::Entities { entities } = m {
+            assert!(entities.iter().all(|e| e.name != name), "not in this realm");
+        }
+    }
 }

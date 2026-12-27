@@ -34,6 +34,22 @@ impl Sprite {
         Sprite([Color32::TRANSPARENT; SIZE * SIZE])
     }
 
+    /// Builds a sprite from 16 rows of letters.
+    ///
+    /// **Inputs:** `rows`; `palette` – the colour of each letter as `0xRRGGBB`; other letters stay
+    /// transparent. **Output:** the sprite.
+    pub fn from_rows(rows: &[&str; SIZE], palette: &[(char, u32)]) -> Sprite {
+        let mut s = Sprite::empty();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, c) in row.chars().enumerate() {
+                if let Some((_, hex)) = palette.iter().find(|(p, _)| *p == c) {
+                    s.px(x as i32, y as i32, rgb(*hex));
+                }
+            }
+        }
+        s
+    }
+
     /// Paints one pixel; outside the sprite nothing happens. **Inputs:** `x`, `y`, `c`. **Output:** none.
     fn px(&mut self, x: i32, y: i32, c: Color32) {
         if (0..SIZE as i32).contains(&x) && (0..SIZE as i32).contains(&y) {
@@ -458,9 +474,23 @@ fn colours(id: i64) -> [Color32; 4] {
     ]
 }
 
-/// Draws a character's sheet. **Inputs:** `id`. **Output:** the frames, see [`frame_index`].
-fn character_sprites(id: i64) -> Vec<Sprite> {
-    let c = colours(id);
+/// The look of an NPC, always the same for the same one: soldiers wear a helmet and a red coat, the
+/// elder has white hair, and the others look like anybody.
+///
+/// **Inputs:** `template_id`; `id` – entity. **Output:** as [`colours`].
+fn npc_colours(template_id: i32, id: i64) -> [Color32; 4] {
+    // Not the look of the player with the same number.
+    let [hair, skin, shirt, trousers] = colours(id + 1_000_003);
+    match template_id {
+        6 => [rgb(0xE9E9EE), skin, rgb(0x5B4A8A), trousers],
+        14 => [STONE, skin, rgb(0xA83232), rgb(0x2E3242)],
+        _ => [hair, skin, shirt, trousers],
+    }
+}
+
+/// Draws a character's sheet. **Inputs:** `c` – colours. **Output:** the frames, see
+/// [`frame_index`].
+fn character_sprites(c: [Color32; 4]) -> Vec<Sprite> {
     let step = character(&FRONT, &LEGS_STEP, c);
     let back_step = character(&BACK, &LEGS_STEP, c);
     let side = character(&SIDE, &LEGS_SIDE, c);
@@ -500,7 +530,7 @@ pub struct Sheet {
 
 impl Sheet {
     /// Uploads sprites as one texture. **Inputs:** `ctx`, `name`, `sprites`. **Output:** the sheet.
-    fn new(ctx: &egui::Context, name: String, sprites: &[Sprite]) -> Sheet {
+    pub fn new(ctx: &egui::Context, name: String, sprites: &[Sprite]) -> Sheet {
         let width = SIZE * sprites.len();
         let mut pixels = vec![Color32::TRANSPARENT; width * SIZE];
         for (i, s) in sprites.iter().enumerate() {
@@ -517,7 +547,7 @@ impl Sheet {
     }
 
     /// Draws one sprite. **Inputs:** `painter`, `index`, `rect`. **Output:** none.
-    fn draw(&self, painter: &egui::Painter, index: usize, rect: Rect) {
+    pub fn draw(&self, painter: &egui::Painter, index: usize, rect: Rect) {
         let n = self.count as f32;
         // A hair inside the sprite's edge, so the neighbour never bleeds in.
         let e = 0.01 / SIZE as f32;
@@ -568,8 +598,14 @@ impl CharacterSheet {
         CharacterSheet(Sheet::new(
             ctx,
             format!("character-{id}"),
-            &character_sprites(id),
+            &character_sprites(colours(id)),
         ))
+    }
+
+    /// Draws and uploads an NPC. **Inputs:** `ctx`, `template_id`, `id` – entity. **Output:** the sheet.
+    pub fn npc(ctx: &egui::Context, template_id: i32, id: i64) -> CharacterSheet {
+        let look = character_sprites(npc_colours(template_id, id));
+        CharacterSheet(Sheet::new(ctx, format!("npc-{id}"), &look))
     }
 
     /// Draws the character. **Inputs:** `painter`, `rect`, `dir`, `phase` – see [`frame_index`].
@@ -595,7 +631,7 @@ mod tests {
             assert!(row.chars().all(|c| ".ohsecpb".contains(c)), "{row}");
         }
         // 4 directions × standing, step, other step.
-        assert_eq!(character_sprites(1).len(), 12);
+        assert_eq!(character_sprites(colours(1)).len(), 12);
     }
 
     /// Every tile of the town has its own sprite in the sheet.

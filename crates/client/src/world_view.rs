@@ -8,10 +8,11 @@ use std::time::{Duration, Instant};
 
 use common::map::{Dir, Tile, town};
 use common::static_data::skill;
-use common::world_msg::{PlayerView, SaveKind, SaveState, TICK_MS};
+use common::world_msg::{EntityView, PlayerView, SaveKind, SaveState, TICK_MS};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::crystals::{CRYSTAL_KEY, Crystals};
+use crate::entities::EntityArt;
 use crate::sprites::{CharacterSheet, TileSet};
 use crate::theme;
 
@@ -185,12 +186,32 @@ impl Avatar {
     }
 }
 
+/// Something that is drawn between the players, by the row it stands on.
+enum Standing<'a> {
+    /// A pedestal and its database node.
+    Crystal((i32, i32), usize),
+    Entity(&'a EntityView),
+}
+
+impl Standing<'_> {
+    /// The tile it stands on. **Inputs:** `self`. **Output:** `(x, y)`.
+    fn tile(&self) -> (i32, i32) {
+        match self {
+            Standing::Crystal(tile, _) => *tile,
+            Standing::Entity(e) => (e.x, e.y),
+        }
+    }
+}
+
 /// The town on screen.
 pub struct WorldView {
     me: i64,
     avatars: BTreeMap<i64, Avatar>,
     tiles: TileSet,
     sheets: HashMap<i64, CharacterSheet>,
+    /// The people, monsters and things in the town.
+    entities: Vec<EntityView>,
+    art: EntityArt,
     started: Instant,
     /// What players said last, by character.
     said: HashMap<i64, (Instant, String)>,
@@ -212,6 +233,8 @@ impl WorldView {
             avatars: BTreeMap::new(),
             tiles: TileSet::new(ctx),
             sheets: HashMap::new(),
+            entities: Vec::new(),
+            art: EntityArt::new(ctx),
             started: Instant::now(),
             said: HashMap::new(),
             floats: Vec::new(),
@@ -251,6 +274,14 @@ impl WorldView {
             self.avatars.insert(avatar.view.character_id, avatar);
         }
         self.sheets.retain(|id, _| self.avatars.contains_key(id));
+    }
+
+    /// Takes over what stands in the town.
+    ///
+    /// **Inputs:** `ctx`; `entities` – everything there is. **Output:** none.
+    pub fn set_entities(&mut self, ctx: &egui::Context, entities: Vec<EntityView>) {
+        self.art.prepare(ctx, &entities);
+        self.entities = entities;
     }
 
     /// The player's own character as the server last sent it. **Inputs:** `self`. **Output:** it.
@@ -385,12 +416,22 @@ impl WorldView {
             .interact_pointer_pos()
             .filter(|_| response.clicked());
         let mut clicked = pointer.map(|_| None);
-        let mut crystals = self.crystals.standing().into_iter().peekable();
         let base = |(x, y): (i32, i32)| square(x as f32, y as f32);
+        let crystals = self.crystals.standing().into_iter();
+        let mut standing: Vec<Standing> = crystals
+            .map(|(place, i)| Standing::Crystal(place, i))
+            .chain(self.entities.iter().map(Standing::Entity))
+            .collect();
+        standing.sort_by_key(|s| s.tile().1);
+        let draw_standing = |s: Standing| match s {
+            Standing::Crystal(place, i) => self.crystals.draw(&painter, i, base(place)),
+            Standing::Entity(e) => self.art.draw(&painter, &self.tiles, base((e.x, e.y)), e),
+        };
+        let mut standing = standing.into_iter().peekable();
         for (at, a) in &order {
-            // Players behind a crystal are hidden by it, those in front of it are not.
-            while let Some((place, i)) = crystals.next_if(|((_, y), _)| (*y as f32) < at.y) {
-                self.crystals.draw(&painter, i, base(place));
+            // Players behind something are hidden by it, those in front of it are not.
+            while let Some(s) = standing.next_if(|s| (s.tile().1 as f32) < at.y) {
+                draw_standing(s);
             }
             // Feet stand in the middle of the tile, so the head reaches into the one above.
             let mut body = square(at.x, at.y).translate(vec2(0.0, -tile * 0.25));
@@ -415,11 +456,12 @@ impl WorldView {
                 .or_insert_with(|| CharacterSheet::new(ui.ctx(), a.view.character_id))
                 .draw(&painter, body, a.view.dir, a.phase(now));
         }
-        for (place, i) in crystals {
-            self.crystals.draw(&painter, i, base(place));
-        }
+        standing.for_each(draw_standing);
         self.crystals
             .draw_sparks(&painter, |p| corner(p.x, p.y), tile);
+        for e in &self.entities {
+            EntityArt::draw_tag(&painter, base((e.x, e.y)), e);
+        }
         self.marked = None;
         for (at, a) in &order {
             let colour = if a.view.character_id == self.me {

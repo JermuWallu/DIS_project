@@ -43,6 +43,18 @@ pub struct PlayerView {
     pub training: Option<i16>,
 }
 
+/// Something that stands in the town: a person, a monster or a thing. Nobody can walk through it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityView {
+    pub entity_id: i64,
+    /// What it is and looks like (see `static_data::ENTITY_TEMPLATES`).
+    pub template_id: i32,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub level: i32,
+}
+
 /// What a save is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,6 +94,8 @@ pub enum ServerMsg {
     },
     /// Everybody in the realm; sent after each tick in which something changed.
     Players { tick: u64, players: Vec<PlayerView> },
+    /// Everything that stands in the town; sent on entering and whenever an admin has changed it.
+    Entities { entities: Vec<EntityView> },
     /// A training session has been committed.
     Trained {
         skill_id: i16,

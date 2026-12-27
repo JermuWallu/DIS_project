@@ -11,10 +11,12 @@ use common::error::{AppError, constraint};
 use common::extract::AuthUser;
 use common::map::town;
 use common::static_data::{entity_template, npc_role};
+use common::world_msg::EntityView;
 use sqlx::PgPool;
 
 use crate::realms::validate_character_name;
 use crate::state::AppState;
+use crate::tick::Entity;
 
 /// SELECT list of [`WorldEntity`] (without the spawner's nickname).
 const ENTITY_SQL: &str =
@@ -75,6 +77,34 @@ async fn with_names(st: &AppState, rows: Vec<EntityRow>) -> Vec<WorldEntity> {
             }
         })
         .collect()
+}
+
+/// A row of [`town_entities`]: id, template, name, x, y, level, NPC role.
+type TownRow = (i64, i32, String, i32, i32, i32, Option<String>);
+
+/// Reads everything that stands in a realm's town, for the 2D world.
+///
+/// **Inputs:** `pool` – realm primary. **Output:** the entities, by id. **Errors:** database errors.
+pub async fn town_entities(pool: &PgPool) -> Result<Vec<Entity>, AppError> {
+    let rows: Vec<TownRow> = sqlx::query_as(
+        "SELECT e.entity_id, e.template_id, coalesce(e.name, t.name), e.pos_x, e.pos_y, e.level,
+                e.npc_role
+           FROM world_entity e JOIN entity_template t USING (template_id) ORDER BY e.entity_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    let entity = |(entity_id, template_id, name, x, y, level, npc_role)| Entity {
+        view: EntityView {
+            entity_id,
+            template_id,
+            name,
+            x,
+            y,
+            level,
+        },
+        npc_role,
+    };
+    Ok(rows.into_iter().map(entity).collect())
 }
 
 /// Loads one entity.
@@ -204,7 +234,8 @@ pub async fn spawn(
     let name = req.name.as_deref().unwrap_or_default().trim();
     let place = (req.x, req.y);
     validate(template.kind, Some(place), Some(name), Some(level), role)?;
-    let primary = st.realm(&realm)?.primary();
+    let realm = st.realm(&realm)?;
+    let primary = realm.primary();
     let mut tx = primary.pool.begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO world_entity (template_id, name, pos_x, pos_y, level, npc_role, spawned_by)
@@ -229,6 +260,7 @@ pub async fn spawn(
     )
     .await?;
     tx.commit().await?;
+    realm.world.entities_changed();
     let data = load_entity(&st, &primary.pool, id).await?;
     Ok((
         StatusCode::CREATED,
@@ -250,7 +282,8 @@ pub async fn edit(
     Json(req): Json<EditEntityRequest>,
 ) -> Result<Json<Sourced<WorldEntity>>, AppError> {
     user.require(Role::Admin)?;
-    let primary = st.realm(&realm)?.primary();
+    let realm = st.realm(&realm)?;
+    let primary = realm.primary();
     let mut tx = primary.pool.begin().await?;
     let kind: Option<String> = sqlx::query_scalar(
         "SELECT t.kind FROM world_entity e JOIN entity_template t USING (template_id)
@@ -288,6 +321,7 @@ pub async fn edit(
     let detail = changes.into_iter().flatten().collect::<Vec<_>>().join(", ");
     audit(&mut tx, user.account_id, "entity_edit", id, detail).await?;
     tx.commit().await?;
+    realm.world.entities_changed();
     let data = load_entity(&st, &primary.pool, id).await?;
     Ok(Json(Sourced {
         source: primary.name,
@@ -305,7 +339,8 @@ pub async fn remove(
     user: AuthUser,
 ) -> Result<StatusCode, AppError> {
     user.require(Role::Admin)?;
-    let primary = st.realm(&realm)?.primary();
+    let realm = st.realm(&realm)?;
+    let primary = realm.primary();
     let mut tx = primary.pool.begin().await?;
     let name: Option<String> = sqlx::query_scalar(
         "DELETE FROM world_entity e USING entity_template t
@@ -317,6 +352,7 @@ pub async fn remove(
     let name = name.ok_or_else(|| AppError::NotFound(format!("entity {id} not found")))?;
     audit(&mut tx, user.account_id, "entity_delete", id, name).await?;
     tx.commit().await?;
+    realm.world.entities_changed();
     Ok(StatusCode::NO_CONTENT)
 }
 
