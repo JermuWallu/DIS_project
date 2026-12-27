@@ -264,6 +264,80 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] afterwards: `scripts/deploy.sh --seed` for fresh data, all three VMs healthy, and a message that they are free. This folder is on the new version then, so client and servers match
   - Result on 27 Dec: the update kept all rows on the VMs, and the 32 officers of each realm became Wardens. A friend in North America turned offline 60 s after the region was switched off. Deleting a leader's account passed the guild to the Warden; 0 orphans
 
+## Phase 9: Backups, Global Failover and Encryption (approved 2026-12-27)
+
+Details: `tasks/plan.md`, Phase 9.
+
+**Part 1: Backups**
+
+- [ ] **Task 46: Daily encrypted backups (M)** **Verify:** unit tests for the file and for which backups are kept; `game-server/tests/backup.rs` compares a backup with the database **Depends on:** none
+  - [ ] each realm is backed up once a day, also when the server was off at that time; the interval is a setting
+  - [ ] the 3 newest daily ones are kept, and those made by hand are never deleted by themselves; a failed backup deletes nothing and leaves no half file
+  - [ ] a backup holds everything that was saved before it started, also while 30 players train and trade
+  - [ ] the file can't be read without the key; a damaged one, or one of another realm, is refused
+- [ ] **Task 47: Admins manage the backups (S)** **Verify:** endpoint tests; client tests for the card **Depends on:** 46
+  - [ ] the console lists the backups of a realm; admins make one now and delete one; both are in the audit log
+  - [ ] others get 403
+- [ ] **Task 48: Restore a realm (M)** **Verify:** `game-server/tests/backup.rs` with a crowd in the town; client tests for the countdown and the way back to the realm selection **Depends on:** 47
+  - [ ] the four steps of the table above, in that order: the warning reaches everybody in the town, and the restore never starts while somebody is still in it or a save is under way
+  - [ ] the other realms play on
+  - [ ] afterwards characters, gold, skills, guilds, chat and entities are exactly those of the backup
+  - [ ] nothing saved before the restore appears after it, also with 30 players who trade until they are sent out
+  - [ ] deleted accounts don't come back, and every guild has a leader
+  - [ ] it also works while the realm runs on its promoted standby; a failure leaves the old data and opens the realm
+- [ ] **Task 49: Global backups, and a realm from nothing (S)** **Verify:** delete Ironhollow's databases on this PC and get them back; `test_reset_realm.sh` **Depends on:** 46
+  - [ ] the account service backs up the global database daily, with the same rules
+  - [ ] `scripts/reset_realm.sh <realm> <backup>` builds a realm from a backup, also when all three of its databases are gone
+- [ ] **Checkpoint K: backups**
+  - [ ] `scripts/test_all.sh` passes (it resets the data on this PC)
+  - [ ] real clients off-screen: back up, change gold and a guild, restore; players see the warning, land at the realm selection and enter again
+  - [ ] docs: SPEC, README (backups, traceability, limitations), and an optional part in the demo notes
+- [ ] **Task 50: Merge, push, VMs: backups (S)** **Depends on:** K
+  - [ ] as described under *Each update of the VMs*
+  - [ ] tested there: back up and restore Silverpine while North America plays on
+
+**Part 2: Global failover**
+
+- [ ] **Task 51: One failover for realms and the global database (S)** **Verify:** the existing failover and standby tests, unchanged **Depends on:** none
+  - [ ] the code is shared, and nothing changes for the realms
+- [ ] **Task 52: The global standby takes over (M)** **Verify:** `account-service/tests/failover.rs` against the running stack, with both regions **Depends on:** 51
+  - [ ] after a crash of the global primary, logging in, signing up, friend requests and staff actions work again within about 10 seconds, and people in the towns notice nothing
+  - [ ] whatever was committed right before the crash is there, also in both regional copies; changes after it reach them too
+  - [ ] accounts can be deleted while the standby is in charge, and an unfinished deletion is still resolved
+  - [ ] the account service can restart in that state, and an old primary that comes back is ignored
+  - [ ] the cluster status in the console shows it
+- [ ] **Task 53: Rebuild the global cluster (M)** **Verify:** the failover test runs two cycles; `test_reset_realm.sh` also covers the global cluster **Depends on:** 49, 52
+  - [ ] `reset_global.sh` brings primary and standby back with all data; sign-ups are refused meanwhile, so none is lost
+  - [ ] the services and both regional copies switch back by themselves, and the copies are complete
+  - [ ] the whole cycle works a second time; if a step fails, the data is still in the kept file
+  - [ ] `reset_global.sh <backup>` builds it from a backup. Characters whose account is missing after that are removed with `orphan_check --delete`; without that option it only shows them, as today
+- [ ] **Checkpoint L: the global database survives a crash**
+  - [ ] `scripts/test_all.sh` passes
+  - [ ] real clients off-screen: kill the global primary while somebody plays and somebody else logs in; rebuild it; kill it again
+  - [ ] docs: SPEC, README, and an optional part in the demo notes
+- [ ] **Task 54: Merge, push, VMs: global failover (S)** **Depends on:** L
+  - [ ] as described under *Each update of the VMs*
+  - [ ] tested there: the crash and the rebuild, with friends across both regions, and North America off and on
+
+**Part 3: Encryption**
+
+- [ ] **Task 55: HTTPS and secure WebSockets (M)** **Verify:** tests with a real certificate, a foreign one and a wrong address; the crowd test; recorded traffic contains neither password nor token **Depends on:** none
+  - [ ] login, play, chat, trade, consoles, `crowd` and `traffic` work over TLS; the plain ports are gone
+  - [ ] a client refuses a certificate of another authority, one for another address, and a server without TLS that isn't on the same computer
+  - [ ] with 30 players a tick stays at 200 ms, and a key press shows as quickly as before
+  - [ ] without certificates, `docker compose up` stops with a message that names the script
+- [ ] **Task 56: TLS for all databases (M)** **Verify:** new `scripts/test_tls.sh` (what PostgreSQL itself reports for each connection, and a refused plain one); `test_infra.sh`; both failover tests **Depends on:** 53, 55
+  - [ ] every database refuses an unencrypted connection over the network, also from the other VMs
+  - [ ] services, tools, tests, standbys, replicas and regional copies connect encrypted and check the certificate, also after a failover and a rebuild
+  - [ ] databases that exist keep their data; standbys and replicas are not cloned again
+- [ ] **Checkpoint M: encrypted**
+  - [ ] `scripts/test_all.sh` passes; the traffic per player is measured again
+  - [ ] real clients off-screen: sign up, log in, play, chat, trade, moderate, restore
+  - [ ] docs: SPEC, README (one more command to start, what is encrypted and what isn't), the new addresses in the demo notes, and a closing section that no longer says these three things are missing
+- [ ] **Task 57: Merge, push, VMs: encryption (S)** **Depends on:** M
+  - [ ] as described under *Each update of the VMs*
+  - [ ] tested there: encrypted connections between all three VMs, one crash of a realm and one of the global database
+
 ## Before recording
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
