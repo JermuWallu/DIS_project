@@ -2,6 +2,12 @@
 
 <img src="crates/client/assets/logo.png" width="160" alt="WOAH logo: a shield with a W and two crossed swords">
 
+## Declaration of AI usage
+
+I used Claude a lot during the development of this project, including for writing and refining plans and for generating code. I approved all of the ideas and have reviewed every line of code in this repository, and I am responsible for everything in it. The full statement is in [`AI_USAGE.md`](AI_USAGE.md).
+
+## Overview
+
 A working prototype of the distributed database designed in Part 1 for LUT course CT80A0000 Data-Intensive Systems: the database of a fantasy MMORPG with two regions and three realms.
 
 - **Databases:** 13 PostgreSQL 17 servers. One global cluster holds the accounts, every realm has its own cluster, and each region has its own copy of the account profiles.
