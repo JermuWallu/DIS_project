@@ -24,6 +24,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use common::api::{DeleteAccountResult, Sourced};
 use common::auth::Role;
+use common::characters::delete_characters;
 use common::error::AppError;
 use common::extract::AuthUser;
 use common::topology::{Node, Realm, Topology};
@@ -234,44 +235,6 @@ async fn gather(topo: &Topology, parts: &mut Vec<Participant>) -> Result<(), Sto
     Ok(())
 }
 
-/// Deletes an account's characters on one realm. A guild that loses its leader gets a new one: the
-/// longest-serving Warden, or else the longest-serving member. A guild that loses everybody goes too.
-///
-/// **Inputs:** `conn` – realm, inside a transaction; `account`. **Output:** how many characters.
-/// **Errors:** see [`in_time`].
-async fn delete_characters(conn: &mut PgConnection, account: i64) -> Result<i64, AppError> {
-    // Locked first, like every change of a guild (game server, `guild.rs`), also those that only have
-    // an invitation from or to these characters: somebody may be answering it right now.
-    let guilds = sqlx::query_scalar(
-        "SELECT guild_id FROM guild WHERE guild_id IN (
-             SELECT m.guild_id FROM guild_member m JOIN character c USING (character_id)
-              WHERE c.account_id = $1
-             UNION
-             SELECT i.guild_id FROM guild_invite i
-               JOIN character c ON c.character_id IN (i.character_id, i.invited_by)
-              WHERE c.account_id = $1)
-          ORDER BY guild_id FOR UPDATE",
-    );
-    let guilds: Vec<i64> = in_time(guilds.bind(account).fetch_all(&mut *conn)).await?;
-    // Cascades to every row derived from a character.
-    let delete = sqlx::query("DELETE FROM character WHERE account_id = $1");
-    let deleted = in_time(delete.bind(account).execute(&mut *conn)).await?;
-    let pass_on = sqlx::query(
-        "UPDATE guild_member m SET rank = 'leader'
-           FROM (SELECT DISTINCT ON (guild_id) guild_id, character_id FROM guild_member
-                  WHERE guild_id = ANY($1)
-                  ORDER BY guild_id, rank = 'warden' DESC, joined_at, character_id) heir
-          WHERE m.guild_id = heir.guild_id AND m.character_id = heir.character_id
-            AND NOT EXISTS (SELECT FROM guild_member l
-                             WHERE l.guild_id = m.guild_id AND l.rank = 'leader')",
-    );
-    in_time(pass_on.bind(&guilds).execute(&mut *conn)).await?;
-    let empty = "DELETE FROM guild g
-                  WHERE NOT EXISTS (SELECT FROM guild_member m WHERE m.guild_id = g.guild_id)";
-    in_time(sqlx::query(empty).execute(conn)).await?;
-    Ok(deleted.rows_affected() as i64)
-}
-
 /// Phase 1: deletes the account's rows on every participant and prepares each transaction.
 ///
 /// **Inputs:** `parts` – the global one first, inside the transaction that has locked the account;
@@ -303,7 +266,7 @@ async fn prepare_all(
                 in_time(delete.bind(target).execute(&mut p.conn)).await?;
             } else {
                 exec(&mut p.conn, "BEGIN".into()).await?;
-                characters += delete_characters(&mut p.conn, target).await?;
+                characters += in_time(delete_characters(&mut p.conn, &[target])).await?;
             }
             let fail = fail_at == Some(p.name.as_str());
             prepare(p, gid, fail).await

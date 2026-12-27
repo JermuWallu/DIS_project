@@ -404,3 +404,71 @@ async fn failover_keeps_the_realm_playable() {
             .unwrap_or_else(|e| panic!("round {round}: trading on the rebuilt primary: {e}"));
     }
 }
+
+/// Backups and restores also work while a realm runs on its promoted standby: the backup is read from
+/// there, because the replica no longer follows, and a restore changes that node.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "disruptive: kills and rebuilds the Ironhollow cluster"]
+async fn failover_doesnt_stop_backups() {
+    let _alone = CLUSTER.lock().await;
+    let opts = Options {
+        background_jobs: true,
+        health_interval: Duration::from_secs(1),
+        restore_warning: Duration::ZERO,
+        ..support::test_options()
+    };
+    let h = start_with("eu", opts).await;
+    let handle = h.state.realm("ironhollow").unwrap();
+    let (_, admin) = h.account(Role::Admin).await;
+    let (_, token) = h.account(Role::Player).await;
+    let id = h.character("ironhollow", &token).await;
+    let gold = async |set: Option<i64>| -> i64 {
+        sqlx::query_scalar(
+            "UPDATE character SET gold = coalesce($2, gold) WHERE character_id = $1 RETURNING gold",
+        )
+        .bind(id)
+        .bind(set)
+        .fetch_one(&handle.primary().pool)
+        .await
+        .unwrap()
+    };
+    script("fail_realm.sh", "ironhollow");
+    let started = Instant::now();
+    while !handle.is_failed_over() {
+        assert!(started.elapsed() < Duration::from_secs(20), "no failover");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    gold(Some(500)).await;
+    let path = "/admin/realms/ironhollow/backups";
+    // The daily one may be under way.
+    let made = loop {
+        let (status, made) = h.post(path, &admin, serde_json::json!(null)).await;
+        if status == StatusCode::CREATED {
+            break made;
+        }
+        assert_eq!(status, StatusCode::CONFLICT, "{made}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(made["source"], "ironhollow-standby");
+    gold(Some(3)).await;
+    let restore = format!("{path}/{}/restore", made["id"].as_str().unwrap());
+    let (status, body) = h.post(&restore, &admin, serde_json::json!(null)).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let started = Instant::now();
+    loop {
+        let list = h.get(path, &admin).await.1;
+        if list["doing"].is_null() {
+            assert!(list["error"].is_null(), "{list}");
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{list}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(gold(None).await, 500);
+    script("reset_realm.sh", "ironhollow");
+    while handle.is_failed_over() {
+        assert!(started.elapsed() < Duration::from_secs(120), "not back");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(gold(None).await, 500, "kept by the rebuild");
+}

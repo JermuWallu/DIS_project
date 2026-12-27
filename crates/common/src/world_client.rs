@@ -289,6 +289,7 @@ mod tests {
         assert_eq!(join(&mut second), expected, "joined again");
         let closed = ServerMsg::Closed {
             reason: "bye".into(),
+            realm_closed: false,
         };
         let text = serde_json::to_string(&closed).unwrap();
         second.send(Message::text(text)).unwrap();

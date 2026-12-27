@@ -97,7 +97,8 @@ pub struct RealmStatus {
     pub id: String,
     pub name: String,
     pub kind: String,
-    /// `online`, `failover` (running on its promoted standby) or `down`.
+    /// `online`, `failover` (running on its promoted standby), `restoring` (closed until a backup is
+    /// restored) or `down`.
     pub status: String,
     /// Number of characters on the realm.
     pub population: i64,

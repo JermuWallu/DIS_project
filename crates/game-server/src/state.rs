@@ -78,6 +78,8 @@ pub struct Options {
     pub health_interval: Duration,
     /// How often each realm is backed up (Part 1 §4.1: daily).
     pub backup_interval: Duration,
+    /// How long players are warned before a realm closes for a restore.
+    pub restore_warning: Duration,
     /// Where the backups are kept.
     pub vault: Vault,
     pub sights: Sights,
@@ -89,8 +91,8 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// Defaults, overridable with `LEADERBOARD_INTERVAL`, `HEALTH_INTERVAL` and `BACKUP_INTERVAL`
-    /// (seconds), and with the variables of [`Sights`] and [`Vault::from_env`].
+    /// Defaults, overridable with `LEADERBOARD_INTERVAL`, `HEALTH_INTERVAL`, `BACKUP_INTERVAL`
+    /// and `RESTORE_WARNING` (seconds), and with the variables of [`Sights`] and [`Vault::from_env`].
     ///
     /// **Inputs:** environment. **Output:** the options.
     fn default() -> Options {
@@ -105,6 +107,7 @@ impl Default for Options {
             leaderboard_interval: Duration::from_secs(secs("LEADERBOARD_INTERVAL", 60)),
             health_interval: Duration::from_secs(secs("HEALTH_INTERVAL", 2)),
             backup_interval: Duration::from_secs(secs("BACKUP_INTERVAL", 24 * 60 * 60)),
+            restore_warning: Duration::from_secs(secs("RESTORE_WARNING", 10)),
             vault: Vault::from_env(),
             sights: Sights::read(|var| std::env::var(var).ok()),
             udp_listen: "127.0.0.1:0".into(),
@@ -119,6 +122,18 @@ pub struct PrimaryNode {
     pub pool: PgPool,
     /// Service name, shown to the client as the data source.
     pub name: String,
+    /// Shows that somebody is working with the realm's data (see [`RealmHandle::idle`]).
+    _in_use: Arc<()>,
+}
+
+/// Whether players can use a realm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Open,
+    /// About to close: those in the town play on, but nobody new gets in.
+    Closing,
+    /// Nobody is in the town, and all requests are refused.
+    Closed,
 }
 
 /// Connections to each node of a realm that can be the primary. Enough for everybody in a full
@@ -151,15 +166,44 @@ pub struct RealmHandle {
     /// The realm's 2D world.
     pub world: WorldHandle,
     /// Backups and restores, one at a time.
-    pub upkeep: Upkeep,
+    pub upkeep: Arc<Upkeep>,
+    gate: RwLock<Gate>,
+    /// One more reference for each piece of work with the realm's data.
+    in_use: Arc<()>,
 }
 
 impl RealmHandle {
-    /// The current primary (pool + node name). Cloning a pool is cheap.
+    /// The current primary (pool + node name). Cloning a pool is cheap. Keep it as long as the work
+    /// with it lasts: a restore waits until nobody has one any more.
     ///
     /// **Inputs:** `self`. **Output:** the primary node.
     pub fn primary(&self) -> PrimaryNode {
-        self.primary.read().expect("primary lock").clone()
+        PrimaryNode {
+            _in_use: self.in_use.clone(),
+            ..self.primary.read().expect("primary lock").clone()
+        }
+    }
+
+    /// Whether players can use the realm. **Inputs:** `self`. **Output:** the state.
+    pub fn gate(&self) -> Gate {
+        *self.gate.read().expect("gate")
+    }
+
+    /// Opens or closes the realm. **Inputs:** `gate`. **Output:** none.
+    pub(crate) fn set_gate(&self, gate: Gate) {
+        *self.gate.write().expect("gate") = gate;
+    }
+
+    /// Waits until nobody works with the realm's data.
+    ///
+    /// **Inputs:** `patience`. **Output:** `false` if somebody still does after that time.
+    pub(crate) async fn idle(&self, patience: Duration) -> bool {
+        let wait = async {
+            while Arc::strong_count(&self.in_use) > 1 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(patience, wait).await.is_ok()
     }
 
     /// Makes the standby the realm's primary (after it was promoted).
@@ -169,6 +213,7 @@ impl RealmHandle {
         let node = PrimaryNode {
             pool: self.standby.clone(),
             name: self.realm.standby.service.clone(),
+            _in_use: Arc::default(),
         };
         *self.primary.write().expect("primary lock") = node;
         self.failed_over.store(true, Ordering::SeqCst);
@@ -257,6 +302,7 @@ impl AppState {
             let original = PrimaryNode {
                 pool: connect_lazy(&realm.primary, REALM_CONNECTIONS)?,
                 name: realm.primary.service.clone(),
+                _in_use: Arc::default(),
             };
             let handle = RealmHandle {
                 primary: RwLock::new(original.clone()),
@@ -268,7 +314,9 @@ impl AppState {
                 replica: connect_lazy(&realm.replica, 5)?,
                 failed_over: AtomicBool::new(false),
                 world: WorldHandle::new(),
-                upkeep: Upkeep::default(),
+                upkeep: Arc::default(),
+                gate: RwLock::new(Gate::Open),
+                in_use: Arc::default(),
                 realm: realm.clone(),
             };
             realms.insert(realm.id.clone(), Arc::new(handle));
@@ -287,11 +335,23 @@ impl AppState {
         })
     }
 
-    /// Finds a realm of this region.
+    /// Finds a realm of this region that can be used.
     ///
     /// **Inputs:** `id` – realm id from the URL.
-    /// **Output:** the handle. **Errors:** 404 if the realm isn't served by this region.
+    /// **Output:** the handle.
+    /// **Errors:** 404 if the realm isn't served by this region; 503 while it is closed.
     pub fn realm(&self, id: &str) -> Result<Arc<RealmHandle>, AppError> {
+        let realm = self.any_realm(id)?;
+        if realm.gate() == Gate::Closed {
+            return Err(AppError::Unavailable(being_restored(&realm)));
+        }
+        Ok(realm)
+    }
+
+    /// Finds a realm of this region, also while it is closed.
+    ///
+    /// **Inputs:** `id`. **Output:** the handle. **Errors:** 404 as in [`AppState::realm`].
+    pub fn any_realm(&self, id: &str) -> Result<Arc<RealmHandle>, AppError> {
         self.realms.get(id).cloned().ok_or_else(|| {
             AppError::NotFound(format!(
                 "realm {id} is not served by region {}",
@@ -309,6 +369,11 @@ impl AppState {
             .map(|id| self.realms[id].clone())
             .collect()
     }
+}
+
+/// Why a realm is closed. **Inputs:** `realm`. **Output:** the text for players.
+pub(crate) fn being_restored(realm: &RealmHandle) -> String {
+    format!("{} is being restored from a backup", realm.realm.name)
 }
 
 impl AuthState for AppState {

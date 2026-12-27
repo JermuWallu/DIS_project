@@ -449,7 +449,7 @@ impl Player {
     /// Waits for the server to end the session. **Inputs:** `self`. **Output:** the reason.
     pub fn wait_closed(&self) -> String {
         match self.wait(|m| matches!(m, ServerMsg::Closed { .. })) {
-            ServerMsg::Closed { reason } => reason,
+            ServerMsg::Closed { reason, .. } => reason,
             _ => unreachable!(),
         }
     }

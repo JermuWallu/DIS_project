@@ -20,7 +20,7 @@ use crate::guild::Guild;
 use crate::requests::Requests;
 use crate::screens::moderator::PlayerRef;
 use crate::screens::player_card::{CardAction, Me, PlayerCard};
-use crate::screens::realm_select::EnterWorld;
+use crate::screens::realm_select::{BackTo, EnterWorld};
 use crate::task::{Task, take};
 use crate::theme;
 use crate::world_view::{WalkKeys, WorldView, action_pressed, crystals_pressed, label, read_keys};
@@ -42,6 +42,8 @@ struct NpcLine {
     after: i64,
     name: String,
     text: String,
+    /// The server says it to everybody, and not an NPC to this player.
+    to_all: bool,
 }
 
 /// What the panel beside the town shows above the chat.
@@ -55,6 +57,22 @@ enum Tab {
 /// Height of a tab's contents; the same for all, so the chat keeps its place.
 const TAB: f32 = 252.0;
 
+/// What the app should do after a frame of this screen.
+pub enum PlayOutcome {
+    /// Stay in the town.
+    Stay,
+    /// Open the moderator page of a player.
+    Moderate(PlayerRef),
+    /// The realm has closed: go to the realm selection.
+    Leave(BackTo),
+}
+
+/// The warning before a realm closes. **Inputs:** `reason`; `seconds` – that are left.
+/// **Output:** the text.
+fn closing_text(reason: &str, seconds: u64) -> String {
+    format!("{reason} in {seconds} s. What you do now won't be kept.")
+}
+
 /// State of the play screen.
 pub struct PlayScreen {
     world: EnterWorld,
@@ -65,6 +83,10 @@ pub struct PlayScreen {
     keys: WalkKeys,
     /// Why the server ended the session, once it has.
     closed: Option<String>,
+    /// Because the realm has closed, so there is nothing to stay for.
+    sent_out: bool,
+    /// The realm is about to close: why, and when.
+    closing: Option<(String, Instant)>,
     /// Node that served the last read or write of the character.
     source: String,
     message: Option<(bool, String)>,
@@ -108,6 +130,8 @@ impl PlayScreen {
             view: WorldView::new(ctx, id),
             keys: WalkKeys::default(),
             closed: None,
+            sent_out: false,
+            closing: None,
             source: world.realm_primary.clone(),
             guild: Guild::new(&world.game, &world.realm_id, id),
             world,
@@ -305,10 +329,21 @@ impl PlayScreen {
                     after: self.chat.last().map_or(0, |m| m.message_id),
                     name,
                     text,
+                    to_all: false,
                 });
                 if self.npc_lines.len() > CHAT_KEEP {
                     self.npc_lines.remove(0);
                 }
+            }
+            ServerMsg::Closing { reason, seconds } => {
+                let end = Instant::now() + Duration::from_secs(seconds);
+                self.npc_lines.push(NpcLine {
+                    after: self.chat.last().map_or(0, |m| m.message_id),
+                    name: self.world.realm_name.clone(),
+                    text: closing_text(&reason, seconds),
+                    to_all: true,
+                });
+                self.closing = Some((reason, end));
             }
             ServerMsg::Cluster { realm } => self.view.crystals.update(Some(realm)),
             ServerMsg::Save {
@@ -318,7 +353,13 @@ impl PlayScreen {
                 state,
             } => self.view.save(id, character_id, kind, &state),
             ServerMsg::Notice { text } => self.message = Some((true, text)),
-            ServerMsg::Closed { reason } => self.closed = Some(reason),
+            ServerMsg::Closed {
+                reason,
+                realm_closed,
+            } => {
+                self.closed = Some(reason);
+                self.sent_out = realm_closed;
+            }
         }
     }
 
@@ -342,24 +383,25 @@ impl PlayScreen {
 
     /// Draws the screen.
     ///
-    /// **Inputs:** `ui`, `api`; `friends` – of the player. **Output:** the player whose moderator
-    /// page was asked for, if any.
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        api: &Api,
-        friends: &mut Friends,
-    ) -> Option<PlayerRef> {
+    /// **Inputs:** `ui`, `api`; `friends` – of the player. **Output:** [`PlayOutcome`].
+    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api, friends: &mut Friends) -> PlayOutcome {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, api);
         self.play(&ctx, api, friends);
+        if self.sent_out {
+            return PlayOutcome::Leave(BackTo {
+                region: self.world.region.id.clone(),
+                realm: self.world.realm_id.clone(),
+                reason: self.closed.clone().unwrap_or_default(),
+            });
+        }
         egui::Panel::right("sheet")
             .exact_size(PANEL)
             .resizable(false)
             .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(12.0))
             .show(ui, |ui| self.side(ui, api, friends));
         let town = egui::CentralPanel::no_frame().show(ui, |ui| self.town(ui));
-        town.inner
+        town.inner.map_or(PlayOutcome::Stay, PlayOutcome::Moderate)
     }
 
     /// Draws the town, the popup of the clicked player, and a notice when the connection is down.
@@ -375,6 +417,16 @@ impl PlayScreen {
         let town = ui.min_rect();
         if let Some(answer) = self.requests.show(ui.ctx(), town, Instant::now()) {
             self.conn.send(answer);
+        }
+        if let Some((reason, end)) = &self.closing {
+            let left = end.saturating_duration_since(Instant::now());
+            let text = closing_text(reason, left.as_secs_f32().ceil() as u64);
+            // A line for each sentence, so they fit into a small window.
+            for (i, line) in text.split_inclusive(". ").enumerate() {
+                let place = town.center_top() + egui::vec2(0.0, 120.0 + 28.0 * i as f32);
+                label(ui.painter(), place, line.trim(), 18.0, theme::AMBER);
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
         let notice = match &self.closed {
             Some(reason) => format!("{reason} (choose Realms to enter again)"),
@@ -595,8 +647,13 @@ impl PlayScreen {
 fn messages(ui: &mut egui::Ui, chat: &[ChatMessage], npc_lines: &[NpcLine], me: i64) {
     let npc = |ui: &mut egui::Ui, line: &NpcLine| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("only you").small().weak());
-            ui.label(RichText::new(&line.name).color(NPC_NAME).strong());
+            let (whom, color) = if line.to_all {
+                ("everybody", theme::AMBER)
+            } else {
+                ("only you", NPC_NAME)
+            };
+            ui.label(RichText::new(whom).small().weak());
+            ui.label(RichText::new(&line.name).color(color).strong());
             ui.label(&line.text);
         });
     };
@@ -639,6 +696,7 @@ mod tests {
             after,
             name: "Soldier".into(),
             text: text.into(),
+            to_all: false,
         };
         let chat = [said(5, "five"), said(8, "eight")];
         let lines = [line(0, "early"), line(5, "between"), line(8, "last")];

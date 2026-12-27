@@ -243,8 +243,19 @@ pub enum ServerMsg {
     },
     /// An input was refused or could not be saved.
     Notice { text: String },
+    /// The realm is about to close; nothing that is done from now on will be kept.
+    Closing {
+        reason: String,
+        /// Time that is left.
+        seconds: u64,
+    },
     /// The session has ended and the client must not reconnect by itself.
-    Closed { reason: String },
+    Closed {
+        reason: String,
+        /// The realm itself is closed for a while, for everybody: back to the realm selection.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        realm_closed: bool,
+    },
 }
 
 #[cfg(test)]

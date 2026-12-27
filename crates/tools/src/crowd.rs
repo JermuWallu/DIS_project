@@ -29,6 +29,9 @@ pub const MAGIC_WORDS: &str = "give me money";
 /// The same person can't ask again before this.
 const ASK_AGAIN: Duration = Duration::from_secs(5);
 
+/// Pause before trying to get back into a realm that has closed for a while.
+const COME_BACK: Duration = Duration::from_secs(2);
+
 /// A destination is given up after this, e.g. after a reconnect.
 const GIVE_UP: Duration = Duration::from_secs(40);
 
@@ -206,8 +209,14 @@ pub fn run(crowd: &Crowd, stop: &AtomicBool) -> anyhow::Result<usize> {
                 match log_in(http, account_url, game, &crowd.realm, email) {
                     Ok((token, id)) => {
                         playing.fetch_add(1, Ordering::Relaxed);
-                        let conn = WorldConn::open(game, &crowd.realm, &token, id, || {});
-                        Walker::new(id, crowd.train, crowd.seed + i as u64).live(&conn, stop);
+                        loop {
+                            let conn = WorldConn::open(game, &crowd.realm, &token, id, || {});
+                            let walker = Walker::new(id, crowd.train, crowd.seed + i as u64);
+                            if !walker.live(&conn, stop) {
+                                break;
+                            }
+                            std::thread::sleep(COME_BACK);
+                        }
                     }
                     Err(e) => tracing::warn!(%email, error = %format!("{e:#}"), "stays home"),
                 }
@@ -266,14 +275,20 @@ impl Walker {
 
     /// Plays until told to stop or until the server ends the session.
     ///
-    /// **Inputs:** `conn`, `stop`. **Output:** none.
-    fn live(mut self, conn: &WorldConn, stop: &AtomicBool) {
+    /// **Inputs:** `conn`, `stop`. **Output:** `true` if only the realm has closed for a while, so it
+    /// is worth coming back.
+    fn live(mut self, conn: &WorldConn, stop: &AtomicBool) -> bool {
         let send = |msg| conn.send(msg);
         while !stop.load(Ordering::Relaxed) {
             match conn.recv(Duration::from_millis(50)) {
                 Some(msg) => {
+                    if let ServerMsg::Closed { realm_closed, .. } = &msg
+                        && *realm_closed
+                    {
+                        return true;
+                    }
                     if !self.hear(msg, &send) {
-                        return;
+                        return false;
                     }
                 }
                 // While nobody moves, no news comes.
@@ -281,6 +296,7 @@ impl Walker {
             }
             self.pay(&send);
         }
+        false
     }
 
     /// Continues with the plan without news from the server.
@@ -323,7 +339,7 @@ impl Walker {
             }),
             // A new connection starts with no key held.
             ServerMsg::Welcome { .. } => (self.me, self.held, self.pressed) = (None, None, None),
-            ServerMsg::Closed { reason } => {
+            ServerMsg::Closed { reason, .. } => {
                 tracing::warn!(character = self.id, %reason, "had to leave");
                 return false;
             }

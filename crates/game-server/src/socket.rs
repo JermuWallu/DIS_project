@@ -29,7 +29,7 @@ use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
 use common::world_msg::{Bond, ClientMsg, ServerMsg, TICK_MS};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::failover::realm_group;
@@ -37,7 +37,7 @@ use crate::friends::{run_answer, run_ask};
 use crate::guild::{run_invite, run_reply};
 use crate::jobs::{explain, run_chat, run_inspect, run_trade, run_training};
 use crate::realms::load_characters;
-use crate::state::{AppState, RealmHandle};
+use crate::state::{AppState, Gate, RealmHandle, being_restored};
 use crate::tick::{Effect, Input, NewPlayer, World};
 use crate::udp::Route;
 use crate::world::town_entities;
@@ -160,6 +160,29 @@ pub(crate) enum Event {
     },
     /// News about the realm's databases, for admins only.
     Admins(ServerMsg),
+    /// News for everybody in the town.
+    All(ServerMsg),
+    /// Sends everybody away and forgets everything, also positions that aren't saved yet.
+    Shut {
+        /// Told when that is done.
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// The last message for a player while a realm is closed. **Inputs:** `realm`. **Output:** it.
+fn realm_closed(realm: &RealmHandle) -> ServerMsg {
+    ServerMsg::Closed {
+        reason: being_restored(realm),
+        realm_closed: true,
+    }
+}
+
+/// What the loop hands to the task that saves positions.
+enum ToSave {
+    /// `(character_id, x, y)`
+    Positions(Vec<(i64, i32, i32)>),
+    /// Drop what isn't saved yet, and say when it is done.
+    Forget(oneshot::Sender<()>),
 }
 
 /// A realm's way into its world loop.
@@ -322,7 +345,22 @@ async fn run_world(st: AppState, realm: Arc<RealmHandle>, mut inbox: mpsc::Recei
         let started = Instant::now();
         let mut inputs = Vec::new();
         while let Ok(event) = inbox.try_recv() {
-            inputs.extend(accept(&mut conns, event));
+            match event {
+                Event::Shut { done } => {
+                    let last = Outgoing::new(&realm_closed(&realm));
+                    for (_, conn) in conns.drain() {
+                        let _ = conn.out.try_send(last.clone());
+                    }
+                    inputs.clear();
+                    world = World::new(town(), &realm.realm.name);
+                    let _ = saver.send(ToSave::Forget(done));
+                }
+                // Let in before the realm closed, but too late to get here.
+                Event::Enter { conn, .. } if realm.gate() == Gate::Closed => {
+                    let _ = conn.out.try_send(Outgoing::new(&realm_closed(&realm)));
+                }
+                event => inputs.extend(accept(&mut conns, event)),
+            }
         }
         let admins = conns.values().filter(|c| c.role == Role::Admin).count();
         realm.world.admins.store(admins, Ordering::Relaxed);
@@ -343,7 +381,7 @@ async fn run_world(st: AppState, realm: Arc<RealmHandle>, mut inbox: mpsc::Recei
                     tell(&mut conns, to, &ServerMsg::Entities { entities });
                 }
                 Effect::Save(positions) => {
-                    let _ = saver.send(positions);
+                    let _ = saver.send(ToSave::Positions(positions));
                 }
                 Effect::Train {
                     character_id,
@@ -465,6 +503,7 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
             if let Some(old) = conns.insert(id, conn) {
                 let _ = old.out.try_send(Outgoing::new(&ServerMsg::Closed {
                     reason: "this character entered from another window".into(),
+                    realm_closed: false,
                 }));
             }
             Some(Input::Enter(player))
@@ -534,18 +573,21 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
             tell_admins(conns, &msg);
             None
         }
+        Event::All(msg) => {
+            tell(conns, None, &msg);
+            None
+        }
+        // The loop does this itself.
+        Event::Shut { .. } => None,
     }
 }
 
 /// Writes positions to the realm primary, one batch at a time and in order. While the database is
 /// down the newest position of each character is kept and tried again.
 ///
-/// **Inputs:** `realm`; `inbox` – positions as `(character_id, x, y)`.
+/// **Inputs:** `realm`; `inbox` – from the world loop.
 /// **Output:** returns when the world loop is gone and everything is written.
-async fn save_positions(
-    realm: Arc<RealmHandle>,
-    mut inbox: mpsc::UnboundedReceiver<Vec<(i64, i32, i32)>>,
-) {
+async fn save_positions(realm: Arc<RealmHandle>, mut inbox: mpsc::UnboundedReceiver<ToSave>) {
     let mut waiting: HashMap<i64, (i32, i32)> = HashMap::new();
     loop {
         let batch = if waiting.is_empty() {
@@ -553,10 +595,18 @@ async fn save_positions(
         } else {
             match timeout(Duration::from_secs(2), inbox.recv()).await {
                 Ok(batch) => batch,
-                Err(_) => Some(Vec::new()),
+                Err(_) => Some(ToSave::Positions(Vec::new())),
             }
         };
-        let Some(batch) = batch else { return };
+        let batch = match batch {
+            Some(ToSave::Positions(batch)) => batch,
+            Some(ToSave::Forget(done)) => {
+                waiting.clear();
+                let _ = done.send(());
+                continue;
+            }
+            None => return,
+        };
         waiting.extend(batch.into_iter().map(|(id, x, y)| (id, (x, y))));
         let ids: Vec<i64> = waiting.keys().copied().collect();
         let xs: Vec<i32> = waiting.values().map(|p| p.0).collect();
@@ -594,7 +644,7 @@ pub async fn world(
     Path(realm): Path<String>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, AppError> {
-    let realm = st.realm(&realm)?;
+    let realm = st.any_realm(&realm)?;
     Ok(ws
         .max_message_size(MAX_MESSAGE)
         .on_upgrade(move |socket| serve(st, realm, socket)))
@@ -677,6 +727,7 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
     status.is_client_error().then(|| {
         Outgoing::new(&ServerMsg::Closed {
             reason: e.to_string(),
+            realm_closed: false,
         })
     })
 }
@@ -689,6 +740,10 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
 /// **Inputs:** `st`, `realm`, `ws`. **Output:** none.
 async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+    if realm.gate() != Gate::Open {
+        send(&mut ws, Outgoing::new(&realm_closed(&realm))).await;
+        return;
+    }
     let Guest {
         account_id,
         token,

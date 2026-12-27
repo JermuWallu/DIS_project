@@ -4,10 +4,15 @@
 //! A realm is read from its async replica, so the players' database isn't slowed down (Part 1
 //! Table 4: "the extra replica serves backups"). The files are kept by the [`common::backup::Vault`].
 //!
-//! Endpoints, all for admins only: `GET|POST /admin/realms/{realm}/backups` and
-//! `DELETE /admin/realms/{realm}/backups/{id}`.
+//! **Restoring** takes the realm out of the game: the players are warned, then everybody is sent back
+//! to the realm selection, and only when the town is empty and no save is under way are the rows
+//! replaced, in one transaction. The standby and the replica follow it like any other. If anything
+//! fails, the realm opens again with the data it had.
+//!
+//! Endpoints, all for admins only: `GET|POST /admin/realms/{realm}/backups`,
+//! `DELETE /admin/realms/{realm}/backups/{id}` and `POST …/{id}/restore`.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Json;
@@ -15,13 +20,21 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use common::api::{BackupInfo, BackupKind, BackupList};
 use common::auth::Role;
-use common::backup::{NewBackup, dump};
+use common::backup::{KEPT_IN_REALMS, NewBackup, dump, lock_data, replace_data};
+use common::characters::delete_characters;
 use common::error::AppError;
 use common::extract::AuthUser;
 use common::topology::Node;
+use common::world_msg::ServerMsg;
+use tokio::sync::oneshot;
 
-use crate::state::{AppState, RealmHandle};
+use crate::socket::Event;
+use crate::state::{AppState, Gate, RealmHandle};
 use crate::world::audit;
+
+/// Time everybody gets to finish what they are doing with the realm, once it is closed. A save that is
+/// followed to the replica for the admins' view can take 10 s.
+const PATIENCE: Duration = Duration::from_secs(12);
 
 /// How often the server looks whether a daily backup is due.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
@@ -36,8 +49,8 @@ pub struct Upkeep {
 }
 
 /// The right to work on a realm's data. Dropping it lets the next one in.
-struct Turn<'a> {
-    upkeep: &'a Upkeep,
+struct Turn {
+    upkeep: Arc<Upkeep>,
 }
 
 impl Upkeep {
@@ -45,13 +58,15 @@ impl Upkeep {
     ///
     /// **Inputs:** `what` – for the console, e.g. `backing up`. **Output:** the turn.
     /// **Errors:** 409 something is under way.
-    fn begin(&self, what: &'static str) -> Result<Turn<'_>, AppError> {
+    fn begin(self: &Arc<Self>, what: &'static str) -> Result<Turn, AppError> {
         let mut now = self.now.lock().expect("upkeep");
         if let Some(other) = now.0 {
             return Err(AppError::Conflict(format!("busy: {other}")));
         }
         now.0 = Some(what);
-        Ok(Turn { upkeep: self })
+        Ok(Turn {
+            upkeep: self.clone(),
+        })
     }
 
     /// For the console. **Inputs:** none. **Output:** what is under way, and why the last attempt
@@ -62,7 +77,12 @@ impl Upkeep {
     }
 }
 
-impl Turn<'_> {
+impl Turn {
+    /// Says what is done now. **Inputs:** `what`. **Output:** none.
+    fn goes_on(&self, what: &'static str) {
+        self.upkeep.now.lock().expect("upkeep").0 = Some(what);
+    }
+
     /// Notes how it ended. **Inputs:** `result`. **Output:** the same result.
     fn ends<T>(self, result: Result<T, AppError>) -> Result<T, AppError> {
         self.upkeep.now.lock().expect("upkeep").1 = result.as_ref().err().map(|e| e.to_string());
@@ -70,7 +90,7 @@ impl Turn<'_> {
     }
 }
 
-impl Drop for Turn<'_> {
+impl Drop for Turn {
     /// Ends the turn. **Inputs:** none. **Output:** none.
     fn drop(&mut self) {
         self.upkeep.now.lock().expect("upkeep").0 = None;
@@ -162,6 +182,81 @@ async fn read_and_store(
     Ok(info)
 }
 
+/// Opens a realm again when it goes out of scope, however the restore ends.
+struct Closing<'a>(&'a RealmHandle);
+
+impl Drop for Closing<'_> {
+    /// Opens the realm. **Inputs:** none. **Output:** none.
+    fn drop(&mut self) {
+        self.0.set_gate(Gate::Open);
+    }
+}
+
+/// Takes a realm out of the game, restores it, and opens it again.
+///
+/// **Inputs:** `st`, `realm`; `turn` – the right to do so; `by` – the admin; `info`, `text` – the
+/// backup. **Output:** none.
+/// **Errors:** 422 the backup doesn't fit; 503 a database is down, or somebody is still working with
+/// the realm. The realm then has the data it had.
+async fn restore(
+    st: &AppState,
+    realm: &RealmHandle,
+    turn: &Turn,
+    by: &AuthUser,
+    info: &BackupInfo,
+    text: &str,
+) -> Result<(), AppError> {
+    let _open_again = Closing(realm);
+    realm.set_gate(Gate::Closing);
+    let warning = st.opts.restore_warning;
+    let name = &realm.realm.name;
+    let msg = ServerMsg::Closing {
+        reason: format!("{name} will be restored from a backup"),
+        seconds: warning.as_secs(),
+    };
+    realm.world.post(Event::All(msg)).await;
+    tokio::time::sleep(warning).await;
+
+    turn.goes_on("sending everybody out");
+    realm.set_gate(Gate::Closed);
+    let (done, empty) = oneshot::channel();
+    realm.world.post(Event::Shut { done }).await;
+    let is_empty = matches!(tokio::time::timeout(PATIENCE, empty).await, Ok(Ok(())));
+    if !is_empty || !realm.idle(PATIENCE).await {
+        return Err(AppError::Unavailable(
+            "somebody is still working with the realm".into(),
+        ));
+    }
+
+    turn.goes_on("restoring");
+    let mut tx = realm.primary().pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '10s'")
+        .execute(&mut *tx)
+        .await?;
+    lock_data(&mut tx, &KEPT_IN_REALMS).await?;
+    // Read while nothing in the realm can change: an account deletion has either finished here, or
+    // waits for this transaction and then finds the restored characters.
+    let accounts: Vec<i64> = sqlx::query_scalar("SELECT account_id FROM account_profile")
+        .fetch_all(&st.global)
+        .await?;
+    replace_data(&mut tx, text, &KEPT_IN_REALMS).await?;
+    let gone: Vec<i64> =
+        sqlx::query_scalar("SELECT DISTINCT account_id FROM character WHERE account_id <> ALL($1)")
+            .bind(&accounts)
+            .fetch_all(&mut *tx)
+            .await?;
+    let left_out = delete_characters(&mut tx, &gone).await?;
+    let detail = format!(
+        "{}; {left_out} characters without an account left out",
+        info.id
+    );
+    audit(&mut tx, by.account_id, "backup_restore", None, detail).await?;
+    tx.commit().await?;
+    realm.world.entities_changed();
+    tracing::warn!(realm = %realm.realm.id, id = %info.id, left_out, by = by.account_id, "realm restored from a backup");
+    Ok(())
+}
+
 /// Background job: makes the daily backup of each realm when it is due. A server that was off at that
 /// time makes it when it starts. After a failure it tries again a minute later.
 ///
@@ -208,7 +303,7 @@ pub async fn list(
     user: AuthUser,
 ) -> Result<Json<BackupList>, AppError> {
     user.require(Role::Admin)?;
-    let realm = st.realm(&realm)?;
+    let realm = st.any_realm(&realm)?;
     let (doing, error) = realm.upkeep.state();
     Ok(Json(BackupList {
         backups: st.opts.vault.list(&realm.realm.id),
@@ -248,4 +343,32 @@ pub async fn remove(
     st.opts.vault.remove(&realm.realm.id, &id)?;
     note(&realm, &user, "backup_delete", &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /admin/realms/{realm}/backups/{id}/restore`: restores a realm. The answer comes at once; the
+/// list shows how it goes on and how it ended.
+///
+/// **Inputs:** realm id, backup id; bearer token (admin). **Output:** 202.
+/// **Errors:** 403; 404 realm or backup; 409 busy; 422 the file is damaged; 503 the global database
+/// is down. Nobody in the realm has noticed anything then.
+pub async fn start_restore(
+    State(st): State<AppState>,
+    Path((realm, id)): Path<(String, String)>,
+    user: AuthUser,
+) -> Result<(StatusCode, Json<()>), AppError> {
+    user.require(Role::Admin)?;
+    let realm = st.any_realm(&realm)?;
+    let turn = realm.upkeep.begin("warning the players")?;
+    let (vault, database) = (st.opts.vault.clone(), realm.realm.id.clone());
+    let (info, text) = tokio::task::spawn_blocking(move || vault.open(&database, &id))
+        .await
+        .map_err(|e| AppError::Unavailable(format!("the backup can't be read: {e}")))??;
+    sqlx::query("SELECT 1").execute(&st.global).await?;
+    tokio::spawn(async move {
+        let done = restore(&st, &realm, &turn, &user, &info, &text).await;
+        if let Err(e) = turn.ends(done) {
+            tracing::error!(realm = %realm.realm.id, id = %info.id, error = %e, "restore failed; the realm keeps its data");
+        }
+    });
+    Ok((StatusCode::ACCEPTED, Json(())))
 }

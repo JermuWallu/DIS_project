@@ -118,6 +118,11 @@ impl Vault {
         )
     }
 
+    /// Where the backups of a database are. **Inputs:** `database`. **Output:** the folder.
+    pub fn folder(&self, database: &str) -> PathBuf {
+        self.dir.join(database)
+    }
+
     /// The file of a backup. **Inputs:** `database`, `id`. **Output:** its path.
     /// **Errors:** 404 if the id can't be one, so a request can't name any other file.
     fn path(&self, database: &str, id: &str) -> Result<PathBuf, AppError> {
@@ -126,7 +131,7 @@ impl Vault {
             !s.is_empty() && s.chars().all(ok)
         };
         if plain(database) && plain(id) {
-            Ok(self.dir.join(database).join(format!("{id}.bak")))
+            Ok(self.folder(database).join(format!("{id}.bak")))
         } else {
             Err(AppError::NotFound(format!("there is no backup {id}")))
         }
@@ -147,7 +152,7 @@ impl Vault {
     ///
     /// **Inputs:** `database`. **Output:** their descriptions.
     pub fn list(&self, database: &str) -> Vec<BackupInfo> {
-        let Ok(dir) = std::fs::read_dir(self.dir.join(database)) else {
+        let Ok(dir) = std::fs::read_dir(self.folder(database)) else {
             return Vec::new();
         };
         let files = dir.flatten().map(|e| e.path());
@@ -415,6 +420,37 @@ fn blocks(dump: &str) -> impl Iterator<Item = Block<'_>> {
     })
 }
 
+/// The tables of a database whose rows a restore replaces.
+///
+/// **Inputs:** `db`; `kept` – the others. **Output:** their names. **Errors:** database errors.
+async fn replaced_tables(db: &mut PgConnection, kept: &[&str]) -> Result<Vec<String>, AppError> {
+    let mut tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+    )
+    .fetch_all(db)
+    .await?;
+    tables.retain(|t| !kept.contains(&t.as_str()));
+    Ok(tables)
+}
+
+/// Table names for a statement. **Inputs:** `tables`. **Output:** quoted, with commas.
+fn listed(tables: &[String]) -> String {
+    let quoted: Vec<String> = tables.iter().map(|t| format!("public.\"{t}\"")).collect();
+    quoted.join(", ")
+}
+
+/// Keeps everybody else away from the rows a restore replaces, until the transaction ends. Waits for
+/// those who are using them.
+///
+/// **Inputs:** `db` – inside a transaction; `kept` – as in [`replace_data`]. **Output:** none.
+/// **Errors:** database errors, e.g. after waiting for longer than `lock_timeout`.
+pub async fn lock_data(db: &mut PgConnection, kept: &[&str]) -> Result<(), AppError> {
+    let tables = listed(&replaced_tables(db, kept).await?);
+    let lock = format!("LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE");
+    sqlx::query(AssertSqlSafe(lock)).execute(db).await?;
+    Ok(())
+}
+
 /// Replaces the rows of a database by those of a dump, inside the caller's transaction, so nobody
 /// sees anything in between. The numbers for new rows go on from where they are and don't go back.
 ///
@@ -427,23 +463,15 @@ pub async fn replace_data(
     dump: &str,
     kept: &[&str],
 ) -> Result<(), AppError> {
-    let tables: Vec<String> =
-        sqlx::query_scalar("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-            .fetch_all(&mut *db)
-            .await?;
+    let old = replaced_tables(db, kept).await?;
     let new: Vec<Block> = blocks(dump).filter(|b| !kept.contains(&b.table)).collect();
-    let old: Vec<&String> = tables
-        .iter()
-        .filter(|t| !kept.contains(&t.as_str()))
-        .collect();
     if new.len() != old.len() || !new.iter().all(|b| old.iter().any(|t| *t == b.table)) {
         return Err(AppError::Rejected(
             "this backup is from a version with other tables".into(),
         ));
     }
     // The dump is consistent, so foreign keys need no check row by row, whatever the order.
-    let list: Vec<String> = old.iter().map(|t| format!("public.\"{t}\"")).collect();
-    let empty = format!("TRUNCATE {}", list.join(", "));
+    let empty = format!("TRUNCATE {}", listed(&old));
     sqlx::query("SET LOCAL session_replication_role = replica")
         .execute(&mut *db)
         .await?;

@@ -12,7 +12,21 @@ use common::error::{AppError, constraint};
 use common::extract::AuthUser;
 use sqlx::PgPool;
 
-use crate::state::AppState;
+use crate::state::{AppState, Gate, RealmHandle};
+
+/// A line of the realm list. **Inputs:** `h`, `status`; `population`, `mine` – numbers of characters.
+/// **Output:** the line.
+fn status_of(h: &RealmHandle, status: &str, population: i64, mine: i64) -> RealmStatus {
+    RealmStatus {
+        id: h.realm.id.clone(),
+        name: h.realm.name.clone(),
+        kind: h.realm.kind.clone(),
+        status: status.into(),
+        population,
+        your_characters: mine,
+        primary_node: h.primary().name,
+    }
+}
 
 /// `GET /realms`: this region's realms with status, population and the caller's character count.
 ///
@@ -20,6 +34,12 @@ use crate::state::AppState;
 pub async fn list_realms(State(st): State<AppState>, user: AuthUser) -> Json<Vec<RealmStatus>> {
     let mut out = Vec::new();
     for h in st.realms_in_order() {
+        // While it is restored, its tables are locked.
+        let gate = h.gate();
+        if gate == Gate::Closed {
+            out.push(status_of(&h, "restoring", 0, 0));
+            continue;
+        }
         let primary = h.primary();
         let counts = tokio::time::timeout(
             Duration::from_secs(3),
@@ -32,7 +52,9 @@ pub async fn list_realms(State(st): State<AppState>, user: AuthUser) -> Json<Vec
         .await;
         let (status, population, mine) = match counts {
             Ok(Ok((pop, mine))) => (
-                if h.is_failed_over() {
+                if gate == Gate::Closing {
+                    "restoring"
+                } else if h.is_failed_over() {
                     "failover"
                 } else {
                     "online"
@@ -42,15 +64,7 @@ pub async fn list_realms(State(st): State<AppState>, user: AuthUser) -> Json<Vec
             ),
             _ => ("down", 0, 0),
         };
-        out.push(RealmStatus {
-            id: h.realm.id.clone(),
-            name: h.realm.name.clone(),
-            kind: h.realm.kind.clone(),
-            status: status.into(),
-            population,
-            your_characters: mine,
-            primary_node: primary.name,
-        });
+        out.push(status_of(&h, status, population, mine));
     }
     Json(out)
 }

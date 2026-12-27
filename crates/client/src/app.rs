@@ -10,7 +10,7 @@ use crate::logo::Logo;
 use crate::screens::admin::AdminScreen;
 use crate::screens::login::{LoginOutcome, LoginScreen};
 use crate::screens::moderator::ModeratorScreen;
-use crate::screens::play::PlayScreen;
+use crate::screens::play::{PlayOutcome, PlayScreen};
 use crate::screens::realm_select::{RealmOutcome, RealmSelectScreen};
 use crate::theme;
 
@@ -137,16 +137,21 @@ impl eframe::App for WoahApp {
         }
         // The town fills the window; every other screen is a page that can scroll.
         if let Screen::Play(play) = &mut self.screen {
-            if let Some(player) = play.show(ui, &self.api, &mut self.friends)
-                && let Some(acc) = &self.account
-            {
-                self.screen = Screen::Moderator(Box::new(ModeratorScreen::for_player(
-                    &ctx,
-                    &self.api,
-                    acc.account_id,
-                    acc.role,
-                    player,
-                )));
+            match (play.show(ui, &self.api, &mut self.friends), &self.account) {
+                (PlayOutcome::Moderate(player), Some(acc)) => {
+                    self.screen = Screen::Moderator(Box::new(ModeratorScreen::for_player(
+                        &ctx,
+                        &self.api,
+                        acc.account_id,
+                        acc.role,
+                        player,
+                    )));
+                }
+                (PlayOutcome::Leave(from), _) => {
+                    let back = RealmSelectScreen::back(&ctx, &self.api, from);
+                    self.screen = Screen::RealmSelect(Box::new(back));
+                }
+                _ => {}
             }
             return;
         }

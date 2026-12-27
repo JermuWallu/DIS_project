@@ -165,7 +165,7 @@ pub fn watch(
         let Some(msg) = conn.recv(Duration::from_millis(20)) else {
             continue;
         };
-        if let ServerMsg::Closed { reason } = &msg {
+        if let ServerMsg::Closed { reason, .. } = &msg {
             bail!("the server ended the session: {reason}");
         }
         report.add(&msg);

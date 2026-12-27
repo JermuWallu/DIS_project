@@ -1,5 +1,5 @@
 //! The backups of a realm, below the map of the world editor (SPEC Decision 14): admins see them,
-//! make one, and delete one.
+//! make one, delete one, and restore the realm from one.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,6 +18,7 @@ const POLL: Duration = Duration::from_secs(3);
 enum Wish {
     Create,
     Delete(String),
+    Restore(String),
 }
 
 /// The card with the backups of one realm.
@@ -121,6 +122,9 @@ impl Backups {
                 Wish::Delete(id) => a
                     .delete_backup(&game, &realm, &id)
                     .map(|()| "Backup deleted".to_string()),
+                Wish::Restore(id) => a
+                    .restore_backup(&game, &realm, &id)
+                    .map(|()| "The players are being warned; then the realm closes".to_string()),
             }));
         }
     }
@@ -146,10 +150,13 @@ impl Backups {
             }
             theme::message(ui, &self.message);
         });
-        ui.label(
-            RichText::new("One a day by itself, the 3 newest of those are kept · encrypted")
-                .small(),
-        );
+        // Above the list: below it, a small window would hide the question.
+        if self.sure.is_none() {
+            let hint = "One a day by itself, the 3 newest of those are kept · encrypted";
+            ui.label(RichText::new(hint).small());
+        } else if let Some(wish) = self.confirmed(ui) {
+            clicked = Some(wish);
+        }
         let list = self.list.as_ref()?;
         if let Some(e) = &list.error {
             ui.colored_label(theme::RED, format!("The last attempt failed: {e}"));
@@ -170,6 +177,15 @@ impl Backups {
                     ui.label(format!("{:.1} MB", b.size as f64 / 1e6));
                     ui.horizontal(|ui| {
                         ui.add_enabled_ui(!busy, |ui| {
+                            if ui.button(RESTORE).clicked() {
+                                let age = ago(now - b.taken);
+                                let question = format!(
+                                    "Restore {name} from {}? Everybody is sent out, and everything \
+                                     since then ({age}) is lost for good.",
+                                    utc(b.taken)
+                                );
+                                self.sure = Some((Wish::Restore(b.id.clone()), question));
+                            }
                             if ui.button(DELETE).clicked() {
                                 let question = format!("Delete the backup of {}?", utc(b.taken));
                                 self.sure = Some((Wish::Delete(b.id.clone()), question));
@@ -179,7 +195,7 @@ impl Backups {
                     ui.end_row();
                 }
             });
-        clicked.or_else(|| self.confirmed(ui))
+        clicked
     }
 
     /// Asks before something that can't be undone. **Inputs:** `ui`.
@@ -187,8 +203,7 @@ impl Backups {
     fn confirmed(&mut self, ui: &mut egui::Ui) -> Option<Wish> {
         let (_, question) = self.sure.as_ref()?;
         let mut answer = None;
-        ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(question).strong());
             if ui.button(RichText::new(YES).color(theme::RED)).clicked() {
                 answer = Some(true);
@@ -213,6 +228,9 @@ fn made_by(b: &BackupInfo) -> String {
 
 /// The button that makes a backup.
 const CREATE: &str = "Back up now";
+
+/// The button that restores the realm from one.
+const RESTORE: &str = "Restore";
 
 /// The button that deletes one.
 const DELETE: &str = "Delete";
@@ -296,7 +314,7 @@ mod tests {
         }
     }
 
-    /// Making a backup needs one click, deleting one a second. While something is under way, nothing
+    /// Making a backup needs one click, deleting one or restoring the realm a second. While something is under way, nothing
     /// can be clicked.
     #[test]
     fn deleting_asks_first() {
@@ -308,6 +326,16 @@ mod tests {
         assert_eq!(
             clicks(card(), &[DELETE, YES]).1,
             [Wish::Delete("1-a".into())]
+        );
+        let (texts, wishes) = clicks(card(), &[RESTORE]);
+        let warned = |t: &str| t.contains("2026-12-26 20:45") && t.contains("(1 day) is lost");
+        assert!(
+            texts.iter().any(|(t, _)| warned(t)) && wishes.is_empty(),
+            "{texts:?}"
+        );
+        assert_eq!(
+            clicks(card(), &[RESTORE, YES]).1,
+            [Wish::Restore("1-a".into())]
         );
         let mut busy = card();
         busy.list.as_mut().unwrap().doing = Some("backing up".into());

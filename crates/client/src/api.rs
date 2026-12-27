@@ -433,6 +433,14 @@ impl Api {
         self.post(&format!("{game}/admin/realms/{realm}/backups"), &())
     }
 
+    /// Starts restoring a realm from a backup. The list of backups shows how it goes on.
+    ///
+    /// **Inputs:** `game`, `realm`, `id`. **Output:** none. **Errors:** see [`Api::send`].
+    pub fn restore_backup(&self, game: &str, realm: &str, id: &str) -> Result<(), String> {
+        let path = format!("{game}/admin/realms/{realm}/backups/{id}/restore");
+        self.post(&path, &())
+    }
+
     /// Deletes a backup. **Inputs:** `game`, `realm`, `id`. **Output:** none.
     /// **Errors:** see [`Api::send`].
     pub fn delete_backup(&self, game: &str, realm: &str, id: &str) -> Result<(), String> {

@@ -5,6 +5,7 @@
 //! - [`game`]: XP curve and training rules
 //! - [`db`]: connection pools, sync-standby wait, static-data checksum
 //! - [`backup`]: encrypted backups of a database, and restoring them
+//! - [`characters`]: deleting the characters of accounts that are gone
 //! - [`password`]: Argon2 password hashing
 //! - [`auth`]: roles, the strictly-higher rule, JWT, email masking, sign-up validation
 //! - [`extract`]: the `AuthUser` axum extractor
@@ -19,6 +20,7 @@
 pub mod api;
 pub mod auth;
 pub mod backup;
+pub mod characters;
 pub mod db;
 pub mod error;
 pub mod extract;

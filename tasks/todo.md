@@ -278,13 +278,13 @@ Details: `tasks/plan.md`, Phase 9.
 - [x] **Task 47: Admins manage the backups (S)** **Verify:** endpoint tests; client tests for the card **Depends on:** 46
   - [x] the console lists the backups of a realm; admins make one now and delete one; both are in the audit log
   - [x] others get 403
-- [ ] **Task 48: Restore a realm (M)** **Verify:** `game-server/tests/backup.rs` with a crowd in the town; client tests for the countdown and the way back to the realm selection **Depends on:** 47
-  - [ ] the four steps of the table above, in that order: the warning reaches everybody in the town, and the restore never starts while somebody is still in it or a save is under way
-  - [ ] the other realms play on
-  - [ ] afterwards characters, gold, skills, guilds, chat and entities are exactly those of the backup
-  - [ ] nothing saved before the restore appears after it, also with 30 players who trade until they are sent out
-  - [ ] deleted accounts don't come back, and every guild has a leader
-  - [ ] it also works while the realm runs on its promoted standby; a failure leaves the old data and opens the realm
+- [x] **Task 48: Restore a realm (M)** **Verify:** `game-server/tests/backup.rs` with a crowd in the town; client tests for the countdown and the way back to the realm selection **Depends on:** 47
+  - [x] the four steps of the table above, in that order: the warning reaches everybody in the town, and the restore never starts while somebody is still in it or a save is under way
+  - [x] the other realms play on
+  - [x] afterwards characters, gold, skills, guilds, chat and entities are exactly those of the backup
+  - [x] nothing saved before the restore appears after it, also with 30 players who trade until they are sent out
+  - [x] deleted accounts don't come back, and every guild has a leader
+  - [x] it also works while the realm runs on its promoted standby; a failure leaves the old data and opens the realm
 - [ ] **Task 49: Global backups, and a realm from nothing (S)** **Verify:** delete Ironhollow's databases on this PC and get them back; `test_reset_realm.sh` **Depends on:** 46
   - [ ] the account service backs up the global database daily, with the same rules
   - [ ] `scripts/reset_realm.sh <realm> <backup>` builds a realm from a backup, also when all three of its databases are gone

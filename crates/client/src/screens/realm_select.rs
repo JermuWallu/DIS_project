@@ -8,6 +8,7 @@
 
 use common::api::{CharacterInfo, Leaderboard, RealmStatus, RegionInfo, Sourced};
 use eframe::egui::{self, RichText};
+use std::time::{Duration, Instant};
 
 use crate::api::Api;
 use crate::friends::Friends;
@@ -25,6 +26,10 @@ pub struct RealmSelectScreen {
     selected_character: Option<i64>,
     new_name: String,
     message: Option<(bool, String)>,
+    /// Region and realm to choose once the lists are there.
+    wanted: Option<(String, String)>,
+    /// When to read the realms again.
+    look_at: Option<Instant>,
     t_regions: Option<Task<Vec<RegionInfo>>>,
     t_realms: Option<Task<Vec<RealmStatus>>>,
     t_chars: Option<Task<Sourced<Vec<CharacterInfo>>>>,
@@ -43,6 +48,21 @@ pub struct EnterWorld {
     pub realm_primary: String,
     pub character: CharacterInfo,
 }
+
+/// Where a player was who has been sent out of a realm.
+pub struct BackTo {
+    /// Ids of the region and the realm.
+    pub region: String,
+    pub realm: String,
+    /// Why they had to leave.
+    pub reason: String,
+}
+
+/// The state of a realm that is closed until a backup is restored.
+const RESTORING: &str = "restoring";
+
+/// How often the realms are looked at while one of them is closed.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 /// What the app should do after a frame of this screen.
 pub enum RealmOutcome {
@@ -68,12 +88,57 @@ impl RealmSelectScreen {
             selected_character: None,
             new_name: String::new(),
             message: None,
+            wanted: None,
+            look_at: None,
             t_regions: Some(Task::spawn(ctx, move || a.regions())),
             t_realms: None,
             t_chars: None,
             t_board: None,
             t_create: None,
         }
+    }
+
+    /// Creates the screen for somebody who was sent out of a realm: it is chosen, and the reason is
+    /// shown.
+    ///
+    /// **Inputs:** `ctx`, `api`; `from` – where they were. **Output:** the screen.
+    pub fn back(ctx: &egui::Context, api: &Api, from: BackTo) -> RealmSelectScreen {
+        RealmSelectScreen {
+            message: Some((true, from.reason)),
+            wanted: Some((from.region, from.realm)),
+            ..RealmSelectScreen::new(ctx, api)
+        }
+    }
+
+    /// The chosen realm as last read. **Inputs:** `self`. **Output:** the realm.
+    fn chosen(&self) -> Option<&RealmStatus> {
+        let id = self.realm.as_ref()?;
+        self.realms.iter().find(|r| r.id == *id)
+    }
+
+    /// Takes over a new list of realms.
+    ///
+    /// **Inputs:** `realms`. **Output:** `true` if the characters have to be read: an open realm has
+    /// been chosen, or the chosen one is open again.
+    fn take_over(&mut self, realms: Vec<RealmStatus>) -> bool {
+        let was_closed = self.chosen().is_some_and(|r| r.status == RESTORING);
+        self.realms = realms;
+        let closed = self.realms.iter().any(|r| r.status == RESTORING);
+        self.look_at = closed.then(|| Instant::now() + LOOK_AGAIN);
+        if self.realm.is_none() {
+            let wanted = self.wanted.take().map(|(_, realm)| realm);
+            let known = wanted.filter(|w| self.realms.iter().any(|r| r.id == *w));
+            self.realm = known.or_else(|| self.realms.first().map(|r| r.id.clone()));
+            return self.chosen().is_some_and(|r| r.status != RESTORING);
+        }
+        let open_again = self
+            .chosen()
+            .filter(|r| was_closed && r.status != RESTORING);
+        let Some(name) = open_again.map(|r| r.name.clone()) else {
+            return false;
+        };
+        self.message = Some((false, format!("{name} is open again")));
+        true
     }
 
     /// The game-server URL of the selected region, if regions are loaded.
@@ -113,6 +178,9 @@ impl RealmSelectScreen {
             match r {
                 Ok(regions) => {
                     self.regions = regions;
+                    let wanted = self.wanted.as_ref().map(|(region, _)| region);
+                    let known = wanted.and_then(|w| self.regions.iter().position(|r| r.id == *w));
+                    self.region = known.unwrap_or(0);
                     self.load_region(ctx, api);
                 }
                 Err(e) => self.message = Some((true, e)),
@@ -121,13 +189,20 @@ impl RealmSelectScreen {
         if let Some(r) = take(&mut self.t_realms) {
             match r {
                 Ok(realms) => {
-                    if self.realm.is_none() {
-                        self.realm = realms.first().map(|r| r.id.clone());
+                    if self.take_over(realms) {
                         self.load_characters(ctx, api);
                     }
-                    self.realms = realms;
                 }
                 Err(e) => self.message = Some((true, format!("game server: {e}"))),
+            }
+        }
+        if let Some(at) = self.look_at {
+            let left = at.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.look_at = None;
+                self.load_region(ctx, api);
+            } else {
+                ctx.request_repaint_after(left);
             }
         }
         if let Some(r) = take(&mut self.t_chars) {
@@ -245,6 +320,7 @@ impl RealmSelectScreen {
                         let color = match r.status.as_str() {
                             "online" => theme::GREEN,
                             "failover" => theme::BADGE,
+                            RESTORING => theme::AMBER,
                             _ => theme::RED,
                         };
                         ui.colored_label(color, &r.status);
@@ -308,7 +384,8 @@ impl RealmSelectScreen {
                     .characters
                     .as_ref()
                     .and_then(|c| c.data.iter().find(|ch| Some(ch.character_id) == self.selected_character).cloned());
-                if ui.add_enabled(chosen.is_some(), egui::Button::new(RichText::new("Enter World ▶").strong())).clicked()
+                let open = self.chosen().is_some_and(|r| r.status != RESTORING);
+                if ui.add_enabled(chosen.is_some() && open, egui::Button::new(RichText::new("Enter World ▶").strong())).clicked()
                     && let (Some(ch), Some(game), Some(realm)) = (chosen, self.game(api), self.realm.clone())
                 {
                     let info = self.realms.iter().find(|r| r.id == realm);
@@ -370,5 +447,50 @@ impl RealmSelectScreen {
             });
         });
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A realm in a certain state. **Inputs:** `id`, `status`. **Output:** the realm.
+    fn realm(id: &str, status: &str) -> RealmStatus {
+        RealmStatus {
+            id: id.into(),
+            name: id.to_uppercase(),
+            kind: "normal".into(),
+            status: status.into(),
+            population: 1,
+            your_characters: 1,
+            primary_node: format!("{id}-primary"),
+        }
+    }
+
+    /// Somebody who was sent out finds their realm chosen. While it is closed the list is read again;
+    /// when it is open, the screen says so and reads the characters, once.
+    #[test]
+    fn a_closed_realm_is_watched_until_it_opens() {
+        let (ctx, api) = (egui::Context::default(), Api::new("http://localhost:1"));
+        let from = BackTo {
+            region: "eu".into(),
+            realm: "b".into(),
+            reason: "B is being restored".into(),
+        };
+        let mut s = RealmSelectScreen::back(&ctx, &api, from);
+        assert_eq!(s.message, Some((true, "B is being restored".into())));
+        assert!(!s.take_over(vec![realm("a", "online"), realm("b", RESTORING)]));
+        assert_eq!(s.realm.as_deref(), Some("b"));
+        assert!(s.look_at.is_some());
+        assert!(!s.take_over(vec![realm("a", "online"), realm("b", RESTORING)]));
+        assert!(s.take_over(vec![realm("a", "online"), realm("b", "online")]));
+        assert_eq!(s.message, Some((false, "B is open again".into())));
+        assert!(s.look_at.is_none());
+        assert!(!s.take_over(vec![realm("a", "online"), realm("b", "online")]));
+
+        // Without a reason to come back, the first one is chosen, and nothing is read again.
+        let mut s = RealmSelectScreen::new(&ctx, &api);
+        assert!(s.take_over(vec![realm("a", "online"), realm("b", "online")]));
+        assert_eq!((s.realm.as_deref(), s.look_at), (Some("a"), None));
     }
 }
