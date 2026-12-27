@@ -251,11 +251,12 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
   - [x] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
   - [x] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
-- [ ] **Checkpoint J: ready**
-  - [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
-  - [ ] a guild founded before a crash of Silverpine is still there after the failover and after the rebuild
-  - [ ] checked with real clients off-screen, with pictures of the tabs and popups
-  - [ ] the traffic per player in the town hasn't grown
+- [x] **Checkpoint J: ready**
+  - [x] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
+  - [x] a guild founded before a crash of Silverpine is still there after the failover and after the rebuild
+  - [x] checked with real clients off-screen, with pictures of the tabs and popups
+  - [x] the traffic per player in the town hasn't grown
+  - Result on 27 Dec: 140 bytes a second to one of 31 players (143 before) and 5 kB/s from the server. The online status of 30 players costs the global database three statements a minute. A guild founded before the crash was there 4 s after it on the standby, and again after the rebuild
 - [ ] **Task 45: Merge, push, update the VMs and test there (S)** **Depends on:** J
   - [ ] merge into `main` and push, together with the commit from Phase 7 that is still only on this PC
   - [ ] a message to you, then `scripts/deploy.sh` without a reset: the data there must survive the update

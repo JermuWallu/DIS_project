@@ -188,7 +188,9 @@ impl PlayScreen {
     /// **Inputs:** `ctx`, `api`, `friends`. **Output:** none.
     fn play(&mut self, ctx: &egui::Context, api: &Api, friends: &mut Friends) {
         while let Some(msg) = self.conn.try_recv() {
-            if let ServerMsg::Social { .. } = msg {
+            if let ServerMsg::Social { bond, .. } = &msg
+                && *bond == Bond::Friend
+            {
                 friends.changed();
             }
             self.receive(msg, ctx, api);
