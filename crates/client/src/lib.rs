@@ -6,6 +6,7 @@
 //! - [`screens`]: the screens of Figures 1–4
 //! - [`emails`]: the emails offered on the login screen; [`logo`]: the game's logo and icon
 //! - [`sprites`], [`world_view`]: the 2D town; [`entities`]: the people and monsters in it;
+//!   [`town_map`]: all of it at once, for the world editor;
 //!   [`crystals`], [`sparks`]: its databases, for admins
 //! - [`app`]: the eframe application that switches between screens
 
@@ -20,6 +21,7 @@ pub mod sparks;
 pub mod sprites;
 pub mod task;
 pub mod theme;
+pub mod town_map;
 #[cfg(test)]
 mod ui_test;
 pub mod world_view;

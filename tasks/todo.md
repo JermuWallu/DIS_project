@@ -147,10 +147,10 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] facing an NPC shows "E  Talk to Elder Maren"; E shows the bubble and the line in your own chat panel
   - [x] a second player next to you gets nothing, and `chat_message` has no new row
   - [x] greeters use your name; towners and soldiers say different lines from their own list
-- [ ] **Task 29: The map editor (M)** **Verify:** headless UI tests (`client/src/ui_test.rs`): click a free tile, drag an entity, change a role; then try it in the off-screen client with a player in the same town **Depends on:** 27
-  - [ ] the World editor shows the selected realm's town with its entities; the database status stays below it
-  - [ ] place, select, drag, edit and delete work, and a refused change puts things back and says why
-  - [ ] the form shows only what fits: role for NPCs, level for monsters
+- [x] **Task 29: The map editor (M)** **Verify:** headless UI tests (`client/src/ui_test.rs`): click a free tile, drag an entity, change a role; then try it in the off-screen client with a player in the same town **Depends on:** 27
+  - [x] the World editor shows the selected realm's town with its entities; the database status stays below it
+  - [x] place, select, drag, edit and delete work, and a refused change puts things back and says why
+  - [x] the form shows only what fits: role for NPCs, level for monsters
 - [ ] **Checkpoint G**
   - [ ] full suite passes, including failover
   - [ ] you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him

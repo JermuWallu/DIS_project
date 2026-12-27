@@ -4,6 +4,7 @@
 //! sends. It never decides where anybody is.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use common::map::{Dir, Tile, town};
@@ -391,27 +392,9 @@ impl WorldView {
 
         let frame = (now.duration_since(self.started).as_millis() / 600 % 2) as usize;
         let (w, h) = (area.width() / tile, area.height() / tile);
-        for y in camera.y.floor() as i32..=(camera.y + h).ceil() as i32 {
-            for x in camera.x.floor() as i32..=(camera.x + w).ceil() as i32 {
-                let rect = square(x as f32, y as f32);
-                let kind = map.tile(x, y);
-                self.tiles.draw(&painter, rect, kind, (x, y), frame);
-                // Where the ground changes, a thin edge separates the two.
-                let edge = match kind {
-                    Tile::Water => Some((0.14, Color32::from_rgb(0xDC, 0xC4, 0x8C))),
-                    Tile::Path => Some((0.07, Color32::from_rgb(0x8F, 0x8A, 0x4A))),
-                    _ => None,
-                };
-                if let Some((width, colour)) = edge {
-                    for d in Dir::ALL {
-                        let (dx, dy) = d.delta();
-                        if differs(kind, map.tile(x + dx, y + dy)) {
-                            painter.rect_filled(side(rect, d, tile * width), 0.0, colour);
-                        }
-                    }
-                }
-            }
-        }
+        let xs = camera.x.floor() as i32..=(camera.x + w).ceil() as i32;
+        let ys = camera.y.floor() as i32..=(camera.y + h).ceil() as i32;
+        draw_ground(&painter, &self.tiles, square, (xs, ys), frame);
 
         // From back to front, with the own character in front of those on the same row.
         let mut order: Vec<(Pos2, &Avatar)> = self
@@ -534,6 +517,41 @@ impl WorldView {
         }
         ui.ctx().request_repaint();
         clicked
+    }
+}
+
+/// Draws the ground of the town.
+///
+/// **Inputs:** `painter`, `tiles`; `square` – turns a tile into its space on the screen; `xs`, `ys` –
+/// the tiles to draw; `frame` – 0 or 1 for the water. **Output:** none.
+pub fn draw_ground(
+    painter: &egui::Painter,
+    tiles: &TileSet,
+    square: impl Fn(f32, f32) -> Rect,
+    (xs, ys): (RangeInclusive<i32>, RangeInclusive<i32>),
+    frame: usize,
+) {
+    let map = town();
+    for y in ys {
+        for x in xs.clone() {
+            let rect = square(x as f32, y as f32);
+            let kind = map.tile(x, y);
+            tiles.draw(painter, rect, kind, (x, y), frame);
+            // Where the ground changes, a thin edge separates the two.
+            let edge = match kind {
+                Tile::Water => Some((0.14, Color32::from_rgb(0xDC, 0xC4, 0x8C))),
+                Tile::Path => Some((0.07, Color32::from_rgb(0x8F, 0x8A, 0x4A))),
+                _ => None,
+            };
+            if let Some((width, colour)) = edge {
+                for d in Dir::ALL {
+                    let (dx, dy) = d.delta();
+                    if differs(kind, map.tile(x + dx, y + dy)) {
+                        painter.rect_filled(side(rect, d, rect.width() * width), 0.0, colour);
+                    }
+                }
+            }
+        }
     }
 }
 

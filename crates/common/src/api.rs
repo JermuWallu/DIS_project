@@ -327,7 +327,7 @@ pub struct SpawnEntityRequest {
 }
 
 /// `PATCH /admin/realms/{realm}/entities/{id}` body: fields to change.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditEntityRequest {
     /// The tile to move to, as `(x, y)`.
     #[serde(default)]
