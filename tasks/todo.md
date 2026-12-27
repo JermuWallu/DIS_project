@@ -171,6 +171,56 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] `traffic` shows what the game server sends to one player; its numbers agree with the kernel's byte counter
   - [x] a chapter in the README and a section in `docs/demo_script.md`: what happens now, what it costs, what isn't solved
   - [x] found and fixed: the crowd stopped for good when all of its players happened to stand still in the same tick
+## Phase 7: The Full Disk, Positions over UDP, then the Final Video (approved 2026-12-27)
+
+Details: `tasks/plan.md`, Phase 7.
+
+- [ ] **Task 33: The full disk: clean up, and stop it from filling again (S)** **Verify:** two builds in a row with a changed source file; compare free space and leftovers before and after; the containers still start **Depends on:** none. The other tasks don't wait for your steps as long as 5 GB are free after my part
+  - [ ] **Smaller builds:** in `docker/rust.Dockerfile`, compiling, copying the programs and deleting the compile folder become one step. A leftover is then about 50 MB instead of 1 GB, with the old and the new builder
+  - [ ] **Cleaning up after itself:** the image and its steps get a label, and `deploy.sh` deletes unnamed images with that label after each deployment, here and on the VMs. It also deletes the packed image it copied
+  - [ ] **Cleaned now:** the 36 leftovers here and the 12 on the VMs. I check each one's build history first, so only images of this project go. Nothing with a name and none of your other projects is touched
+  - [ ] **Steps for you,** because they need your password. I send them as a short list with what each one does:
+    - install `docker-buildx`
+    - delete old package versions (2.7 GB if the last two are kept) and let a timer do it from now on
+    - show the snapshots, then delete the old ones and keep fewer
+    - later, when nothing depends on Docker running: move Docker's files out of the snapshots
+- [ ] **Task 34: Small packets: only changes since the confirmed tick, names once (M)** **Verify:** unit tests for packets and tick rules; client tests for adding, moving and removing; `game-server/tests/tick_world.rs`, `chat.rs`, `play.rs`; `tools/tests/crowd.rs` **Depends on:** none (33 comes first because you asked for it)
+  - [ ] a newcomer gets all names and all players at once; after that only who changed, came or left. A second window and a reconnect get the full picture again
+  - [ ] standing still costs nothing once the last change is confirmed
+  - [ ] 1,000 random ticks with 30 % of all packets lost, late or doubled: afterwards every client's picture equals the server's
+  - [ ] damaged or foreign packets are refused without a crash
+- [ ] **Task 35: The positions travel over UDP (M)** **Verify:** tests with real sockets: normal, wrong key, blocked, and a relay that drops 30 %; crowd test; the kernel's packet counters beside `traffic` **Depends on:** 34
+  - [ ] after entering, positions arrive over UDP, and the WebSocket carries only what must arrive
+  - [ ] a wrong key gets no answer and changes nothing; a packet can't move or impersonate anybody
+  - [ ] with UDP blocked, the town works over the WebSocket within about 2 seconds
+  - [ ] with 30 % loss on real sockets, everybody ends up where the server has them, and trades are exact
+  - [ ] `--udp-loss` for the client and `traffic`; the side panel shows what was lost, and shows nothing without the setting
+  - [ ] it works through Docker's published port, with 30 crowd players and a tick every 200 ms
+- [ ] **Task 36: Only what is near, configurable (M, low priority)** **Verify:** tick-rule tests for each setting; a test for reading the settings, also wrong ones; a test that compares camera and area; one test with two connected players at opposite ends of the town **Depends on:** 34
+  - [ ] players see each other when one walks into the other's area, and are removed when they walk out of it
+  - [ ] for every tile and many window sizes, everything the camera can show lies inside the area
+  - [ ] `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` take a number of tiles or `all`; by default players and moderators get 1 and admins `all`
+  - [ ] trades, chat, names and the number of players work across the whole town with every setting
+- [ ] **Task 37: Measure again, and update the docs (S)** **Verify:** the same measurement as today, 60 s for each size **Depends on:** 35, 36
+  - [ ] the game server logs the bytes it sends; its total and `traffic` fit together
+  - [ ] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
+  - [ ] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
+- [ ] **Checkpoint H: ready for the VMs**
+  - [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
+  - [ ] checked with two real clients off-screen: walking in and out of each other's view, trade, chat, popup, sparks for the admin
+- [ ] **Task 38: Merge, push, update the VMs and test there (S)** **Depends on:** H
+  - [ ] merge `network-traffic` into `main` and push to GitHub
+  - [ ] `scripts/deploy.sh --seed`: **deletes all data on VMs 201–203** and creates it again
+  - [ ] tested there: replication, UDP over the network, `traffic` with 30 players, tick rhythm, crash and rebuild of Silverpine (never done there with this version), North America off and on, account deletion, no orphans
+- [ ] **Task 39: The final video (M)** **Depends on:** 38
+  - [ ] slides: your name on the title; the network slides with the tick, UDP and TCP, before and after
+  - [ ] a new scene: Demo Hero's client loses 30 % of its packets, a normal client is shown beside it, people walk to the same places in both, and a trade arrives exactly once
+  - [ ] all sections recorded on the VMs with fresh data, including the Silverpine crash and VM 203 off and on
+  - [ ] every part checked in pictures; under 10 minutes
+  - [ ] you get the finished video
+  - [ ] afterwards: VM data reset once more, crowd stopped, all three VMs running and healthy, no leftovers on the disks
+
+## Before recording
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 

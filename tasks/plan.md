@@ -501,3 +501,219 @@ About an hour of my work, test runs included.
 
 - **Per task:** the tests above. **At Checkpoint G:** the full suite in parallel parts, failover last.
 - **End to end on this PC:** start the crowd → place a Forest Wolf and a Soldier as Rowan → see both appear for Aria → walk into the wolf → talk to the soldier twice → move and rename him → kill Silverpine's primary → both still stand there → delete them.
+
+## Phase 7: The Full Disk, Positions over UDP, then the Final Video (approved 2026-12-27)
+
+### Context
+
+The feedback on Part 1 says that the data between servers and clients "needs to be minimized through good networking design". The README and the demo describe the situation now, but the weak point is still there: 5 times a second, every player gets a list of all players of the realm, with names, as text over a reliable connection. Measured with 31 players: 13.0 kB/s to each and about 400 kB/s from the server. Only about a quarter of it was new.
+
+This phase fixes that in the game, updates both chapters with new measurements, and ends with the final video on the three VMs. Before that comes the full disk of this PC: 96 % used, 3.4 GB free. Updating the VMs needs an image build, and one has already failed for lack of space.
+
+**Your decisions**
+- The disk first.
+- The game runs on ticks, and the docs must say so clearly. **Positions go over UDP:** a packet may get lost, because the next one tells the new coordinates. **Everything that must arrive stays on TCP,** on the WebSocket that exists: key presses, trades, XP, names and chat.
+- Send only changes, names once, and only what is near. The last one is a server setting, unlimited for admins by default, and has low priority: the world consists of zones, and the town is the only one so far.
+- **UDP must be in,** and the video waits for it. The video shows the town with 30 % of the packets lost, a trade that is still exact, and the traffic before and after.
+- I may go all the way without stopping, including updating and testing on the VMs. Your name goes on the title slide.
+
+**Out of scope,** kept as future plans (see below): more zones, everything except the chat over UDP, and showing your own steps before the server confirms them.
+
+### Why the disk fills up
+
+I looked into it while planning, without changing anything:
+
+| What | Size | Cause |
+|---|---|---|
+| Leftovers of this project's image builds | about 1 GB per build; 6 of those and 30 small ones are there now | Docker's current builder (`docker-buildx`) isn't installed, so Docker falls back to the old one. That keeps every build step as an unnamed image, and one step holds the whole compile folder. `deploy.sh` never cleans up |
+| Snapshots of the system | can't be measured without root | two are made at every package update and up to 50 are kept. Docker's files are part of them, so an image that is deleted still takes space while an older snapshot has it |
+| Package cache | 11 GB | nothing cleans it: up to 12 versions of the same package |
+| The three VMs | 4 old images each, 0.4 GB | every deployment leaves the previous image. Not urgent: 24–29 % used |
+
+Not a problem: `target/` with 40 GB is on the other disk, which has 214 GB free.
+
+### What changes in the game
+
+Every 200 ms is one **tick**: the server takes the inputs, moves everybody at most one tile, and sends each player one small packet.
+
+| | Today | After this phase |
+|---|---|---|
+| **How** | everything over one WebSocket (TCP) | positions over UDP, the rest over the WebSocket |
+| **What** | all players in every update | only those who moved, turned, or started or stopped training |
+| **Names** | in every update | once: all on entering, then only who comes and who leaves |
+| **Where** | the whole town | the largest view a window shows plus a margin, configurable for each role |
+| **Format** | text, about 84 bytes per player | binary, about 7 bytes per player |
+
+**Expected at 31 players:** from 13.0 to about 0.4 kB/s for each player, before "only near". This is calculated from today's measurements; the README gets measured numbers.
+
+**Why binary:** the demo wouldn't be slower with text, but the packets would be too big. A UDP packet should stay under 1,200 bytes, and the full list on entering has 1,219 bytes as text with 31 players. In binary it has 222, and 170 players fit into one packet.
+
+| Per player and second, with IP and UDP headers | 11 players | 31 players | 61 players |
+|---|---|---|---|
+| changes only, names once, as text | 0.74 kB | 1.70 kB | 2.66 kB |
+| the same in binary | 0.23 kB | 0.41 kB | 0.58 kB |
+
+Compressing the binary packets on top would make them bigger (60 bytes instead of 54), so the plan leaves that out.
+
+#### What travels where
+
+| UDP, may get lost | TCP (WebSocket), always arrives |
+|---|---|
+| positions, directions, who is training | entering, names, what stands in the town |
+| "I have tick 1234" from the client | key presses, trades, XP and gold, lookups, chat, NPC lines, news for admins |
+
+**Why:** after a lost packet, TCP holds back everything newer until the old one has been sent again, so the town would stand still and then jump. With UDP the next tick simply replaces it. A trade or "key released" must not get lost, and TCP already takes care of that. The docs will give these reasons.
+
+#### How a lost packet heals
+
+- A packet always holds **absolute coordinates**, never "one step left". So a newer packet replaces a lost one, and one that arrives late is ignored.
+- One case needs care: somebody takes a last step and stands still, and exactly that packet is lost. No newer one would correct it. So the client reports the last tick it has, and the server sends **everything that has changed since that tick**, until it is confirmed.
+
+#### Choices I made, please check
+
+1. **If UDP doesn't get through,** for example because of a firewall, the same packets go over the WebSocket after 2 seconds, and back to UDP when it works again.
+2. **The sight setting** is made for each role on the game server, like its other settings: `SIGHT_PLAYER=1`, `SIGHT_MODERATOR=1`, `SIGHT_ADMIN=all`. The number, at least 1, is how many tiles beyond the largest view are sent, so no value can make people vanish inside the window. `all` means the whole town. It is read when the server starts.
+3. **A clicked player who walks out of sight:** the popup hides, and is back when they return. Today it follows them outside the window.
+4. **Very tall windows zoom in a little,** so that a client never shows more than the server sends. Normal windows look the same.
+5. **Losing packets on purpose is a setting of the client,** not of the server: `client --udp-loss 30`, and the same for `traffic`. It throws away 30 % of what it receives and sends. Everybody else is unaffected, nothing has to be restarted, and two clients can be compared side by side. While it is on, the side panel counts the received and the lost packets.
+6. **Client and server must be updated together.** An old client would see an empty town.
+
+### How it works
+
+- **Packets** (new `common/src/packet.rs`): encoded by hand, no new library. From the server: tick, then per player id, x, y and one byte for direction and skill, then the ids of those who are gone. From the client: a random key and its last tick. A packet stays under 1,200 bytes, so it isn't split on the way; one that would be larger goes over the WebSocket.
+- **Rules** (`game-server/src/tick.rs`): for each player the world remembers what they know and since which tick it is different. The confirmed tick arrives as an input. This stays free of I/O, so loss can be tested without a network.
+- **UDP on the server** (new `game-server/src/udp.rs`): one socket on the same port number as the service (8081 and 8082). The welcome message contains the port and a random key; a packet with that key tells the server where the player is. Without a valid key nothing is answered.
+- **UDP on the client** (`common/src/world_client.rs`): in the existing connection thread, whose interface stays, so the client, `crowd`, `traffic` and the tests all get it at once. A small packet every second keeps the way through routers open.
+- **What is near:** one function in `common/src/map.rs` for the server, and one constant for the largest view, used by the client's zoom. The setting joins `Options` in `game-server/src/state.rs`, beside `LEADERBOARD_INTERVAL`; a value that makes no sense is reported in the log and the default is used.
+- **Admins unlimited** also keeps their view of the databases complete: every save is a spark that starts at the player (SPEC Decision 10).
+- **Client screens** (`world_view.rs`, `screens/play.rs`): keep names separately, add, move and remove players, start empty after a reconnect. A player whose name hasn't arrived yet has no name tag for that moment.
+- **Containers:** `compose.eu.yml` and `compose.na.yml` publish the port for UDP too. The firewall on the VMs only covers the database ports and needs no change.
+- **Measuring:** players get different amounts now, so the game server counts the bytes it sends, UDP and WebSocket apart, and writes them into its log line every minute.
+
+### Tasks
+
+One commit each, test first, on the branch `network-traffic`. clippy, fmt and `check_docs.sh` pass before each commit.
+
+```
+33 disk ─► 34 small packets ─► 35 UDP ─► 36 only near ─► 37 measure + docs ─► [H] ─► 38 merge, push, VMs ─► 39 final video ─► [D] you
+```
+
+#### Task 33: The full disk: clean up, and stop it from filling again (S)
+- [ ] **Smaller builds:** in `docker/rust.Dockerfile`, compiling, copying the programs and deleting the compile folder become one step. A leftover is then about 50 MB instead of 1 GB, with the old and the new builder
+- [ ] **Cleaning up after itself:** the image and its steps get a label, and `deploy.sh` deletes unnamed images with that label after each deployment, here and on the VMs. It also deletes the packed image it copied
+- [ ] **Cleaned now:** the 36 leftovers here and the 12 on the VMs. I check each one's build history first, so only images of this project go. Nothing with a name and none of your other projects is touched
+- [ ] **Steps for you,** because they need your password. I send them as a short list with what each one does:
+  - install `docker-buildx`
+  - delete old package versions (2.7 GB if the last two are kept) and let a timer do it from now on
+  - show the snapshots, then delete the old ones and keep fewer
+  - later, when nothing depends on Docker running: move Docker's files out of the snapshots
+- **Verify:** two builds in a row with a changed source file; compare free space and leftovers before and after; the containers still start
+- **Files:** `docker/rust.Dockerfile`, `scripts/deploy.sh`, the note in the README's build section
+- **Depends on:** none. The other tasks don't wait for your steps as long as 5 GB are free after my part
+
+#### Task 34: Small packets: only changes since the confirmed tick, names once (M)
+Still over the WebSocket, so that the rules are proven before the transport changes.
+- [ ] a newcomer gets all names and all players at once; after that only who changed, came or left. A second window and a reconnect get the full picture again
+- [ ] standing still costs nothing once the last change is confirmed
+- [ ] 1,000 random ticks with 30 % of all packets lost, late or doubled: afterwards every client's picture equals the server's
+- [ ] damaged or foreign packets are refused without a crash
+- **Verify:** unit tests for packets and tick rules; client tests for adding, moving and removing; `game-server/tests/tick_world.rs`, `chat.rs`, `play.rs`; `tools/tests/crowd.rs`
+- **Files:** `common/src/packet.rs`, `world_msg.rs`, `world_client.rs`, `game-server/src/tick.rs`, `socket.rs`, client `world_view.rs`, `screens/play.rs`; small follow-ups in `crowd.rs`, `traffic.rs` and the test helpers
+- **Depends on:** none (33 comes first because you asked for it)
+
+#### Task 35: The positions travel over UDP (M)
+- [ ] after entering, positions arrive over UDP, and the WebSocket carries only what must arrive
+- [ ] a wrong key gets no answer and changes nothing; a packet can't move or impersonate anybody
+- [ ] with UDP blocked, the town works over the WebSocket within about 2 seconds
+- [ ] with 30 % loss on real sockets, everybody ends up where the server has them, and trades are exact
+- [ ] `--udp-loss` for the client and `traffic`; the side panel shows what was lost, and shows nothing without the setting
+- [ ] it works through Docker's published port, with 30 crowd players and a tick every 200 ms
+- **Verify:** tests with real sockets: normal, wrong key, blocked, and a relay that drops 30 %; crowd test; the kernel's packet counters beside `traffic`
+- **Files:** `game-server/src/udp.rs`, `socket.rs`, `lib.rs`, `common/src/world_client.rs`, `world_msg.rs`, client `main.rs`, `screens/play.rs`, `tools/src/bin/traffic.rs`, `compose.eu.yml`, `compose.na.yml`
+- **Depends on:** 34
+
+#### Task 36: Only what is near, configurable (M, low priority)
+- [ ] players see each other when one walks into the other's area, and are removed when they walk out of it
+- [ ] for every tile and many window sizes, everything the camera can show lies inside the area
+- [ ] `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` take a number of tiles or `all`; by default players and moderators get 1 and admins `all`
+- [ ] trades, chat, names and the number of players work across the whole town with every setting
+- **Verify:** tick-rule tests for each setting; a test for reading the settings, also wrong ones; a test that compares camera and area; one test with two connected players at opposite ends of the town
+- **Files:** `common/src/map.rs`, `game-server/src/state.rs`, `tick.rs`, `socket.rs`, `compose.base.yml`, client `world_view.rs`
+- **Depends on:** 34
+
+#### Task 37: Measure again, and update the docs (S)
+- [ ] the game server logs the bytes it sends; its total and `traffic` fit together
+- [ ] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
+- [ ] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
+- **Verify:** the same measurement as today, 60 s for each size
+- **Depends on:** 35, 36
+
+#### Checkpoint H: ready for the VMs
+- [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
+- [ ] checked with two real clients off-screen: walking in and out of each other's view, trade, chat, popup, sparks for the admin
+
+#### Task 38: Merge, push, update the VMs and test there (S)
+- [ ] merge `network-traffic` into `main` and push to GitHub
+- [ ] `scripts/deploy.sh --seed`: **deletes all data on VMs 201–203** and creates it again
+- [ ] tested there: replication, UDP over the network, `traffic` with 30 players, tick rhythm, crash and rebuild of Silverpine (never done there with this version), North America off and on, account deletion, no orphans
+- **Depends on:** H
+
+#### Task 39: The final video (M)
+- [ ] slides: your name on the title; the network slides with the tick, UDP and TCP, before and after
+- [ ] a new scene: Demo Hero's client loses 30 % of its packets, a normal client is shown beside it, people walk to the same places in both, and a trade arrives exactly once
+- [ ] all sections recorded on the VMs with fresh data, including the Silverpine crash and VM 203 off and on
+- [ ] every part checked in pictures; under 10 minutes
+- [ ] you get the finished video
+- [ ] afterwards: VM data reset once more, crowd stopped, all three VMs running and healthy, no leftovers on the disks
+- **Depends on:** 38
+
+#### Checkpoint D: yours
+- [ ] give the lecturer access to the private repository, submit on Moodle
+
+### Schedule
+
+About 2 h 15 min of my time, test runs, deployment and recording included.
+
+- **If something turns out harder than expected,** Task 36 is dropped first.
+- **UDP is not dropped.** If it takes longer, I keep working on it and tell you, and the video waits.
+
+### Future plans
+
+**More zones.** As in Pokémon, you walk from one zone into the next: from the town to a forest, and from there to another town or a dungeon.
+
+- Each zone has a map, entities and players of its own. You hear only about your own zone, and within it only about what is near. So a big world costs a player no more than one zone does.
+- Today there is one zone, the town, and nothing in this phase stands in the way of more: entering another zone is like entering the town, with a full picture at the start.
+
+**Everything in the town over UDP, except the chat.** Not part of this phase. It is written down so that it can be picked up later:
+
+- **What moves:** key presses, trades, XP and gold, lookups, names, what stands in the town, NPC lines and the news for admins leave the WebSocket. Only the chat stays on TCP: it isn't part of the ticks, and a short delay doesn't matter there.
+- **What it needs:** every message that must arrive gets a number and is sent again until the other side confirms it. A number seen before is ignored, so no trade happens twice. Long messages are cut into pieces under 1,200 bytes. This is one module without I/O, tested with a simulated line that loses 30 %.
+- **Entering** becomes one HTTP request that returns the UDP port, a key and the character. The same key opens the chat connection.
+- **What gets harder:** noticing a crashed client takes about 5 seconds, a broken chat connection has to catch up on missed lines, and without UDP nobody can enter.
+- **What it brings:** a lost packet can no longer delay XP, trades or key presses either.
+- **Size:** about one hour of my work on top of this phase. Task 34 and 35 stay as they are and are its base.
+
+Task 37 puts both into the SPEC (*Out of Scope, deferred*) and as next steps into the README chapter.
+
+### What your approval covers
+
+Merging into `main`, one push to GitHub (plus one for fixes found on the VMs), opening UDP ports 8081 and 8082 of the game servers on the VMs, resetting all data there, crashing and rebuilding Silverpine there, shutting down and starting VM 203, and deleting the leftover build images of this project on this PC and on the VMs. Everything that needs your password on this PC stays with you. Nobody should use the VMs until I report back. Nothing else on the Proxmox host is touched, and the repository stays private.
+
+I add this plan as Phase 7 to `tasks/plan.md` and `tasks/todo.md`. The open items there stay as they are.
+
+### Risks
+
+| Risk | Impact | What I do |
+|---|---|---|
+| A lost packet leaves a ghost in the town | High | the server repeats until the client confirms; tested with 30 % loss, first in the rules, then with real sockets |
+| UDP behaves differently through Docker or on the VMs | Medium | tested through Docker on this PC first, then on the VMs before recording; the WebSocket takes over by itself |
+| It takes longer than planned | Medium | Task 36 can be left out. Until the final video is done, the trial and the current branch exist |
+| Tests relied on the constant updates | Medium | the shared connection code gives the tests the same events; the full suite runs before the VMs |
+| The recorder uses a copy of the client | Medium | the copy is made again from the final version, and tried on this PC before the VMs |
+| Cleaning frees less than expected, because snapshots still hold the files | Medium | the big leftovers are from 26 and 27 December, after the last package update, so no snapshot should have them; free space is checked before each build |
+
+### Verification
+
+- **Per task:** the tests above. **Checkpoint H:** the full suite.
+- **End to end on this PC:** 30 players → two clients at opposite ends of the town → walk towards each other, trade, chat → `traffic` → block UDP and play on → restart the game server and see everybody come back → crash and rebuild Silverpine with the admin watching.
+- **On the VMs:** the list in Task 38, then the recording itself, which uses every feature once more.
