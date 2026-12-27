@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use account_service::{AppState, app};
 use client::api::Api;
 use common::auth::{JwtKeys, Role};
-use common::db::connect;
 use common::topology::Topology;
 
 /// Starts the account service on a random local port.
@@ -16,13 +15,12 @@ use common::topology::Topology;
 /// **Inputs:** none. **Output:** its base URL.
 async fn start_account_service() -> String {
     let topo = Topology::load_default().unwrap();
-    let global = connect(&topo.global.primary, 4).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         axum::serve(
             listener,
-            app(AppState::new(global, JwtKeys::from_env(), topo)),
+            app(AppState::new(JwtKeys::from_env(), topo).unwrap()),
         )
         .await
         .unwrap()

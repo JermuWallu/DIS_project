@@ -5,6 +5,7 @@
 #   REPLICATION_PASSWORD  password for the `replicator` role used by followers
 #   SYNC_STANDBY          application_name of the synchronous standby (e.g. silverpine_standby)
 #   REPLICATION_SLOTS     space-separated physical slot names to create (one per follower)
+#   FAILOVER_STANDBY_SLOT  slot of the standby that takes over for logical subscribers (optional)
 # Output: a primary ready to stream WAL to its standby and replica.
 #
 # synchronous_standby_names is set with ALTER SYSTEM so it only takes effect after the
@@ -29,4 +30,10 @@ echo "host replication replicator all scram-sha-256" >> "$PGDATA/pg_hba.conf"
 if [ -n "${SYNC_STANDBY:-}" ]; then
 	psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
 		-c "ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 (${SYNC_STANDBY})';"
+fi
+
+# The slots of logical subscribers are copied to this standby, which must therefore never be behind them.
+if [ -n "${FAILOVER_STANDBY_SLOT:-}" ]; then
+	psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+		-c "ALTER SYSTEM SET synchronized_standby_slots = '${FAILOVER_STANDBY_SLOT}';"
 fi

@@ -187,10 +187,10 @@ pub async fn search(
     let rows: Vec<ModRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(escape_like(nick))
         .bind(nick)
-        .fetch_all(&st.global)
+        .fetch_all(&st.db())
         .await?;
     Ok(Json(Sourced {
-        source: st.topo.global.primary.service.clone(),
+        source: st.global.primary().name,
         data: rows.into_iter().map(to_mod_account).collect(),
     }))
 }
@@ -206,8 +206,8 @@ pub async fn open(
 ) -> Result<Json<Sourced<ModAccount>>, AppError> {
     user.require(Role::Moderator)?;
     Ok(Json(Sourced {
-        source: st.topo.global.primary.service.clone(),
-        data: load_mod_account(&st.global, id).await?,
+        source: st.global.primary().name,
+        data: load_mod_account(&st.db(), id).await?,
     }))
 }
 
@@ -297,9 +297,9 @@ pub async fn act(
     let action = StaffAction::parse(&action)
         .ok_or_else(|| AppError::NotFound(format!("unknown action {action}")))?;
     let reason = body.and_then(|b| b.0.reason).unwrap_or_default();
-    let data = apply_action(&st.global, &user, target, action, reason.trim()).await?;
+    let data = apply_action(&st.db(), &user, target, action, reason.trim()).await?;
     Ok(Json(Sourced {
-        source: st.topo.global.primary.service.clone(),
+        source: st.global.primary().name,
         data,
     }))
 }
@@ -326,7 +326,7 @@ pub async fn change_role(
             ));
         }
     };
-    let mut tx = st.global.begin().await?;
+    let mut tx = st.db().begin().await?;
     let (old_role, _) = lock_target(&mut tx, &user, target, "change the role of").await?;
     sqlx::query("UPDATE account_profile SET role = $2 WHERE account_id = $1")
         .bind(target)
@@ -340,9 +340,9 @@ pub async fn change_role(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    let data = load_mod_account(&st.global, target).await?;
+    let data = load_mod_account(&st.db(), target).await?;
     Ok(Json(Sourced {
-        source: st.topo.global.primary.service.clone(),
+        source: st.global.primary().name,
         data,
     }))
 }

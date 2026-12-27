@@ -30,7 +30,7 @@ pub async fn push_leaderboard(st: &AppState) -> Result<usize, AppError> {
         }
     }
     let (accounts, xps): (Vec<i64>, Vec<i64>) = totals.into_iter().unzip();
-    let mut tx = st.global.begin().await?;
+    let mut tx = st.global_db().begin().await?;
     sqlx::query(
         "INSERT INTO leaderboard_entry (account_id, region_id, total_xp)
          SELECT u.account_id, $3, u.xp FROM UNNEST($1::bigint[], $2::bigint[]) AS u(account_id, xp)

@@ -39,7 +39,7 @@ pub async fn start_with(test_hooks: bool) -> Harness {
     let topo = Topology::load_default().unwrap();
     let global = connect(&topo.global.primary, 4).await.unwrap();
     let jwt = JwtKeys::from_env();
-    let mut state = AppState::new(global.clone(), jwt.clone(), topo.clone());
+    let mut state = AppState::new(jwt.clone(), topo.clone()).unwrap();
     state.test_hooks = test_hooks;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

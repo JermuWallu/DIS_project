@@ -9,7 +9,7 @@
 #   SUBSCRIPTION_NAME           e.g. profile_sub_eu; also the name of the logical slot on the publisher
 # Files: /sql/global_profile.sql (subscriber schema).
 # Output: a database that receives account_profile, friendship, leaderboard_entry and presence from
-#         publication profile_pub through asynchronous logical replication.
+#         publication profile_pub (failover = true: the global standby keeps its slot too) through asynchronous logical replication.
 set -euo pipefail
 
 port="${PUBLISHER_PORT:-5432}"
@@ -28,4 +28,4 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c \
 	"CREATE SUBSCRIPTION ${SUBSCRIPTION_NAME}
 	   CONNECTION 'host=${PUBLISHER_HOST} port=${port} dbname=global user=replicator password=${REPLICATION_PASSWORD} application_name=${SUBSCRIPTION_NAME}'
-	   PUBLICATION profile_pub;"
+	   PUBLICATION profile_pub WITH (failover = true);"

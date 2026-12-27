@@ -111,6 +111,47 @@ async fn patch_global(topo: &Topology) -> anyhow::Result<()> {
         sqlx::query(sql).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    // Not possible inside a transaction. The regional copies wait for the standby, so that they can
+    // go on from it after a failover.
+    for sql in [
+        "ALTER SYSTEM SET synchronized_standby_slots = 'global_standby'",
+        "SELECT pg_reload_conf()",
+    ] {
+        sqlx::query(sql).execute(&pool).await?;
+    }
+    Ok(())
+}
+
+/// Has the global standby keep the place of a region's subscription in the stream of changes.
+///
+/// **Inputs:** `pool` – the regional copy; `name` – of the subscription, quoted.
+/// **Output:** `Ok(())`; nothing is done if it is so already. **Errors:** database errors.
+async fn allow_failover(pool: &PgPool, name: &str) -> anyhow::Result<()> {
+    let done: bool = sqlx::query_scalar(
+        "SELECT subfailover FROM pg_subscription WHERE quote_ident(subname) = $1",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await?;
+    if done {
+        return Ok(());
+    }
+    let alter = async |what: &str| {
+        let sql = format!("ALTER SUBSCRIPTION {name} {what}");
+        sqlx::raw_sql(AssertSqlSafe(sql)).execute(pool).await
+    };
+    alter("DISABLE").await?;
+    // The slot is free as soon as the worker has stopped.
+    let mut changed = alter("SET (failover = true)").await;
+    for _ in 0..20 {
+        if changed.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        changed = alter("SET (failover = true)").await;
+    }
+    alter("ENABLE").await?;
+    changed?;
     Ok(())
 }
 
@@ -135,6 +176,7 @@ async fn patch_profiles(region: &Region) -> anyhow::Result<()> {
         // Not possible inside a transaction, and does nothing if there is no new table.
         let refresh = format!("ALTER SUBSCRIPTION {name} REFRESH PUBLICATION");
         sqlx::raw_sql(AssertSqlSafe(refresh)).execute(&pool).await?;
+        allow_failover(&pool, &name).await?;
     }
     Ok(())
 }

@@ -18,7 +18,8 @@
 //! - `DELETE /friends/{account}` – ends a friendship, on the global primary
 //!
 //! Background jobs: the leaderboard push ([`leaderboard`]), who is online ([`presence`]), the failover
-//! monitor ([`failover`]) and the daily backups ([`backup`]).
+//! monitor ([`failover`]), the region's copy of the global database ([`subscription`]) and the daily
+//! backups ([`backup`]).
 //! Each realm's 2D world has its own loop ([`socket`]) that applies the rules in [`tick`]. Positions
 //! travel over UDP ([`udp`]), on the same port number.
 
@@ -37,6 +38,7 @@ pub mod saves;
 pub mod social;
 pub mod socket;
 pub mod state;
+pub mod subscription;
 pub mod tick;
 pub mod udp;
 pub mod world;
@@ -109,6 +111,7 @@ pub fn spawn_background_jobs(state: &AppState) {
         tokio::spawn(leaderboard::run(state.clone()));
         tokio::spawn(presence::run(state.clone()));
         tokio::spawn(failover::run(state.clone()));
+        tokio::spawn(subscription::run(state.clone()));
         tokio::spawn(backup::run(state.clone()));
     }
 }

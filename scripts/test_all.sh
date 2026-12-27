@@ -17,12 +17,13 @@ scripts/test_reset_realm.sh
 cargo test --workspace -q
 cargo run -q -p tools --bin patch_static
 cargo run -q -p tools --bin seed -- --reset
-cargo test --workspace -q -- --ignored --skip failover
+cargo test --workspace -q -- --ignored --skip failover --skip the_global_standby
 scripts/test_infra.sh
 # These stop databases, so they run alone, after everything else: first two standbys for a moment,
-# then the whole Silverpine cluster, killed and rebuilt twice, and Ironhollow's once.
+# then the whole Silverpine cluster, killed and rebuilt twice, Ironhollow's once, and the global one twice.
 cargo test -q -p account-service --test standby -- --ignored
 cargo test -q -p game-server --test failover -- --ignored
+cargo test -q -p tools --test global_failover -- --ignored
 # Deletes the databases of Ironhollow and gets them back from a backup.
 scripts/test_total_loss.sh ironhollow
 echo "ALL TESTS PASSED"

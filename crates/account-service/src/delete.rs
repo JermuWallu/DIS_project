@@ -73,10 +73,10 @@ async fn open(node: &Node) -> Result<PgConnection, AppError> {
     Ok(conn)
 }
 
-/// Connects to the node that currently accepts writes for a realm: its standby once that has been
-/// promoted (Task 10 failover), otherwise its primary.
+/// Connects to the node that currently accepts writes: the standby once that has been promoted
+/// (failover), otherwise the primary.
 ///
-/// **Inputs:** `primary`, `standby` – the realm's nodes.
+/// **Inputs:** `primary`, `standby` – of a realm or of the global database.
 /// **Output:** `(node name, connection)`. **Errors:** 503 if neither node is writable.
 async fn open_writable(primary: &Node, standby: &Node) -> Result<(String, PgConnection), AppError> {
     let mut last = String::new();
@@ -291,9 +291,10 @@ pub async fn delete_account(
 ) -> Result<DeleteAccountResult, AppError> {
     let gid = make_gid(target);
     let topo = &st.topo;
+    let (name, conn) = open_writable(&topo.global.primary, &topo.global.standby).await?;
     let mut parts = vec![Participant {
-        name: topo.global.primary.service.clone(),
-        conn: open(&topo.global.primary).await?,
+        name,
+        conn,
         prepared: false,
     }];
     // The role check comes first, and keeps the account's row locked until the end.
@@ -362,7 +363,7 @@ pub async fn delete(
     }
     let data = delete_account(&st, &user, target, q.fail_prepare.as_deref()).await?;
     Ok(Json(Sourced {
-        source: st.topo.global.primary.service.clone(),
+        source: st.global.primary().name,
         data,
     }))
 }
@@ -384,7 +385,7 @@ pub async fn recover(
     min_age: Duration,
     only_account: Option<i64>,
 ) -> Result<usize, AppError> {
-    let mut global = open(&topo.global.primary).await?;
+    let (_, mut global) = open_writable(&topo.global.primary, &topo.global.standby).await?;
     let pattern = match only_account {
         Some(a) => format!("woah\\_del\\_{a}\\_%"),
         None => "woah\\_del\\_%".to_string(),

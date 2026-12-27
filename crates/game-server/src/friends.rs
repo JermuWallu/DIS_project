@@ -231,7 +231,7 @@ pub async fn unfriend(
     Path(friend): Path<i64>,
     user: AuthUser,
 ) -> Result<StatusCode, AppError> {
-    part(&st.global, user.account_id, friend).await?;
+    part(&st.global_db(), user.account_id, friend).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -266,7 +266,7 @@ pub(crate) async fn run_ask(st: AppState, realm: Arc<RealmHandle>, from: i64, to
     let asked = async {
         let (me, other) = (who_is(&realm, from).await?, who_is(&realm, to).await?);
         Ok(
-            match ask(&st.global, me.account_id, other.account_id).await? {
+            match ask(&st.global_db(), me.account_id, other.account_id).await? {
                 Asked::Waiting => {
                     let popup = ServerMsg::Asked {
                         from,
@@ -306,7 +306,7 @@ pub(crate) async fn run_answer(
 ) {
     let answered = async {
         let (me, other) = (who_is(&realm, by).await?, who_is(&realm, to).await?);
-        answer(&st.global, me.account_id, other.account_id, accept).await?;
+        answer(&st.global_db(), me.account_id, other.account_id, accept).await?;
         if accept {
             return Ok(friends_now((by, me), (to, other)));
         }

@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use anyhow::{Context, bail};
+use common::characters::delete_characters;
 use common::db::connect;
 use common::topology::{Node, Topology};
 use sqlx::PgPool;
@@ -52,7 +53,7 @@ pub async fn writable<'a>(
 /// **Output:** every orphaned character, by realm and character id (empty when all is well).
 /// **Errors:** when a realm or the global primary can't be read; the check is then incomplete.
 pub async fn find_orphans(topo: &Topology) -> anyhow::Result<Vec<Orphan>> {
-    let global = connect(&topo.global.primary, 1)
+    let (_, global) = writable(&topo.global.primary, &topo.global.standby)
         .await
         .context("connect to the global primary")?;
     let mut orphans = Vec::new();
@@ -85,4 +86,26 @@ pub async fn find_orphans(topo: &Topology) -> anyhow::Result<Vec<Orphan>> {
         );
     }
     Ok(orphans)
+}
+
+/// Deletes orphaned characters; a guild that loses its leader gets a new one.
+///
+/// **Inputs:** `topo`; `orphans` – from [`find_orphans`]. **Output:** how many were deleted.
+/// **Errors:** when a realm can't be written; realms before it are done then.
+pub async fn delete_orphans(topo: &Topology, orphans: &[Orphan]) -> anyhow::Result<i64> {
+    let mut deleted = 0;
+    for (_, realm) in topo.realms() {
+        let here = orphans.iter().filter(|o| o.realm == realm.id);
+        let mut accounts: Vec<i64> = here.map(|o| o.account_id).collect();
+        accounts.sort_unstable();
+        accounts.dedup();
+        if accounts.is_empty() {
+            continue;
+        }
+        let (_, pool) = writable(&realm.primary, &realm.standby).await?;
+        let mut tx = pool.begin().await?;
+        deleted += delete_characters(&mut tx, &accounts).await?;
+        tx.commit().await?;
+    }
+    Ok(deleted)
 }

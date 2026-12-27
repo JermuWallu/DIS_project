@@ -174,8 +174,9 @@ pub struct AppState {
     pub topo: Arc<Topology>,
     pub region: Arc<Region>,
     pub jwt: JwtKeys,
-    /// Global primary (leaderboard push, friend requests, online status, fallback profile lookups).
-    pub global: PgPool,
+    /// The global database (leaderboard push, friend requests, online status, fallback profile
+    /// lookups). This server only follows a failover; the account service decides.
+    pub global: Arc<Cluster>,
     /// This region's logical replica of the global profile tables.
     pub profile_replica: PgPool,
     /// Realms of this region, by id, in topology order.
@@ -224,7 +225,12 @@ impl AppState {
             realms.insert(realm.id.clone(), Arc::new(handle));
         }
         Ok(AppState {
-            global: connect_lazy(&topo.global.primary, 5)?,
+            global: Arc::new(Cluster::new(
+                "global",
+                &topo.global.primary,
+                &topo.global.standby,
+                5,
+            )?),
             profile_replica: connect_lazy(&region.replica, 10)?,
             realm_order: Arc::new(region.realms.iter().map(|r| r.id.clone()).collect()),
             realms: Arc::new(realms),
@@ -235,6 +241,11 @@ impl AppState {
             udp: Arc::new(UdpPort::bind(&opts.udp_listen, opts.udp_public_port)?),
             opts,
         })
+    }
+
+    /// Pool on the node that is the global primary now. **Inputs:** `self`. **Output:** the pool.
+    pub fn global_db(&self) -> PgPool {
+        self.global.primary().pool
     }
 
     /// Finds a realm of this region that can be used.
@@ -286,7 +297,7 @@ impl AuthState for AppState {
     /// Profiles come from the regional replica, falling back to the global primary for accounts
     /// that haven't replicated yet. **Inputs:** `self`. **Output:** the pools in order.
     fn profile_pools(&self) -> Vec<PgPool> {
-        vec![self.profile_replica.clone(), self.global.clone()]
+        vec![self.profile_replica.clone(), self.global_db()]
     }
 }
 

@@ -228,7 +228,7 @@ async fn restore(
     // Read while nothing in the realm can change: an account deletion has either finished here, or
     // waits for this transaction and then finds the restored characters.
     let accounts: Vec<i64> = sqlx::query_scalar("SELECT account_id FROM account_profile")
-        .fetch_all(&st.global)
+        .fetch_all(&st.global_db())
         .await?;
     replace_data(&mut tx, text, &KEPT_IN_REALMS).await?;
     let gone: Vec<i64> =
@@ -354,7 +354,7 @@ pub async fn start_restore(
     let (info, text) = tokio::task::spawn_blocking(move || vault.open(&database, &id))
         .await
         .map_err(|e| AppError::Unavailable(format!("the backup can't be read: {e}")))??;
-    sqlx::query("SELECT 1").execute(&st.global).await?;
+    sqlx::query("SELECT 1").execute(&st.global_db()).await?;
     tokio::spawn(async move {
         let done = restore(&st, &realm, &turn, &user, &info, &text).await;
         if let Err(e) = turn.ends(done) {

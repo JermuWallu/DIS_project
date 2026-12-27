@@ -23,7 +23,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
@@ -32,6 +32,10 @@ use crate::topology::Node;
 
 /// Failed health checks in a row before the standby is promoted.
 pub const FAILS_BEFORE_PROMOTION: u32 = 2;
+
+/// A service that has just started waits this long before it promotes a standby whose primary it has
+/// never seen: after a power cut, a primary can take longer to start than its standby.
+const STARTING: Duration = Duration::from_secs(30);
 
 /// Time allowed for one health check.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -78,6 +82,9 @@ pub struct Cluster {
     failed_over: AtomicBool,
     /// Consecutive failed health checks of the current primary.
     failures: AtomicU32,
+    /// The primary has answered at least once.
+    seen: AtomicBool,
+    started: Instant,
     /// One more reference for each piece of work with the data.
     in_use: Arc<()>,
 }
@@ -119,6 +126,8 @@ impl Cluster {
             check_standby: connect_lazy(standby, CHECK_CONNECTIONS)?,
             failed_over: AtomicBool::new(false),
             failures: AtomicU32::new(0),
+            seen: AtomicBool::new(false),
+            started: Instant::now(),
             in_use: Arc::default(),
         })
     }
@@ -298,11 +307,13 @@ impl Cluster {
         }
         if probe(&self.check_primary).await == Some(false) {
             self.failures.store(0, Ordering::SeqCst);
+            self.seen.store(true, Ordering::SeqCst);
             return;
         }
+        let known = self.seen.load(Ordering::SeqCst) || self.started.elapsed() > STARTING;
         let fails = self.failures.fetch_add(1, Ordering::SeqCst) + 1;
         tracing::warn!(cluster = %self.name, fails, "primary health check failed");
-        if fails >= FAILS_BEFORE_PROMOTION && watch == Watch::Promote {
+        if known && fails >= FAILS_BEFORE_PROMOTION && watch == Watch::Promote {
             self.fail_over().await;
         }
     }

@@ -301,17 +301,17 @@ Details: `tasks/plan.md`, Phase 9.
 
 - [x] **Task 51: One failover for realms and the global database (S)** **Verify:** the existing failover and standby tests, unchanged **Depends on:** none
   - [x] the code is shared, and nothing changes for the realms
-- [ ] **Task 52: The global standby takes over (M)** **Verify:** `account-service/tests/failover.rs` against the running stack, with both regions **Depends on:** 51
-  - [ ] after a crash of the global primary, logging in, signing up, friend requests and staff actions work again within about 10 seconds, and people in the towns notice nothing
-  - [ ] whatever was committed right before the crash is there, also in both regional copies; changes after it reach them too
-  - [ ] accounts can be deleted while the standby is in charge, and an unfinished deletion is still resolved
-  - [ ] the account service can restart in that state, and an old primary that comes back is ignored
-  - [ ] the cluster status in the console shows it
-- [ ] **Task 53: Rebuild the global cluster (M)** **Verify:** the failover test runs two cycles; `test_reset_realm.sh` also covers the global cluster **Depends on:** 49, 52
-  - [ ] `reset_global.sh` brings primary and standby back with all data; sign-ups are refused meanwhile, so none is lost
-  - [ ] the services and both regional copies switch back by themselves, and the copies are complete
-  - [ ] the whole cycle works a second time; if a step fails, the data is still in the kept file
-  - [ ] `reset_global.sh <backup>` builds it from a backup. Characters whose account is missing after that are removed with `orphan_check --delete`; without that option it only shows them, as today
+- [x] **Task 52: The global standby takes over (M)** **Verify:** `account-service/tests/failover.rs` against the running stack, with both regions **Depends on:** 51
+  - [x] after a crash of the global primary, logging in, signing up, friend requests and staff actions work again within about 10 seconds, and people in the towns notice nothing
+  - [x] whatever was committed right before the crash is there, also in both regional copies; changes after it reach them too
+  - [x] accounts can be deleted while the standby is in charge, and an unfinished deletion is still resolved
+  - [x] the account service can restart in that state, and an old primary that comes back is ignored
+  - [x] the cluster status in the console shows it
+- [x] **Task 53: Rebuild the global cluster (M)** **Verify:** the failover test runs two cycles; `test_reset_realm.sh` also covers the global cluster **Depends on:** 49, 52
+  - [x] `reset_global.sh` brings primary and standby back with all data; sign-ups are refused meanwhile, so none is lost
+  - [x] the services and both regional copies switch back by themselves, and the copies are complete
+  - [x] the whole cycle works a second time; if a step fails, the data is still in the kept file
+  - [x] `reset_global.sh <backup>` builds it from a backup. Characters whose account is missing after that are removed with `orphan_check --delete`; without that option it only shows them, as today
 - [ ] **Checkpoint L: the global database survives a crash**
   - [ ] `scripts/test_all.sh` passes
   - [ ] real clients off-screen: kill the global primary while somebody plays and somebody else logs in; rebuild it; kill it again

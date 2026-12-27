@@ -1,6 +1,7 @@
 //! Global account service (Part 1 §3.1 global layer, §4.2 authentication).
 //!
-//! Talks only to the global primary: it is the one place `account_login` (email, password hash)
+//! Talks only to the global primary, or to its standby once that has been promoted
+//! ([`common::cluster`]; this service decides when): it is the one place `account_login` (email, password hash)
 //! lives. Endpoints:
 //! - `POST /register` – sign-up (S1)
 //! - `POST /login` – checks the Argon2 hash, returns a JWT (S1, Fig 1)
@@ -16,6 +17,7 @@ pub mod delete;
 pub mod moderation;
 
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -25,6 +27,7 @@ use common::api::{
     AccountInfo, LoginRequest, LoginResponse, RealmInfo, RegionInfo, RegisterRequest,
 };
 use common::auth::{Claims, JwtKeys, Role, mask_email, validate_signup};
+use common::cluster::{Cluster, Watch};
 use common::error::{AppError, constraint};
 use common::extract::{AuthState, AuthUser};
 use common::password::{hash_password, verify_password};
@@ -34,8 +37,8 @@ use sqlx::PgPool;
 /// Shared state of the account service.
 #[derive(Clone)]
 pub struct AppState {
-    /// Pool on the global primary.
-    pub global: PgPool,
+    /// The global database.
+    pub global: Arc<Cluster>,
     pub jwt: JwtKeys,
     pub topo: Arc<Topology>,
     /// Failure injection for tests (`WOAH_TEST_HOOKS=1`), e.g. `?fail_prepare=` on deletion.
@@ -43,17 +46,40 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// Bundles the service state.
+    /// Bundles the service state. The database is connected on first use.
     ///
-    /// **Inputs:** `global` – global primary pool; `jwt` – signing keys; `topo` – topology;
-    /// environment `WOAH_TEST_HOOKS`. **Output:** the state.
-    pub fn new(global: PgPool, jwt: JwtKeys, topo: Topology) -> AppState {
-        AppState {
-            global,
+    /// **Inputs:** `jwt` – signing keys; `topo` – topology; environment `WOAH_TEST_HOOKS`.
+    /// **Output:** the state. **Errors:** malformed connection URL.
+    pub fn new(jwt: JwtKeys, topo: Topology) -> Result<AppState, sqlx::Error> {
+        let global = &topo.global;
+        Ok(AppState {
+            global: Arc::new(Cluster::new(
+                "global",
+                &global.primary,
+                &global.standby,
+                10,
+            )?),
             jwt,
             topo: Arc::new(topo),
             test_hooks: std::env::var("WOAH_TEST_HOOKS").is_ok_and(|v| v == "1"),
-        }
+        })
+    }
+
+    /// Pool on the node that is the global primary now. **Inputs:** `self`. **Output:** the pool.
+    pub fn db(&self) -> PgPool {
+        self.global.primary().pool
+    }
+}
+
+/// Background job: checks the global primary and has the standby take over when it fails.
+///
+/// **Inputs:** `global`; `every` – pause between two checks. **Output:** never returns.
+pub async fn watch(global: Arc<Cluster>, every: Duration) {
+    let mut clock = tokio::time::interval(every);
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        clock.tick().await;
+        global.check(Watch::Promote).await;
     }
 }
 
@@ -64,7 +90,7 @@ impl AuthState for AppState {
     }
     /// Profiles are read from the global primary. **Inputs:** `self`. **Output:** one pool.
     fn profile_pools(&self) -> Vec<PgPool> {
-        vec![self.global.clone()]
+        vec![self.db()]
     }
 }
 
@@ -144,7 +170,7 @@ async fn register(
         .map_err(|e| AppError::BadRequest(e.to_string()))?
         .map_err(AppError::BadRequest)?;
 
-    let mut tx = st.global.begin().await?;
+    let mut tx = st.db().begin().await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO account_profile (nickname) VALUES ($1) RETURNING account_id",
     )
@@ -212,7 +238,7 @@ async fn login(
           WHERE l.email = $1",
     )
     .bind(&email)
-    .fetch_optional(&st.global)
+    .fetch_optional(&st.db())
     .await?;
     let invalid = || AppError::Unauthorized("invalid email or password".into());
 
@@ -225,7 +251,7 @@ async fn login(
     .unwrap_or(false);
     let Some((id, nickname, role, status, _)) = row else {
         audit(
-            &st.global,
+            &st.db(),
             None,
             "login_failed",
             None,
@@ -235,11 +261,11 @@ async fn login(
         return Err(invalid());
     };
     if !ok {
-        audit(&st.global, None, "login_failed", Some(id), "wrong password").await;
+        audit(&st.db(), None, "login_failed", Some(id), "wrong password").await;
         return Err(invalid());
     }
     if status == "banned" {
-        audit(&st.global, Some(id), "login_banned", Some(id), "").await;
+        audit(&st.db(), Some(id), "login_banned", Some(id), "").await;
         return Err(AppError::Forbidden("account is banned".into()));
     }
     let role = Role::parse(&role).ok_or_else(|| AppError::Forbidden("unknown role".into()))?;
@@ -247,7 +273,7 @@ async fn login(
         .jwt
         .encode(&Claims::new(id, &nickname, role))
         .map_err(|e| AppError::BadRequest(e.to_string()))?;
-    audit(&st.global, Some(id), "login", Some(id), "").await;
+    audit(&st.db(), Some(id), "login", Some(id), "").await;
     Ok(Json(LoginResponse {
         token,
         account: AccountInfo {

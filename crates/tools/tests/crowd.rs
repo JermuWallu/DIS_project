@@ -40,7 +40,7 @@ async fn a_crowd_pays_whoever_asks() {
     // The account service tells clients where the game server is: here, on our port.
     topo.regions[0].game_server_port = game_port;
     let global = connect(&topo.global.primary, 8).await.unwrap();
-    let accounts = account_service::AppState::new(global.clone(), jwt.clone(), topo.clone());
+    let accounts = account_service::AppState::new(jwt.clone(), topo.clone()).unwrap();
     let account_port = serve(account_service::app(accounts)).await;
 
     // The player who asks.

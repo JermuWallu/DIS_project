@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::State;
 use common::api::{ClusterGroup, NodeStatus};
 use common::auth::Role;
-use common::cluster::{PROBE_TIMEOUT, Watch, probe};
+use common::cluster::{Cluster, PROBE_TIMEOUT, Watch, probe};
 use common::error::AppError;
 use common::extract::AuthUser;
 use common::topology::Topology;
@@ -82,20 +82,25 @@ fn follower(service: &str, role: &str, up: bool, repl: &[ReplRow]) -> NodeStatus
     }
 }
 
-/// Status of one realm's three nodes.
+/// Status of a primary, its standby, and whoever else follows them.
 ///
-/// **Inputs:** `st`, `h`. **Output:** the group.
-pub async fn realm_group(st: &AppState, h: &RealmHandle) -> ClusterGroup {
-    let current = h.primary();
+/// **Inputs:** `topo`; `name` – of the group; `cluster`; `others` – service name, role, and whether it
+/// answers, if that is known. **Output:** the group.
+async fn group(
+    topo: &Topology,
+    name: &str,
+    cluster: &Cluster,
+    others: Vec<(&str, &str, Option<bool>)>,
+) -> ClusterGroup {
+    let current = cluster.primary().name;
     // At the same time: a node that is down only answers by timing out.
-    let (repl, p, s, r) = tokio::join!(
-        replication(&st.topo, h.primary_checks()),
-        probe(&h.check_primary),
-        probe(&h.check_standby),
-        probe(&h.replica),
+    let (repl, p, s) = tokio::join!(
+        replication(topo, cluster.primary_checks()),
+        probe(&cluster.check_primary),
+        probe(&cluster.check_standby),
     );
     let role_of = |service: &str, configured: &str, state: Option<bool>| {
-        if service == current.name {
+        if service == current {
             "primary".to_string()
         } else if state == Some(false) {
             "stale primary".to_string()
@@ -105,62 +110,48 @@ pub async fn realm_group(st: &AppState, h: &RealmHandle) -> ClusterGroup {
             configured.to_string()
         }
     };
-    let names = (
-        &h.realm.primary.service,
-        &h.realm.standby.service,
-        &h.realm.replica.service,
-    );
+    let (primary, standby) = (&cluster.nodes.0.service, &cluster.nodes.1.service);
     let mut nodes = vec![
-        follower(names.0, &role_of(names.0, "primary", p), p.is_some(), &repl),
-        follower(names.1, &role_of(names.1, "standby", s), s.is_some(), &repl),
-        follower(names.2, &role_of(names.2, "replica", r), r.is_some(), &repl),
+        follower(primary, &role_of(primary, "primary", p), p.is_some(), &repl),
+        follower(standby, &role_of(standby, "standby", s), s.is_some(), &repl),
     ];
+    for (service, role, up) in others {
+        nodes.push(follower(service, role, up == Some(true), &repl));
+    }
     for n in &mut nodes {
         if n.role == "primary" {
             (n.sync_state, n.lag_ms, n.lag_bytes) = (None, None, None);
         }
     }
-    let current_up = if current.name == *names.0 {
-        p.is_some()
-    } else {
-        s.is_some()
-    };
-    let status = match (current_up, h.is_failed_over()) {
-        (false, _) => "down",
-        (true, true) => "failover",
-        (true, false) => "healthy",
+    let current_up = if current == *primary { p } else { s };
+    let status = match (current_up, cluster.is_failed_over()) {
+        (None, _) => "down",
+        (Some(_), true) => "failover",
+        (Some(_), false) => "healthy",
     };
     ClusterGroup {
-        name: h.realm.id.clone(),
+        name: name.to_string(),
         status: status.into(),
         nodes,
     }
 }
 
-/// Status of the global group, seen from the global primary.
+/// Status of one realm's three nodes.
+///
+/// **Inputs:** `st`, `h`. **Output:** the group.
+pub async fn realm_group(st: &AppState, h: &RealmHandle) -> ClusterGroup {
+    let up = probe(&h.replica).await.is_some();
+    let replica = (h.realm.replica.service.as_str(), "replica", Some(up));
+    group(&st.topo, &h.realm.id, h, vec![replica]).await
+}
+
+/// Status of the global database and its regional copies.
 ///
 /// **Inputs:** `st`. **Output:** the group.
 async fn global_group(st: &AppState) -> ClusterGroup {
-    let g = &st.topo.global;
-    let up = probe(&st.global).await.is_some();
-    let repl = replication(&st.topo, &st.global).await;
-    let mut nodes = vec![NodeStatus {
-        service: g.primary.service.clone(),
-        role: "primary".into(),
-        up,
-        sync_state: None,
-        lag_ms: None,
-        lag_bytes: None,
-    }];
-    nodes.push(follower(&g.standby.service, "standby", false, &repl));
-    for r in &st.topo.regions {
-        nodes.push(follower(&r.replica.service, "subscriber", false, &repl));
-    }
-    ClusterGroup {
-        name: "global".into(),
-        status: if up { "healthy" } else { "down" }.into(),
-        nodes,
-    }
+    let copies = st.topo.regions.iter();
+    let copies = copies.map(|r| (r.replica.service.as_str(), "subscriber", None));
+    group(&st.topo, "global", &st.global, copies.collect()).await
 }
 
 /// `GET /admin/cluster`: health and replication of the global DB and of this region's realms.

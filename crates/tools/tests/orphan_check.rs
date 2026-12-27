@@ -6,7 +6,7 @@ use std::process::Command;
 
 use common::db::connect;
 use common::topology::Topology;
-use tools::orphans::find_orphans;
+use tools::orphans::{delete_orphans, find_orphans};
 
 /// An account id that no sequence reaches in this prototype.
 const MISSING_ACCOUNT: i64 = 900_000_000_001;
@@ -25,7 +25,7 @@ fn run_binary() -> (Option<i32>, String) {
 }
 
 /// Seeded data has no orphans; a character whose account is missing in the global DB is reported
-/// with its realm, and the tool exits with 1 until the character is gone.
+/// with its realm, the tool exits with 1 until the character is gone, and it can be deleted.
 #[tokio::test]
 #[ignore = "needs the running stack and seed"]
 async fn reports_only_characters_without_an_account() {
@@ -45,13 +45,15 @@ async fn reports_only_characters_without_an_account() {
     .unwrap();
     let found = find_orphans(&topo).await;
     let orphan_run = run_binary();
-    // Clean up before asserting, so a failure doesn't leave the orphan behind.
-    sqlx::query("DELETE FROM character WHERE character_id = $1")
+    // Before asserting, so a failure doesn't leave the orphan behind.
+    let deleted = delete_orphans(&topo, found.as_deref().unwrap_or_default()).await;
+    let left = sqlx::query("DELETE FROM character WHERE character_id = $1")
         .bind(id)
         .execute(&realm)
         .await
         .unwrap();
 
+    assert_eq!((deleted.unwrap(), left.rows_affected()), (1, 0));
     assert!(before.is_empty(), "orphans in the seeded data: {before:?}");
     assert_eq!(clean_run.0, Some(0), "{}", clean_run.1);
     let found = found.unwrap();

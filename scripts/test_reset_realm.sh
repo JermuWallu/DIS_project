@@ -1,6 +1,6 @@
 #!/bin/bash
-# Tests that scripts/reset_realm.sh never loses a realm's data when a step fails. It runs a copy of
-# the script against a fake `docker`, so no database is touched and no stack is needed.
+# Tests that scripts/reset_realm.sh and reset_global.sh never lose data when a step fails. It runs copies
+# of the scripts against a fake `docker`, so no database is touched and no stack is needed.
 #
 # Input:  none.
 # Output: PASS/FAIL lines on stdout; exit code 0 only if every check passes.
@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/bin" "$work/repo/scripts"
-cp scripts/reset_realm.sh "$work/repo/scripts/"
+cp scripts/reset_realm.sh scripts/reset_global.sh scripts/rebuild_lib.sh "$work/repo/scripts/"
 printf '#!/bin/bash\n' >"$work/repo/scripts/check_replication.sh"
 chmod +x "$work/repo/scripts/check_replication.sh"
 failures=0
@@ -86,6 +86,20 @@ for bad in "" cut; do
 	run "$bad" "$id"; [ $? -ne 0 ]; check "backup ${id} ${bad}: the script stops" $?
 	! grep -Eq "volume rm|compose rm|default_transaction_read_only" "$LOG"; check "backup ${id} ${bad}: nothing was changed" $?
 done
+
+# The global database: the same steps, but only two databases, and another service has the backups.
+global() {
+	FAIL="$1"
+	shift
+	: >"$LOG"
+	rm -f "$RESTORED"
+	PATH="$work/bin:$PATH" bash "$work/repo/scripts/reset_global.sh" "$@" >"$work/out" 2>&1
+}
+global ""; check "global: a rebuild succeeds" $?
+grep -q "only copy" "$RESTORED"; check "global: the dump is restored" $?
+grep -q "compose rm --stop --force global-primary global-standby$" "$LOG"; check "global: exactly its two databases are replaced" $?
+global restore; [ $? -ne 0 ]; check "global: a failed restore stops the script" $?
+grep -q "go on with: scripts/reset_global.sh .deploy/global" "$work/out"; check "global: it says how to go on" $?
 
 echo
 [ "$failures" -eq 0 ] && echo "ALL CHECKS PASSED" || echo "${failures} CHECK(S) FAILED"

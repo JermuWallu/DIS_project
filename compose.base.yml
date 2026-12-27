@@ -65,6 +65,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-woah_dev}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-woah_repl}
       WOAH_JWT_SECRET: ${WOAH_JWT_SECRET:-woah-dev-jwt-secret}
       LEADERBOARD_INTERVAL: ${LEADERBOARD_INTERVAL:-60}
       # How far each role sees others in the town: tiles beyond the screen, or `all`.

@@ -4,10 +4,12 @@
 //! It isn't in the console: restoring the accounts would leave newer characters in the realms without
 //! one, so that is a matter for the scripts.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::api::{BackupInfo, BackupKind};
 use common::backup::{NewBackup, Vault, back_up};
+use common::cluster::Cluster;
 use common::error::AppError;
 use common::topology::Node;
 
@@ -38,13 +40,13 @@ pub async fn make_if_due(
 
 /// Background job: makes the daily backup when it is due, and tries again a minute after a failure.
 ///
-/// **Inputs:** `vault`, `node`, `every` – as in [`make_if_due`]. **Output:** never returns.
-pub async fn run(vault: Vault, node: Node, every: Duration) {
+/// **Inputs:** `vault`, `every` – as in [`make_if_due`]; `global`. **Output:** never returns.
+pub async fn run(vault: Vault, global: Arc<Cluster>, every: Duration) {
     let mut clock = tokio::time::interval(LOOK_EVERY);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         clock.tick().await;
-        if let Err(e) = make_if_due(&vault, &node, every).await {
+        if let Err(e) = make_if_due(&vault, global.primary_node(), every).await {
             tracing::error!(error = %e, "daily backup of the global database failed; trying again in a minute");
         }
     }

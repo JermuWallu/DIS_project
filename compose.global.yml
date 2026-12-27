@@ -12,6 +12,8 @@ services:
       POSTGRES_DB: global
       SYNC_STANDBY: global_standby
       REPLICATION_SLOTS: global_standby
+      # The regional copies never get ahead of the standby, so they can go on from it.
+      FAILOVER_STANDBY_SLOT: global_standby
     volumes:
       - global-primary:/var/lib/postgresql/data
       - ./docker/postgres/init-primary.sh:/docker-entrypoint-initdb.d/00-init-primary.sh:ro
@@ -25,6 +27,8 @@ services:
       PRIMARY_HOST: global-primary
       SLOT_NAME: global_standby
       APP_NAME: global_standby
+      # Also keep the regional copies' places in the stream of changes.
+      SYNC_SLOTS_DB: global
     volumes:
       - global-standby:/var/lib/postgresql/data
     ports: ["5402:5432"]

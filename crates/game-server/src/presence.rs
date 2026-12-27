@@ -89,7 +89,7 @@ pub async fn push(st: &AppState, now: &Online, gone: &[i64]) -> Result<(), AppEr
             .map(|p| p.as_ref().map(|p| pick(p).clone()))
             .collect()
     };
-    let mut tx = st.global.begin().await?;
+    let mut tx = st.global_db().begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '3s'")
         .execute(&mut *tx)
         .await?;
