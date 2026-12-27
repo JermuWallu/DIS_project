@@ -160,6 +160,13 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] pushed, and the VMs updated, each with your yes
   - [x] `scripts/deploy.sh --seed` on 27 Dec, 12:37: all data on the VMs reset. Checked there with the real client: moderator search, 30 crowd players walking around the entities, talking to a soldier, the map editor; 0 orphans. The crash test with the new version ran on the PC only
 
+- [x] **Task 31: Code review of the whole repository, and all its findings fixed (M)** (asked for on 27 Dec) Each fix has a test that failed before it
+  - [x] `reset_realm.sh` can no longer lose a realm: the dump stays until it is restored
+  - [x] account deletion: refused at once without a standby; recovery never decides a running deletion; the delete tick doesn't carry over to the next account
+  - [x] world editor: no lost edits, no entities of another region, refused drags go back
+  - [x] logging in works without the global standby and doesn't tell which emails exist; trades refuse negative amounts; a failover that is only half done is tried again
+  - [x] tests for the five behaviours whose breaking no test noticed; `cargo audit`: no known vulnerabilities in 596 packages (5 no longer maintained, 1 withdrawn version)
+  - [ ] on the VMs: needs `scripts/deploy.sh` (no database change)
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 

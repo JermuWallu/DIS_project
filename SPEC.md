@@ -279,6 +279,8 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 6. **2PC:**
    - A successful account deletion removes the account's rows from the global DB and from every realm.
    - An injected prepare failure leaves every DB unchanged, and `pg_prepared_xacts` is empty on all primaries.
+   - Without a participant's synchronous standby the deletion is refused within seconds, before anything is prepared, because preparing would wait for it.
+   - Recovery never decides for a realm while the global part is still prepared.
 7. **Access control:**
    - **Sign-up:** a new account can log in straight away and appears on both regional replicas within a few seconds. A duplicate email or nickname gets 409, invalid input gets 400, and `account_login` never leaves the global primary.
    - The login cases work: a good login, a bad password and a banned account. Each attempt is audited.

@@ -176,13 +176,15 @@ scripts/test_all.sh          # everything; needs the running stack
 
 `test_all.sh` **resets the mock data** of the local stack, and stops and rebuilds some of its databases.
 
+`reset_realm.sh` keeps its dump until the data is restored. If it stops halfway, it prints where the dump is and how to go on with it; `scripts/test_reset_realm.sh` checks this without a database.
+
 **Load test** on the three VMs, with 30 crowd players and one person on the local network: about 10 training sessions a second, each committed on two nodes. The town kept its 200 ms rhythm (slowest update 206 ms), and when all 30 players paid the same person at once, every trade went through on the first attempt within 1.1 s.
 
 ## Limitations and differences from Part 1
 
 **Not built**
 - **Encryption and backups (§4.1):** no TLS, encryption at rest, daily backups or point-in-time recovery.
-- **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in.
+- **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in. While only its standby is away, logging in works, but sign-ups and staff actions wait for it.
 - **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold and chatting. Monsters can't be fought, NPCs don't move, and the ground of the town can't be edited. Friends and guilds come from the seed and can't be changed.
 - **Chapter 5:** no GDPR data export, age rating or DDoS protection. Account deletion is an admin action.
 
@@ -191,7 +193,7 @@ scripts/test_all.sh          # everything; needs the running stack
 - **NA has one realm,** and there are only two regions.
 - **Failover is decided by the realm's game server alone.** If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
 - **After a failover** the realm runs without a synchronous standby, and its asynchronous replica stops updating, until `reset_realm.sh` has rebuilt the cluster. Until then a second crash could lose data, and moderators see old data for that realm.
-- **Deleting an account needs every realm database.** If one is down, the deletion is refused and nothing changes.
+- **Deleting an account needs every realm database and its synchronous standby.** If one is down, the deletion is refused and nothing changes.
 - **Positions are saved every 10 s** and when a player leaves, so a crash of the game server can move players back a few steps. XP, gold and chat are saved one by one.
 - **A save that is interrupted by a crash** is reported as failed even if the standby had already received it. It is never applied twice.
 - **`orphan_check` is started by hand** or from cron; Part 1 describes a regular background job.
