@@ -404,3 +404,74 @@ async fn recovery_finishes_or_undoes_abandoned_deletions() {
         "committed"
     );
 }
+
+/// Recovery leaves a deletion alone while the global part is prepared but not decided, even if a
+/// realm's part looks abandoned: deciding for the realm could leave a character without an account.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn recovery_waits_for_an_undecided_deletion() {
+    use sqlx::Connection;
+    let h = start().await;
+    let (_, _, account) = h.signup().await;
+    let character = h.realm_character("ironhollow", account).await;
+    // The realm's part is 3 s old when recovery looks, the global part only 1.5 s.
+    orphan_prepare(&h, "ironhollow", account).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let url = h.topo.global.primary.url_from_env();
+    let mut global = sqlx::PgConnection::connect(&url).await.unwrap();
+    for sql in [
+        "BEGIN".to_string(),
+        format!("DELETE FROM account_profile WHERE account_id = {account}"),
+        format!("PREPARE TRANSACTION 'woah_del_{account}_1'"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut global)
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let limit = std::time::Duration::from_secs(2);
+    let n = account_service::delete::recover(&h.topo, limit, Some(account))
+        .await
+        .unwrap();
+    assert_eq!((n, prepared(&h, account).await), (0, 2), "left alone");
+
+    // The coordinator commits after all; now the realm's part follows.
+    let commit = format!("COMMIT PREPARED 'woah_del_{account}_1'");
+    sqlx::query(sqlx::AssertSqlSafe(commit))
+        .execute(&mut global)
+        .await
+        .unwrap();
+    let n = account_service::delete::recover(&h.topo, limit, Some(account))
+        .await
+        .unwrap();
+    assert_eq!((n, prepared(&h, account).await), (1, 0));
+    assert_eq!(
+        remains(&h, account, &[("ironhollow", character)]).await,
+        (0, 0, 0, 0)
+    );
+}
+
+/// While somebody else holds the account's row, a deletion gives up after a few seconds and says
+/// that nothing was changed.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn deletion_gives_up_on_a_locked_account() {
+    let h = start().await;
+    let (_, _, admin) = h.account(Role::Admin).await;
+    let (_, _, target) = h.signup().await;
+    let mut other = h.global.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM account_profile WHERE account_id = $1 FOR UPDATE")
+        .bind(target)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let path = format!("/admin/accounts/{target}");
+    let (s, body) = h.call(Method::DELETE, &path, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let error = body["error"].as_str().unwrap();
+    assert!(error.contains("nothing was changed"), "{error}");
+    other.rollback().await.unwrap();
+    let (s, body) = h.call(Method::DELETE, &path, Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+}

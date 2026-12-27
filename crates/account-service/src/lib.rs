@@ -14,7 +14,7 @@
 pub mod delete;
 pub mod moderation;
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -91,8 +91,9 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// Writes an audit row on the global primary (Part 1 §4.1). Failures are logged, not returned,
-/// so auditing never hides the real result of a request.
+/// Writes an audit row about a login on the global primary (Part 1 §4.1). Failures are logged, not
+/// returned, so auditing never hides the real result of a request. It doesn't wait for the
+/// synchronous standby either: while that one is away, people can still log in.
 ///
 /// **Inputs:** `pool`; `actor` / `target` – account ids (either may be unknown); `action`; `detail`.
 /// **Output:** none.
@@ -103,16 +104,23 @@ pub async fn audit(
     target: Option<i64>,
     detail: &str,
 ) {
-    let r = sqlx::query(
-        "INSERT INTO audit_log (actor_id, action, target_id, detail) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(actor)
-    .bind(action)
-    .bind(target)
-    .bind(detail)
-    .execute(pool)
-    .await;
-    if let Err(e) = r {
+    let write = async {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SET LOCAL synchronous_commit = local")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT INTO audit_log (actor_id, action, target_id, detail) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(actor)
+        .bind(action)
+        .bind(target)
+        .bind(detail)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await
+    };
+    if let Err(e) = write.await {
         tracing::warn!(error = %e, action, "audit write failed");
     }
 }
@@ -182,6 +190,10 @@ fn duplicate_to_conflict(e: sqlx::Error) -> AppError {
     }
 }
 
+/// A hash to check when no account has the email. The login is refused whatever the result.
+static NOBODYS_HASH: LazyLock<String> =
+    LazyLock::new(|| hash_password("nobody").unwrap_or_default());
+
 /// `POST /login`: verifies email and password against the global primary and issues a JWT.
 /// Every attempt is audited (`login`, `login_failed`, `login_banned`).
 ///
@@ -203,7 +215,14 @@ async fn login(
     .await?;
     let invalid = || AppError::Unauthorized("invalid email or password".into());
 
-    let Some((id, nickname, role, status, hash)) = row else {
+    // An unknown email costs a password check too, or the shorter time would give it away.
+    let (password, hash) = (req.password.clone(), row.as_ref().map(|r| r.4.clone()));
+    let ok = tokio::task::spawn_blocking(move || {
+        verify_password(&password, hash.as_deref().unwrap_or(&NOBODYS_HASH))
+    })
+    .await
+    .unwrap_or(false);
+    let Some((id, nickname, role, status, _)) = row else {
         audit(
             &st.global,
             None,
@@ -214,10 +233,6 @@ async fn login(
         .await;
         return Err(invalid());
     };
-    let password = req.password.clone();
-    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &hash))
-        .await
-        .unwrap_or(false);
     if !ok {
         audit(&st.global, None, "login_failed", Some(id), "wrong password").await;
         return Err(invalid());

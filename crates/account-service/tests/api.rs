@@ -10,7 +10,7 @@ mod support;
 
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
-use reqwest::StatusCode;
+use reqwest::{Method, StatusCode};
 use serde_json::json;
 use support::{start, unique_nick};
 
@@ -232,4 +232,26 @@ async fn regions_lists_the_topology() {
         regions[0].get("replica").is_none(),
         "DB node details stay server-side"
     );
+}
+
+/// A wrong password takes as long for an unknown email as for a known one, so the time doesn't tell
+/// which emails have an account.
+#[tokio::test]
+#[ignore = "needs the running stack"]
+async fn unknown_emails_take_as_long_as_known_ones() {
+    let h = start().await;
+    let (_, known, _) = h.signup().await;
+    let mut fastest = Vec::new();
+    for email in [known.as_str(), "nobody-has-this@example.test"] {
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let body = json!({"email": email, "password": "wrong password"});
+            let started = std::time::Instant::now();
+            let (s, _) = h.call(Method::POST, "/login", None, Some(body)).await;
+            best = best.min(started.elapsed());
+            assert_eq!(s, StatusCode::UNAUTHORIZED);
+        }
+        fastest.push(best);
+    }
+    assert!(fastest[1] > fastest[0] / 2, "known, unknown: {fastest:?}");
 }

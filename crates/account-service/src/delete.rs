@@ -5,12 +5,14 @@
 //! (`character` with its skills, guild membership, activity and chat). Deleting it must be
 //! all-or-nothing across them, so the account service acts as the 2PC **coordinator**:
 //!
-//! 1. **Prepare:** on each participant – the global primary first, then the writable node of every
-//!    realm – open a connection, `BEGIN`, delete, and `PREPARE TRANSACTION '<gid>'`. A prepared
-//!    transaction survives crashes and holds its locks until it is resolved.
-//! 2. **Decide:** if any participant fails to prepare, `ROLLBACK PREPARED` on the ones that did
+//! 1. **Gather:** connect to each participant – the global primary, then the writable node of every
+//!    realm – and check that its synchronous standby is there, because preparing and committing
+//!    wait for it. If one is missing, the deletion is refused before anything is touched.
+//! 2. **Prepare:** on each participant `BEGIN`, delete, and `PREPARE TRANSACTION '<gid>'`. A
+//!    prepared transaction survives crashes and holds its locks until it is resolved.
+//! 3. **Decide:** if any participant fails to prepare, `ROLLBACK PREPARED` on the ones that did
 //!    and roll back the failing one: nothing changes anywhere.
-//! 3. **Commit:** otherwise `COMMIT PREPARED` on the global primary – this is the decision point –
+//! 4. **Commit:** otherwise `COMMIT PREPARED` on the global primary – this is the decision point –
 //!    then on every realm. A realm that fails here is left for [`recover`], which finishes it.
 //!
 //! The gid is `woah_del_<account>_<millis>`, built by the server from numbers only.
@@ -23,15 +25,19 @@ use common::api::{DeleteAccountResult, Sourced};
 use common::auth::Role;
 use common::error::AppError;
 use common::extract::AuthUser;
-use common::topology::{Node, Topology};
+use common::topology::{Node, Realm, Topology};
 use serde::Deserialize;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 
 use crate::AppState;
 use crate::moderation::lock_target;
 
-/// Time allowed to connect to a participant, and for each statement.
+/// Time allowed to connect to a participant.
 const PARTICIPANT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Time to wait for the answer to a statement: a little longer than the `statement_timeout` set in
+/// [`open`]. PostgreSQL doesn't count the wait for the synchronous standby towards that one.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Prepared deletions older than this are treated as abandoned by the recovery job.
 pub const ABANDONED_AFTER: Duration = Duration::from_secs(60);
@@ -94,12 +100,50 @@ async fn open_writable(primary: &Node, standby: &Node) -> Result<(String, PgConn
     )))
 }
 
+/// Waits for a participant's answer, but not forever.
+///
+/// **Inputs:** `run` – the statement. **Output:** its result.
+/// **Errors:** database errors; 503 after [`ANSWER_TIMEOUT`]. What became of the statement is then
+/// unknown; [`recover`] resolves what it may have left.
+async fn in_time<T, E>(run: impl Future<Output = Result<T, E>>) -> Result<T, AppError>
+where
+    AppError: From<E>,
+{
+    match tokio::time::timeout(ANSWER_TIMEOUT, run).await {
+        Ok(done) => Ok(done?),
+        Err(_) => Err(AppError::Unavailable("no answer in time".into())),
+    }
+}
+
 /// Runs a statement made from server-built text only (a gid of digits and `_`).
 ///
-/// **Inputs:** `conn`, `sql`. **Output:** none. **Errors:** database errors.
+/// **Inputs:** `conn`, `sql`. **Output:** none. **Errors:** see [`in_time`].
 async fn exec(conn: &mut PgConnection, sql: String) -> Result<(), AppError> {
-    sqlx::query(AssertSqlSafe(sql)).execute(conn).await?;
+    in_time(sqlx::query(AssertSqlSafe(sql)).execute(conn)).await?;
     Ok(())
+}
+
+/// Checks that a node can commit: it has no synchronous standby (after a failover), or that one is
+/// connected.
+///
+/// **Inputs:** `conn`. **Output:** `Ok(())`. **Errors:** 503 if its commits would wait.
+async fn can_commit(conn: &mut PgConnection) -> Result<(), AppError> {
+    let ready: bool = in_time(
+        sqlx::query_scalar(
+            "SELECT current_setting('synchronous_standby_names') = ''
+                 OR EXISTS (SELECT FROM pg_stat_replication
+                             WHERE state = 'streaming' AND sync_state IN ('sync', 'quorum'))",
+        )
+        .fetch_one(conn),
+    )
+    .await?;
+    if ready {
+        Ok(())
+    } else {
+        Err(AppError::Unavailable(
+            "the synchronous standby is away".into(),
+        ))
+    }
 }
 
 /// Builds the transaction id for deleting `account`.
@@ -162,11 +206,84 @@ async fn prepare(p: &mut Participant, gid: &str, fail: bool) -> Result<(), AppEr
     Ok(())
 }
 
+/// Why a deletion stopped before the decision: the node, and the error there.
+type Stopped = (String, AppError);
+
+/// Connects to the realms and checks that every participant can commit.
+///
+/// **Inputs:** `topo`; `parts` – the global participant; the realms are added.
+/// **Output:** `Ok(())`. **Errors:** the first node that is missing.
+async fn gather(topo: &Topology, parts: &mut Vec<Participant>) -> Result<(), Stopped> {
+    can_commit(&mut parts[0].conn)
+        .await
+        .map_err(|e| (topo.global.standby.service.clone(), e))?;
+    for (_, realm) in topo.realms() {
+        let (name, mut conn) = open_writable(&realm.primary, &realm.standby)
+            .await
+            .map_err(|e| (realm.primary.service.clone(), e))?;
+        can_commit(&mut conn)
+            .await
+            .map_err(|e| (realm.standby.service.clone(), e))?;
+        parts.push(Participant {
+            name,
+            conn,
+            prepared: false,
+        });
+    }
+    Ok(())
+}
+
+/// Phase 1: deletes the account's rows on every participant and prepares each transaction.
+///
+/// **Inputs:** `parts` – the global one first, inside the transaction that has locked the account;
+/// `actor`, `target`, `gid`; `fail_at` – test hook.
+/// **Output:** the number of characters deleted. **Errors:** the first participant that failed.
+async fn prepare_all(
+    parts: &mut [Participant],
+    actor: &AuthUser,
+    target: i64,
+    gid: &str,
+    fail_at: Option<&str>,
+) -> Result<i64, Stopped> {
+    let mut characters = 0;
+    for (i, p) in parts.iter_mut().enumerate() {
+        let step = async {
+            if i == 0 {
+                // Cascades to the login, friendships and leaderboard entries.
+                in_time(
+                    sqlx::query(
+                        "INSERT INTO audit_log (actor_id, action, target_id, detail) VALUES ($1, 'account_delete', $2, $3)",
+                    )
+                    .bind(actor.account_id)
+                    .bind(target)
+                    .bind(format!("2PC {gid}"))
+                    .execute(&mut p.conn),
+                )
+                .await?;
+                let delete = sqlx::query("DELETE FROM account_profile WHERE account_id = $1");
+                in_time(delete.bind(target).execute(&mut p.conn)).await?;
+            } else {
+                // Cascades to every row derived from a character.
+                exec(&mut p.conn, "BEGIN".into()).await?;
+                let delete = sqlx::query("DELETE FROM character WHERE account_id = $1");
+                let done = in_time(delete.bind(target).execute(&mut p.conn)).await?;
+                characters += done.rows_affected() as i64;
+            }
+            let fail = fail_at == Some(p.name.as_str());
+            prepare(p, gid, fail).await
+        };
+        if let Err(e) = step.await {
+            return Err((p.name.clone(), e));
+        }
+    }
+    Ok(characters)
+}
+
 /// Runs the whole two-phase deletion.
 ///
 /// **Inputs:** `st`; `actor` – the admin; `target` – account id; `fail_at` – test hook.
 /// **Output:** the result. **Errors:** 403/404 from the role check (nothing prepared); 503 if a
-/// participant could not prepare (everything rolled back) or the global commit failed.
+/// participant is missing or could not prepare (nothing changed) or the global commit failed.
 pub async fn delete_account(
     st: &AppState,
     actor: &AuthUser,
@@ -175,81 +292,33 @@ pub async fn delete_account(
 ) -> Result<DeleteAccountResult, AppError> {
     let gid = make_gid(target);
     let topo = &st.topo;
-    let mut parts: Vec<Participant> = Vec::new();
-
-    // Global participant: role check (row locked), audit row, delete (cascades to login,
-    // friendships and leaderboard entries).
-    let mut global = Participant {
+    let mut parts = vec![Participant {
         name: topo.global.primary.service.clone(),
         conn: open(&topo.global.primary).await?,
         prepared: false,
+    }];
+    // The role check comes first, and keeps the account's row locked until the end.
+    exec(&mut parts[0].conn, "BEGIN".into()).await?;
+    let locked = in_time(lock_target(&mut parts[0].conn, actor, target, "delete")).await;
+    let prepared = match locked {
+        Err(e @ (AppError::Forbidden(_) | AppError::NotFound(_))) => return Err(e),
+        // Somebody else is changing the account and takes too long.
+        Err(e) => Err((parts[0].name.clone(), e)),
+        Ok(_) => match gather(topo, &mut parts).await {
+            Ok(()) => prepare_all(&mut parts, actor, target, &gid, fail_at).await,
+            Err(stopped) => Err(stopped),
+        },
     };
-    exec(&mut global.conn, "BEGIN".into()).await?;
-    let step = async {
-        lock_target(&mut global.conn, actor, target, "delete").await?;
-        sqlx::query(
-            "INSERT INTO audit_log (actor_id, action, target_id, detail) VALUES ($1, 'account_delete', $2, $3)",
-        )
-        .bind(actor.account_id)
-        .bind(target)
-        .bind(format!("2PC {gid}"))
-        .execute(&mut global.conn)
-        .await?;
-        sqlx::query("DELETE FROM account_profile WHERE account_id = $1")
-            .bind(target)
-            .execute(&mut global.conn)
-            .await?;
-        let fail = fail_at == Some(global.name.as_str());
-        prepare(&mut global, &gid, fail).await
-    }
-    .await;
-    parts.push(global);
-    if let Err(e) = step {
-        abort(&mut parts, &gid).await;
-        return Err(match e {
-            AppError::Forbidden(_) | AppError::NotFound(_) => e,
-            other => {
-                tracing::warn!(%gid, participant = %parts[0].name, error = %other, "2PC prepare failed; rolled back");
-                AppError::Unavailable(format!(
-                    "deletion aborted at {}; nothing was changed",
-                    parts[0].name
-                ))
-            }
-        });
-    }
-
-    // Realm participants: delete the account's characters (cascades to every derived row).
-    let mut characters = 0i64;
-    for (_, realm) in topo.realms() {
-        let mut at = realm.primary.service.clone();
-        let step: Result<(), AppError> = async {
-            let (name, conn) = open_writable(&realm.primary, &realm.standby).await?;
-            at = name.clone();
-            parts.push(Participant {
-                name,
-                conn,
-                prepared: false,
-            });
-            let p = parts.last_mut().expect("just pushed");
-            exec(&mut p.conn, "BEGIN".into()).await?;
-            let n = sqlx::query("DELETE FROM character WHERE account_id = $1")
-                .bind(target)
-                .execute(&mut p.conn)
-                .await?
-                .rows_affected();
-            characters += n as i64;
-            let fail = fail_at == Some(p.name.as_str());
-            prepare(p, &gid, fail).await
-        }
-        .await;
-        if let Err(e) = step {
-            tracing::warn!(%gid, participant = %at, error = %e, "2PC prepare failed; rolling back");
+    let characters = match prepared {
+        Ok(n) => n,
+        Err((at, e)) => {
+            tracing::warn!(%gid, participant = %at, error = %e, "2PC stopped before the decision; rolling back");
             abort(&mut parts, &gid).await;
             return Err(AppError::Unavailable(format!(
                 "deletion aborted at {at}; nothing was changed"
             )));
         }
-    }
+    };
 
     // Phase 2. The global commit is the decision; after it, the deletion must complete.
     let commit = format!("COMMIT PREPARED '{gid}'");
@@ -301,9 +370,10 @@ pub async fn delete(
 
 /// Resolves abandoned prepared deletions (older than a minute), e.g. after a coordinator crash
 /// or a failed phase-2 commit:
-/// - the global gid is still prepared → no decision was made: roll back everywhere;
-/// - the global gid is gone and the account is gone → it committed: commit the realms;
-/// - otherwise → roll back the realms.
+/// - the global gid is still prepared and old → no decision was made: roll it back;
+/// - a realm's gid is old, but the global one is still prepared → undecided: leave it alone;
+/// - the global gid is gone and the account is gone → it committed: commit the realm;
+/// - the global gid is gone and the account is there → it was rolled back: roll back the realm.
 ///
 /// **Inputs:** `topo`; `min_age` – only transactions prepared at least this long ago
 /// ([`ABANDONED_AFTER`] in production, so running deletions are never touched); `only_account`
@@ -324,9 +394,8 @@ pub async fn recover(
         "SELECT gid FROM pg_prepared_xacts WHERE gid LIKE '{pattern}' AND prepared <= now() - interval '{} milliseconds'",
         min_age.as_millis()
     );
-    let global_gids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(old.clone()))
-        .fetch_all(&mut global)
-        .await?;
+    let global_gids: Vec<String> =
+        in_time(sqlx::query_scalar(AssertSqlSafe(old.clone())).fetch_all(&mut global)).await?;
     let mut resolved = 0;
     for gid in &global_gids {
         if gid_account(gid).is_some() {
@@ -336,29 +405,55 @@ pub async fn recover(
         }
     }
     for (_, realm) in topo.realms() {
-        let Ok((name, mut conn)) = open_writable(&realm.primary, &realm.standby).await else {
-            tracing::warn!(realm = %realm.id, "recovery: realm unreachable, skipped");
+        match recover_realm(&mut global, realm, &old).await {
+            Ok(n) => resolved += n,
+            Err(e) => tracing::warn!(realm = %realm.id, error = %e, "recovery: realm skipped"),
+        }
+    }
+    Ok(resolved)
+}
+
+/// Resolves the abandoned prepared deletions of one realm (see [`recover`]).
+///
+/// **Inputs:** `global` – connection to the global primary; `realm`; `old` – the query that lists
+/// the gids. **Output:** how many were resolved. **Errors:** the realm or the global primary
+/// doesn't answer.
+async fn recover_realm(
+    global: &mut PgConnection,
+    realm: &Realm,
+    old: &str,
+) -> Result<usize, AppError> {
+    let (name, mut conn) = open_writable(&realm.primary, &realm.standby).await?;
+    let gids: Vec<String> =
+        in_time(sqlx::query_scalar(AssertSqlSafe(old.to_string())).fetch_all(&mut conn)).await?;
+    let mut resolved = 0;
+    for gid in gids {
+        let Some(account) = gid_account(&gid) else {
             continue;
         };
-        let gids: Vec<String> = sqlx::query_scalar(AssertSqlSafe(old.clone()))
-            .fetch_all(&mut conn)
-            .await?;
-        for gid in gids {
-            let Some(account) = gid_account(&gid) else {
-                continue;
-            };
-            let account_exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM account_profile WHERE account_id = $1)",
-            )
-            .bind(account)
-            .fetch_one(&mut global)
-            .await?;
-            let committed = !global_gids.contains(&gid) && !account_exists;
-            let verb = if committed { "COMMIT" } else { "ROLLBACK" };
-            exec(&mut conn, format!("{verb} PREPARED '{gid}'")).await?;
-            tracing::warn!(%gid, participant = %name, verb, "recovery: resolved prepared deletion");
-            resolved += 1;
+        // Two statements, in this order: once the global part is no longer prepared, it is decided,
+        // and the second one, which starts after that, sees the result.
+        let undecided = "SELECT EXISTS (SELECT 1 FROM pg_prepared_xacts WHERE gid = $1)";
+        let undecided: bool = in_time(
+            sqlx::query_scalar(undecided)
+                .bind(&gid)
+                .fetch_one(&mut *global),
+        )
+        .await?;
+        if undecided {
+            continue;
         }
+        let exists = "SELECT EXISTS (SELECT 1 FROM account_profile WHERE account_id = $1)";
+        let account_exists: bool = in_time(
+            sqlx::query_scalar(exists)
+                .bind(account)
+                .fetch_one(&mut *global),
+        )
+        .await?;
+        let verb = if account_exists { "ROLLBACK" } else { "COMMIT" };
+        exec(&mut conn, format!("{verb} PREPARED '{gid}'")).await?;
+        tracing::warn!(%gid, participant = %name, verb, "recovery: resolved prepared deletion");
+        resolved += 1;
     }
     Ok(resolved)
 }
