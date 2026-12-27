@@ -166,7 +166,7 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] world editor: no lost edits, no entities of another region, refused drags go back
   - [x] logging in works without the global standby and doesn't tell which emails exist; trades refuse negative amounts; a failover that is only half done is tried again
   - [x] tests for the five behaviours whose breaking no test noticed; `cargo audit`: no known vulnerabilities in 596 packages (5 no longer maintained, 1 withdrawn version)
-  - [ ] on the VMs: needs `scripts/deploy.sh` (no database change)
+  - [x] on the VMs since 27 Dec, 19:12
 - [x] **Task 32: Network traffic, documented and measured (S)** (asked for on 27 Dec, after the feedback on Part 1) **Verify:** unit tests of `tools/src/traffic.rs`, `tools/tests/crowd.rs`
   - [x] `traffic` shows what the game server sends to one player; its numbers agree with the kernel's byte counter
   - [x] a chapter in the README and a section in `docs/demo_script.md`: what happens now, what it costs, what isn't solved
@@ -210,13 +210,14 @@ Details: `tasks/plan.md`, Phase 7.
 - [x] **Checkpoint H: ready for the VMs**
   - [x] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
   - [x] checked with two real clients off-screen: walking in and out of each other's view, trade, chat, popup, sparks for the admin
-- [ ] **Task 38: Merge, push, update the VMs and test there (S)** **Depends on:** H
-  - [ ] merge `network-traffic` into `main` and push to GitHub
-  - [ ] `scripts/deploy.sh --seed`: **deletes all data on VMs 201–203** and creates it again
-  - [ ] tested there: replication, UDP over the network, `traffic` with 30 players, tick rhythm, crash and rebuild of Silverpine (never done there with this version), North America off and on, account deletion, no orphans
+- [x] **Task 38: Merge, push, update the VMs and test there (S)** **Depends on:** H
+  - [x] merge `network-traffic` into `main` and push to GitHub
+  - [x] `scripts/deploy.sh --seed`: **deletes all data on VMs 201–203** and creates it again
+  - [x] tested there: replication, UDP over the network, `traffic` with 30 players, tick rhythm, crash and rebuild of Silverpine (never done there with this version), North America off and on, account deletion, no orphans
+  - Result on 27 Dec: 147 bytes a second to one of 31 players, 5 kB/s from the server, slowest tick 6 ms. After the crash the standby was in charge within 9 s, the rebuild took 29 s. With North America off the deletion was refused after 6 s, with it back on (30 s) it went through; 0 orphans
 - [x] **Task 39: Slides instead of the final video (S)** (changed on 27 Dec: you record the demo yourself)
   - [x] the three architecture slides and the two network slides, as one PDF and as single pictures (outside the repository)
-  - [ ] VM data reset once more after the tests, crowd stopped, all three VMs running and healthy, no leftovers on the disks
+  - [x] VM data reset once more after the tests, crowd stopped, all three VMs running and healthy, no leftovers on the disks
 
 ## Before recording
 - [ ] **Checkpoint F: ready to record**

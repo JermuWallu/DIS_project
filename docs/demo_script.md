@@ -16,7 +16,8 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 | Login | Role |
 |---|---|
 | `hero@example.test` | new player, made during the demo |
-| `aria@woah.test` | player on Silverpine |
+| `aria@woah.test` | player on Silverpine (used by the measuring tool) |
+| `kelvorn@woah.test` | player on Silverpine |
 | `eira@woah.test` | moderator |
 | `rowan@woah.test` | admin |
 
@@ -56,7 +57,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 - **Do:** show the slide *Network traffic: one tick every 200 ms* (or *Network traffic during play* in `README.md`)
 - **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 8 --account-url http://192.168.1.61:8080`
-- **Do:** open one client with `--udp-loss 30` as Demo Hero and a normal one as Kelvorn, both at the same place: people walk to the same tiles in both. Then give Kelvorn 100 gold
+- **Do:** open `cargo run -p client -- --account-url http://192.168.1.61:8080 --udp-loss 30` as Demo Hero and a normal client as Kelvorn, both at the same place: people walk to the same tiles in both, and the panel of the first one counts the lost packets. Then give Kelvorn 100 gold
 - **Do:** show the slide *What it costs* (or the measurements in `README.md`)
 - **Point:** this answers the feedback on Part 1: how data is updated and queried during play, and how the traffic is kept small
 - **Point:** the game runs on ticks of 200 ms; walking never waits for a database; positions are saved every 10 s, XP and gold at once
@@ -125,5 +126,6 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - Time left: in the *World editor*, give a soldier a name and the role *Towner*, then talk to him again
 - The crowd is gone or stuck: `scripts/remote.sh global crowd.sh silverpine --count 30`
 - Silverpine doesn't recover: `scripts/remote.sh eu reset_realm.sh silverpine`
+- The town stays empty: the client is older than the servers, build it again (`cargo run` does it)
 - NA isn't back after a minute: `scripts/remote.sh na compose up -d --wait`
 - Data is in a mess: `scripts/deploy.sh --seed`
