@@ -85,7 +85,7 @@ scripts/deploy.sh --seed             # build here, copy, start and seed (deletes
 scripts/remote.sh eu check_replication.sh
 ```
 
-Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The database ports only accept connections from the three VMs.
+Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The database ports only accept connections from the three VMs. The clients need TCP 8080–8082 and UDP 8081–8082; without UDP the game still works. Update the servers and the clients together, because they have to speak the same version.
 
 ## Architecture
 
@@ -97,7 +97,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 
 ```
                     client (egui)
-          login, staff │        │ realms (HTTP), 2D town (WebSocket)
+          login, staff │        │ realms (HTTP), 2D town (UDP + WebSocket)
                        ▼        ▼
              account-service   game-server-eu / -na
                   │                 │            │
@@ -111,7 +111,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 - **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby.
 - **Regional profile replicas:** nicknames, roles, friends and the leaderboard, copied with logical replication.
 - **Realm primaries:** all writes of a realm. A commit waits for the synchronous standby. Moderators read from the asynchronous replica.
-- **The town** of each realm is one loop in the game server that runs 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and sends everybody the result. The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them.
+- **The town** of each realm is one loop in the game server that runs in ticks, 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and tells each player what is new: positions over UDP, everything that must arrive over a WebSocket ([details](#network-traffic-during-play)). The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them.
 - **`topology.toml`** lists which node holds what. Every service and tool reads it.
 
 ### Code layout
@@ -122,7 +122,7 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 | `docker/`, `compose*.yml` | replication setup and containers |
 | `crates/common` | topology, roles and tokens, password hashing, errors, API types, town map, world connection |
 | `crates/account-service` | sign-up, login, staff actions, account deletion with two-phase commit |
-| `crates/game-server` | characters, the 2D world (`tick.rs` rules, `socket.rs` connections, `saves.rs` reports to admins), training, trading, chat, leaderboard push, world editor, failover |
+| `crates/game-server` | characters, the 2D world (`tick.rs` rules, `socket.rs` connections, `udp.rs` positions, `saves.rs` reports to admins), training, trading, chat, leaderboard push, world editor, failover |
 | `crates/client` | the desktop client |
 | `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check`, `crowd`, `traffic` |
 | `scripts/` | tests, failover demo and deployment |
@@ -133,13 +133,13 @@ Every function has a comment that describes its inputs and outputs; `scripts/che
 
 The feedback on Part 1 pointed out that the design document doesn't say how data is updated and queried during play, or how the constant traffic between clients and servers is kept small. This chapter describes how the prototype does it, what it costs, and what isn't solved.
 
-### What each action does
+### The tick
 
-A client never talks to a database. It sends inputs to the game server, which keeps the town in memory and uses the databases only for what must last.
+The game runs on **ticks** of 200 ms. In each one, the server takes the inputs that have arrived, moves everybody by at most one tile, and sends each player what is new for them. The town is kept in memory. A client never talks to a database, and the tick never waits for one.
 
 | Action | Client sends | Database work | Who is told |
 |---|---|---|---|
-| Walk | one message when a key goes down, one when it is released | none at that moment; every 10 s one statement saves the positions of all who moved | everybody in the realm |
+| Walk | one message when a key goes down, one when it is released | none at that moment; every 10 s one statement saves the positions of all who moved | everybody who sees it |
 | Train | one message to start, one to stop | one transaction every 2 s | XP and gold: only the player |
 | Trade | one message | one transaction that locks both characters | both players |
 | Chat | one message | a check for a mute, one insert | everybody in the realm |
@@ -149,45 +149,74 @@ A client never talks to a database. It sends inputs to the game server, which ke
 
 In the background, the game server checks every player's account every 5 s on the profile replica in its own region, reads the entities of each realm every 5 s, and sends the leaderboard totals to the global database every minute.
 
+### UDP for positions, TCP for the rest
+
+| UDP, may get lost | TCP (one WebSocket per player), always arrives |
+|---|---|
+| positions, directions, who is training | names, what stands in the town |
+| the client's confirmation: "I have tick 1234" | key presses, trades, XP and gold, lookups, chat, NPC lines, the databases' state for admins |
+
+After a lost packet, TCP holds back everything newer until the old one has been sent again. The town would stand still and then jump. With UDP, the next tick simply replaces what was lost. A trade must not get lost, and TCP takes care of that.
+
+**How a lost packet heals.** A packet holds absolute positions, never steps, so a newer one replaces it, and one that comes late is ignored. One case needs care: somebody takes a last step and then stands still, and exactly that packet is lost. So the client confirms the newest tick it has, and the server sends everything that has changed since that tick, again in every tick until it is confirmed.
+
+**If UDP is blocked,** in either direction, the same packets also go over the WebSocket after 2 seconds, until UDP works again. The game servers use the same port number for both (8081 and 8082).
+
+**Try it:** `cargo run -p client -- --udp-loss 30` throws away 30 % of the UDP packets in both directions. The side panel counts them, and everybody still ends up in the right place.
+
 ### How the traffic is kept small
 
 - **Inputs, not positions.** A client sends about 30 bytes when a walking key changes and nothing while it is held. More than 100 messages a second, or one over 4 kB, ends the connection.
-- **One update for everything.** All changes of a 200 ms tick go out in one message, at most 5 a second. If nothing has changed, nothing is sent. The client draws the steps in between by itself.
+- **Only what is new.** An update names only the players who have moved, turned, or started or stopped training. If nothing has changed, nothing is sent. The client draws the steps in between by itself.
+- **Names once.** All names are sent on entering, then only who comes and who leaves.
+- **Only what is near.** Players hear about the part of the town that fits into the largest window (24 × 17 tiles) and one tile around it. `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` of the game server set how many tiles around it, or `all`. Admins see everything by default, because every save is shown to them as a spark that starts at its player.
+- **Small packets.** Positions are packed as numbers, about 5 bytes per player, and not as text. A packet stays under 1,200 bytes, so it isn't split on the way.
 - **Fixed data is in the client.** The map, the pictures and the skills are never sent. What stands in the town is sent once on entering, and again only when an admin changes it.
 - **Only to those who need it.** Results of training, trades and lookups go to the players concerned. The state of the databases goes only to admins, and isn't even read while none is in the town.
-- **One open connection.** A WebSocket per player replaces repeated requests. A client that reads too slowly is disconnected, so it can't hold up the others.
-- **Memory first, database second.** The town never waits for a database. In one minute with 31 players, about 2,000 steps and turns caused 6 database writes. XP and gold must not be lost, so they are committed one by one, about 10 transactions a second.
+- **Memory first, database second.** In one minute with 31 players, about 2,000 steps and turns cause 6 database writes. XP and gold must not be lost, so they are committed one by one, about 10 transactions a second.
 
 ### Measurements
 
-`traffic` joins a town as an ordinary player, stands still and counts what arrives:
+`traffic` joins a town as an ordinary player, stands still and counts what arrives. The game server writes its own total into its log every minute.
 
 ```bash
 scripts/crowd.sh silverpine --count 30
 cargo run -p tools --bin traffic -- silverpine
 ```
 
-| Players in the town | Updates per second | To each player | From the server in total | To each player, if only changed players were sent |
+The first version sent the full list of players, with names and as text, in every update over the WebSocket:
+
+| Players in the town | To each player, first version | To each player now | From the server, first version | From the server now |
 |---|---|---|---|---|
 | 1, standing still | 0 | 0 | 0 | 0 |
-| 11 | 4.6 | 4.3 kB/s | 47 kB/s | 1.0 kB/s |
-| 31 | 5.0 | 13.0 kB/s | 402 kB/s | 2.9 kB/s |
-| 61 | 5.0 | 25.4 kB/s | 1,551 kB/s | 5.5 kB/s |
+| 11 | 4,313 B/s | 59 B/s | 47 kB/s | 1.0 kB/s |
+| 31 | 12,966 B/s | 143 B/s | 402 kB/s | 5.0 kB/s |
+| 61 | 25,421 B/s | 262 B/s | 1,551 kB/s | 14.8 kB/s |
 
-Measured for 60 s each on one computer, without the headers of WebSocket, TCP and IP. Entering costs another 3 to 8 kB, once.
+Measured on one computer over at least a minute, without the headers of UDP, TCP and IP (28 bytes for each UDP packet, at most 5 packets a second). The totals now include everything the server sends to the players; those of the first version are the lists alone. Entering costs another 3 to 5 kB, once.
+
+What each step brings, for one of 31 players:
+
+| | B/s |
+|---|---|
+| The full list as text | 12,966 |
+| Only changes, still as text with names (calculated from the first version's messages) | 2,900 |
+| Names once and packed as numbers | 152 |
+| Only what is near | 143 |
+
+The last step saves little for this player, who stands in the middle of a small town and sees most of it. For all 31 together it saves 28 % of the positions.
 
 ### What isn't solved
 
-- **Every update lists every player of the realm,** also those who stand still or are out of sight. So the server's traffic grows with the square of the number of players: 61 instead of 31 cost almost four times as much. That is fine for this town. A realm with 1,000 players in one place would need about 420 kB/s per player and 420 MB/s from the server (calculated from the 84 bytes per player and update above, not measured).
-- **The messages are uncompressed JSON.** Each player takes about 84 bytes per update, including the name every time. The position, direction and an id would fit in about 10.
+- **In a crowded place the traffic still grows with the square of the players,** because everybody there sees everybody else move. It is a much smaller square now: the server sends 14.8 kB/s for 61 players. With 1,000 players in the same town it would send about 3 MB/s (calculated from this, not measured), where the first version would have needed 420 MB/s.
 - **Players wait for the server to see their own steps.** On the local network a key press shows after about 114 ms (median). From another continent the round trip comes on top.
+- **The packets aren't encrypted,** like everything else in the prototype. A random key names the player in each packet, so a stranger can't take part, but somebody who can read the traffic could.
 
-The next steps, those with the most effect first:
+Next steps:
 
-1. **Send only what has changed,** and the full list on entering. In the measurement with 31 players only 21 % of the entries had changed since the update before, which would save 78 % of the traffic. When everybody walks around and nobody trains, half of them change and it saves 47 %.
-2. **Send only what is near.** The window shows about 19 of the town's 40 columns. The traffic would then depend on how crowded a place is and no longer on the size of the realm.
-3. **A binary format** with short ids, and names only once.
-4. **Show the player's own steps at once** and correct them if the server disagrees.
+1. **Show the player's own steps at once** and correct them if the server disagrees.
+2. **More zones.** Today the town is the only one. A forest, a dungeon or a second town would each have a map and players of its own, and a player would hear only about the zone they are in. A big world would then cost each player no more than one zone does.
+3. **Everything in the town over UDP, except the chat.** A lost packet could then no longer delay a trade or a key press. Those messages would need numbers and would be repeated until they are confirmed.
 
 ## From Part 1 to the code
 
@@ -213,7 +242,7 @@ The next steps, those with the most effect first:
 | §4.1: password hashes, masked emails, audit log | `common/src/password.rs`, `auth.rs`, both `moderation.rs` | `account-service/tests/moderation.rs` |
 | §4.3: locking order, deadlock detection and retry, timeouts | `game-server/src/play.rs`, `tools/src/bin/demo_trades.rs` | `game-server/tests/play.rs` |
 | §4.3: two-phase commit | `account-service/src/delete.rs` | `account-service/tests/admin.rs` |
-| Feedback on Part 1: traffic during play | `common/src/world_msg.rs`, `game-server/src/tick.rs`, `socket.rs` | `tools/src/traffic.rs`, `tools/tests/crowd.rs` |
+| Feedback on Part 1: traffic during play | `common/src/packet.rs`, `udp.rs`, `world_msg.rs`, `game-server/src/tick.rs`, `udp.rs`, `socket.rs` | `game-server/tests/udp.rs`, `tick.rs` (lost packets), `tools/src/traffic.rs` |
 
 ### See it happen
 
@@ -258,7 +287,7 @@ scripts/test_all.sh          # everything; needs the running stack
 - **Failover is decided by the realm's game server alone.** If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
 - **After a failover** the realm runs without a synchronous standby, and its asynchronous replica stops updating, until `reset_realm.sh` has rebuilt the cluster. Until then a second crash could lose data, and moderators see old data for that realm.
 - **Deleting an account needs every realm database and its synchronous standby.** If one is down, the deletion is refused and nothing changes.
-- **Every player gets the whole list of players** in each update, which is fine for dozens of players but not for a full realm. See [Network traffic during play](#network-traffic-during-play).
+- **One zone:** each realm's world is a single town. In a very crowded town the traffic would still grow with the square of the players, see [Network traffic during play](#network-traffic-during-play).
 - **Positions are saved every 10 s** and when a player leaves, so a crash of the game server can move players back a few steps. XP, gold and chat are saved one by one.
 - **A save that is interrupted by a crash** is reported as failed even if the standby had already received it. It is never applied twice.
 - **`orphan_check` is started by hand** or from cron; Part 1 describes a regular background job.

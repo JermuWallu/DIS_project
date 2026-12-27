@@ -202,10 +202,11 @@ Details: `tasks/plan.md`, Phase 7.
   - [x] for every tile and many window sizes, everything the camera can show lies inside the area
   - [x] `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` take a number of tiles or `all`; by default players and moderators get 1 and admins `all`
   - [x] trades, chat, names and the number of players work across the whole town with every setting
-- [ ] **Task 37: Measure again, and update the docs (S)** **Verify:** the same measurement as today, 60 s for each size **Depends on:** 35, 36
-  - [ ] the game server logs the bytes it sends; its total and `traffic` fit together
-  - [ ] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
-  - [ ] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
+- [x] **Task 37: Measure again, and update the docs (S)** **Verify:** the same measurement as today, 60 s for each size **Depends on:** 35, 36
+  - [x] the game server logs the bytes it sends; its total and `traffic` fit together
+  - [x] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
+  - [x] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
+  - Result with 31 players: 143 bytes a second to each instead of 12,966, and 5 kB/s from the server instead of 402. The byte count also showed that training results repeated the whole character; now they hold only what has changed
 - [ ] **Checkpoint H: ready for the VMs**
   - [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
   - [ ] checked with two real clients off-screen: walking in and out of each other's view, trade, chat, popup, sparks for the admin
@@ -228,6 +229,6 @@ Details: `tasks/plan.md`, Phase 7.
 ## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [x] `docs/demo_script.md` (planned 9 min 20 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
+  - [x] `docs/demo_script.md` (planned 9 min 45 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
   - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle

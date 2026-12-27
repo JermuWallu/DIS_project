@@ -1,6 +1,6 @@
 # Demo notes (video of at most 10 minutes)
 
-Features in recording order. **Do** is what to click or run, **Point** is what to mention. The times are for the finished video (9 min 20 s): cut or speed up the waiting in 5, 10 and 11.
+Features in recording order. **Do** is what to click or run, **Point** is what to mention. The times are for the finished video (9 min 45 s): cut or speed up the waiting in 5, 10 and 11.
 
 ## Before recording
 
@@ -47,21 +47,23 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Do:** walk up to a soldier north of the square, press E: he answers, only you hear it
 - **Do:** Enter, write `give me money`: 30 players pay at once
 - **Do:** click somebody: a popup shows who it is; give 100 gold
-- **Point:** clients send only key presses; the server decides everything, 5 times a second
+- **Point:** clients send only key presses; the server decides everything, in ticks, 5 times a second
 - **Point:** XP and gold show only after the realm's primary has committed them
 - **Point:** 30 transactions change the same row at once, and each one counts exactly once
 - **Point:** the popup shows only name, guild and level: Part 1 allows limited info
 
-## 5. Network traffic (~60 s)
+## 5. Network traffic (~85 s)
 
-- **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 10 --account-url http://192.168.1.61:8080`
-- **Do:** show *Network traffic during play* in `README.md`: the first table while the command runs, then *What isn't solved*
+- **Do:** show *Network traffic during play* in `README.md`: the tick, and the table with UDP and TCP
+- **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 8 --account-url http://192.168.1.61:8080`
+- **Do:** open one client with `--udp-loss 30` as Demo Hero and a normal one as Kelvorn, both at the same place: people walk to the same tiles in both. Then give Kelvorn 100 gold
+- **Do:** show the table with the first version and now
 - **Point:** this answers the feedback on Part 1: how data is updated and queried during play, and how the traffic is kept small
-- **Point:** small already: clients send about 30 bytes per key change; one update for all changes, at most 5 a second, and none when nothing changes; map and pictures are in the client
-- **Point:** walking doesn't touch a database; positions are saved every 10 s, XP and gold at once
-- **Point:** with 31 players each one receives about 13 kB/s, and the server sends about 400 kB/s
-- **Point:** not solved: every update lists every player, so twice the players cost four times the traffic; only about a quarter of the entries has changed (the command shows it)
-- **Point:** next steps: send only changes, then only what is near, then a binary format
+- **Point:** the game runs on ticks of 200 ms; walking never waits for a database; positions are saved every 10 s, XP and gold at once
+- **Point:** positions go over UDP: a packet may get lost, because the next one has the new positions. What must arrive goes over TCP: keys, trades, XP, chat
+- **Point:** a packet names only players who have moved and are near, about 5 bytes each
+- **Point:** not solved: a crowd in one place still costs the square of its players
+- **Point:** next steps: show your own steps at once, more zones, everything but the chat over UDP
 
 ## 6. Deadlock handling (~40 s)
 

@@ -88,8 +88,8 @@ Build a working prototype of the distributed database design from Part 1 for CT8
    | 5521–5523 | Ironhollow primary, standby, replica |
    | 5531–5533 | Stonebrook primary, standby, replica |
    | 8080 | account-service |
-   | 8081 | game-server-eu |
-   | 8082 | game-server-na |
+   | 8081, TCP and UDP | game-server-eu |
+   | 8082, TCP and UDP | game-server-na |
 
 8. **Realm chat** (an addition to Part 1: Table 2 has no chat entity, but §2.1 mute and Chapter 5 chat moderation need something to act on):
    - **Storage:** `chat_message(message_id, realm_id, character_id, account_id, body, sent_at)` in each realm DB. It is fragmented horizontally by `realm_id` like the other realm data (`CHECK realm_id = '<realm>'`, FK to `character`), and replicated the same way (sync standby + async replica). One chat per realm; there is no cross-realm chat, so the global DB stays small and rarely written (§3.1).
@@ -110,7 +110,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 - **Language:** Rust stable (cargo 1.100+), as one Cargo workspace.
 - **Services:** `tokio`, `axum`, `sqlx` (Postgres, **runtime** queries only, with no compile-time `query!` macros), `serde`, `jsonwebtoken` (HS256), `argon2`, `tracing`.
 - **Client:** `eframe`/`egui`. `reqwest` (blocking) runs on a worker thread and sends results to the UI over `std::sync::mpsc`.
-- **World connection:** WebSockets, with axum's `ws` feature on the server and `tungstenite` in the client and the tools `crowd` and `traffic` (Decision 10).
+- **World connection:** UDP for positions, with a packet format of our own (`common/src/packet.rs`), and WebSockets for everything that must arrive, with axum's `ws` feature on the server and `tungstenite` in the client and the tools `crowd` and `traffic` (Decisions 10 and 12).
 - **Tools:** `clap`, plus `fake` and `rand` with a fixed seed.
 - **Errors:** `thiserror` in libraries and services, `anyhow` in binaries and tools.
 - **Containers:** Docker Compose. One multi-stage Rust image (`rust:1` → `debian:trixie-slim`), with the binary chosen by `command`.
@@ -306,6 +306,13 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
     - While only the synchronous standby is down, saves wait and nothing is promoted; they finish when it is back.
     - An entity an admin places appears for everybody in that realm within a second and in no other realm, nobody can walk through it, and it survives a failover. Two admins can't put something on the same tile.
     - What an NPC says reaches only the player who talks to it and isn't stored.
+14. **Network (Decision 12):**
+    - With 30 % of the UDP packets lost, late or doubled, every client ends up with exactly what the server has, and trades are exact.
+    - Standing still costs nothing. An update names only players who have changed and are in sight.
+    - With UDP blocked in one or both directions, the town works over the WebSocket within about 2 seconds.
+    - A packet without a valid key gets no answer and changes nothing.
+    - Whatever the window size and position, everybody the window can show is told to the client.
+    - The README compares the traffic for 1, 11, 31 and 61 players before and after.
 
 ## Out of Scope (Deferred to V2)
 
@@ -318,6 +325,9 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 - **A 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too. (A small 2D town is in scope since Decision 10.)
 - **Editing the ground of the town, moving NPCs, NPC texts written by admins.** The map is part of the program; admins place what stands on it.
 - **Cross-realm or region-wide chat, private messages.** Chat is per realm.
+- **More zones.** As in Pokémon, players would walk from the town into a forest, and from there to another town or a dungeon. Each zone would have a map, entities and players of its own, and a player would be told only about their own zone. Entering one would work like entering the town: a full picture at the start.
+- **Everything in the town over UDP, except the chat.** Key presses, trades, XP, names, entities and the news for admins would leave the WebSocket, so that a lost packet can't delay them either. They must arrive exactly once: every message gets a number and is repeated until it is confirmed, a number seen before is ignored, and long messages are cut into pieces under 1,200 bytes. Entering would become one HTTP request that returns the port, a key and the character. The chat stays on TCP, because it isn't part of the ticks and a short delay doesn't matter.
+- **Showing a player's own steps before the server confirms them.**
 
 ## Decisions (answered 2026-12-10)
 
@@ -345,7 +355,7 @@ None.
     - **Rules:** some tiles can't be entered; training is only possible on that skill's tile; players don't block each other.
     - **Databases:** the tick never waits for one. XP, gold and chat are shown only after the realm primary has committed them. Positions live in memory and are saved every 10 s.
     - **Inspect:** clicking a player opens a popup over them with their name, guild and total level only (Part 1 §2.1: "limited info"). Moderators and admins also get the account's nickname and a shortcut to its page in the moderator console (Part 1 Fig 3); the server sends the account to nobody else.
-    - **Connection:** one WebSocket per player, `GET /realms/:realm/world`. The first message carries the token and the character. The account is checked again every 5 s, and a mute at every chat message.
+    - **Connection:** one WebSocket per player, `GET /realms/:realm/world`, for everything but the positions (Decision 12). The first message carries the token and the character. The account is checked again every 5 s, and a mute at every chat message.
     - **Admin layer:** the database view inside the town is sent only to admins (Part 1 Table 1: "view database status"). Three crystals show the state of the realm's primary, standby and replica. Every training session, trade and chat message is a spark: gold to the primary and the standby once committed, blue to the replica when `pg_stat_replication` shows it arrived, circling while it waits, red if it failed. The events are real; only the animation is slowed down. C hides it all.
     - **Crowd:** `crowd` logs in seeded players over the normal API; "give me money" in the chat makes all of them trade with the speaker.
     - **Unchanged:** a character belongs to one realm, as in Part 1 §3.3. Storing characters per region was considered and rejected because it conflicts with that section.
@@ -358,7 +368,12 @@ None.
     - **NPC roles:** *greeter* (the default) greets the player by name; *towner* and *soldier* say a random line from their own list. E talks to the NPC in front. The answer is a speech bubble and a line in the player's own chat panel; it is neither sent to others nor stored.
     - **For admins:** the world editor is a map of the realm's town: click to place, change or delete, drag to move. An NPC's name and role and a monster's name and level can be changed. Every change is written to the realm primary with an audit row; the game server then reads the entities again and sends them to everybody in the realm.
     - **Mock data:** 26 entities per realm instead of 150, because each needs a tile.
-12. **Network traffic is documented and measured, not redesigned.** The feedback on Part 1 asked how data is updated and queried during play and how the traffic between clients and servers is kept small.
-    - The README has a chapter on it, and the demo a section: what each action sends and stores, what keeps the traffic small, measurements, and what isn't solved.
-    - **`traffic`** makes the measurements repeatable. It joins a town as an ordinary player and counts the messages by type and size, and how many of the player entries had changed.
-    - **Known limit:** every update lists every player of the realm, so the server's traffic grows with the square of the number of players. Sending only changes, and only what is near, is left for later.
+12. **Positions travel over UDP, in small packets (`tasks/plan.md` Phase 7).** The feedback on Part 1 asked how data is updated and queried during play and how the traffic between clients and servers is kept small. The first version sent every player the full list of players, with names and as text, in every tick.
+    - **What travels where:** positions, directions and who is training go over UDP and may get lost, because the next tick has the new ones. Everything that must arrive goes over the WebSocket (TCP): key presses, trades, XP, names, entities, lookups, chat.
+    - **After a loss:** packets hold absolute positions. The client confirms the newest tick it has, and the server sends everything that has changed since then until that is confirmed. So even the last step of somebody who then stands still can't stay lost.
+    - **Only what is new:** changed players only, names once, training results without the rest of the character, about 5 bytes per player in a packet.
+    - **Only what is near:** the largest view a client shows (24 × 17 tiles) and a margin, per role: `SIGHT_PLAYER` and `SIGHT_MODERATOR` (default 1 tile), `SIGHT_ADMIN` (default `all`, because every save is shown to admins as a spark that starts at its player). The client zooms in rather than show more. Names, chat and trades work for the whole realm.
+    - **Identity:** the welcome message holds the UDP port and a random key. A packet says only which player it is from and which tick has arrived.
+    - **Fallback:** if UDP isn't confirmed for 2 seconds, the packets also go over the WebSocket, until UDP works again.
+    - **`traffic`** makes the measurements repeatable, and `--udp-loss` (client and `traffic`) throws packets away on purpose to show that it does no harm.
+    - **Known limit:** where many people stand together, the traffic still grows with the square of their number.
