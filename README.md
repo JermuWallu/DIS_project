@@ -62,7 +62,7 @@ scripts/crowd.sh silverpine --count 30
 scripts/crowd.sh stop
 ```
 
-**What an admin sees:** the crystals are the realm's primary, standby and replica. A gold spark is a save on its way to the primary and, once committed, to the standby. A blue one is the same save reaching the replica. A save that can't finish circles the primary, and a failed one turns red. The events are real; only the animation is slowed down.
+**What an admin sees:** the crystals are the realm's primary, standby and replica DB. A gold spark is a save on its way to the primary and, once committed, to the standby. A blue one is the same save reaching the replica. A save that can't finish circles the primary, and a failed one turns red. The events are real; only the animation is slowed down.
 
 ## Run it on three machines
 
@@ -98,10 +98,11 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
    global-standby                                  <realm>-standby  <realm>-replica
 ```
 
+- **The Game** inside the game is currently a small world of one village. Game server works with a tick system that runs 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and sends everybody the result. The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them. 
 - **Global primary:** all account data. The login part (`account_login`: email and password hash) exists only here and on its standby.
 - **Regional profile replicas:** nicknames, roles, friends and the leaderboard, copied with logical replication.
+- **Realm:** Realm is its own game world. They all share the same map, but have differing entities, chat and players. 
 - **Realm primaries:** all writes of a realm. A commit waits for the synchronous standby. Moderators read from the asynchronous replica.
-- **The town** of each realm is one loop in the game server that runs 5 times a second. Clients send only inputs (a key, a chat message, a trade). The server applies the rules, hands saves to background jobs and sends everybody the result. The loop never waits for a database, so people can still walk during a failover. XP, gold and chat are shown only after the realm primary has committed them.
 - **`topology.toml`** lists which node holds what. Every service and tool reads it.
 
 ### Code layout
