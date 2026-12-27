@@ -52,7 +52,8 @@ pub async fn probe(pool: &PgPool) -> Option<bool> {
 
 /// Promotes a realm's standby and switches the realm to it.
 ///
-/// **Inputs:** `h` – the realm. **Output:** `true` if the realm now runs on the standby.
+/// **Inputs:** `h` – the realm. **Output:** `true` if the realm now runs on the standby. After a
+/// `false` the monitor's next round tries again, and goes on where this one stopped.
 pub async fn fail_over(h: &RealmHandle) -> bool {
     let realm = &h.realm.id;
     match probe(&h.check_standby).await {
@@ -82,13 +83,15 @@ pub async fn fail_over(h: &RealmHandle) -> bool {
         tracing::error!(%realm, "standby did not leave recovery");
         return false;
     }
-    // The new primary has no synchronous standby: commit locally instead of waiting forever.
+    // The new primary has no synchronous standby: commit locally instead of waiting forever. Until
+    // that is set, no traffic may go there, or every save would hang.
     for sql in [
         "ALTER SYSTEM SET synchronous_standby_names = ''",
         "SELECT pg_reload_conf()",
     ] {
         if let Err(e) = sqlx::query(sql).execute(&h.standby).await {
             tracing::error!(%realm, error = %e, sql, "could not reconfigure the promoted standby");
+            return false;
         }
     }
     h.switch_to_standby();

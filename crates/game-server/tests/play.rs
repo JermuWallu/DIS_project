@@ -175,6 +175,18 @@ async fn trade_moves_gold_and_rejects_bad_trades() {
     };
     let (result, _) = trade_with_retry(&db, trade, TradeMode::game()).await;
     assert_eq!(result.unwrap_err().status(), StatusCode::FORBIDDEN);
+    // A negative amount would take gold from the other player.
+    for (to, amount) in [(b, -5), (b, 0), (a, 5)] {
+        let trade = Trade {
+            owner: None,
+            from: a,
+            to,
+            amount,
+        };
+        let (result, _) = trade_with_retry(&db, trade, TradeMode::game()).await;
+        assert_eq!(result.unwrap_err().status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!((gold(&db, a).await, gold(&db, b).await), (60, 40));
 }
 
 /// Inspecting somebody shows name, guild and total level, and nothing else (Part 1 §2.1).

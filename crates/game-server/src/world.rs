@@ -15,6 +15,7 @@ use common::world_msg::EntityView;
 use sqlx::PgPool;
 
 use crate::realms::validate_character_name;
+use crate::social::{nickname, nicknames};
 use crate::state::AppState;
 use crate::tick::Entity;
 
@@ -42,25 +43,15 @@ type EntityRow = (
 ///
 /// **Inputs:** `st`; `rows`. **Output:** the entities (`system` when not spawned by an admin).
 async fn with_names(st: &AppState, rows: Vec<EntityRow>) -> Vec<WorldEntity> {
-    let mut ids: Vec<i64> = rows.iter().filter_map(|r| r.8).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let names: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT account_id, nickname FROM account_profile WHERE account_id = ANY($1)",
-    )
-    .bind(&ids)
-    .fetch_all(&st.profile_replica)
-    .await
-    .unwrap_or_default();
+    let ids: Vec<i64> = rows.iter().filter_map(|r| r.8).collect();
+    let names = nicknames(&st.profile_replica, &ids)
+        .await
+        .unwrap_or_default();
     rows.into_iter()
         .map(|r| {
             let spawned_by_name = match r.8 {
                 None => "system".to_string(),
-                Some(id) => names
-                    .iter()
-                    .find(|n| n.0 == id)
-                    .map(|n| n.1.clone())
-                    .unwrap_or_else(|| format!("account {id}")),
+                Some(id) => nickname(&names, id),
             };
             WorldEntity {
                 entity_id: r.0,

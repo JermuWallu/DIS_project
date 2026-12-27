@@ -1,4 +1,5 @@
-//! Friends and the global leaderboard (Fig 2): read from this region's replica of the global DB.
+//! Friends, the global leaderboard (Fig 2) and nicknames: read from this region's replica of the
+//! global DB.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -9,8 +10,36 @@ use common::api::{FriendInfo, Leaderboard, LeaderboardRow, Sourced};
 use common::error::AppError;
 use common::extract::AuthUser;
 use serde::Deserialize;
+use sqlx::PgPool;
 
 use crate::state::AppState;
+
+/// Reads nicknames from the region's profile replica.
+///
+/// **Inputs:** `pool` – profile replica; `ids` – accounts. **Output:** the nicknames by account; an
+/// account that hasn't replicated yet is missing. **Errors:** database errors.
+pub(crate) async fn nicknames(
+    pool: &PgPool,
+    ids: &[i64],
+) -> Result<HashMap<i64, String>, AppError> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT account_id, nickname FROM account_profile WHERE account_id = ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The nickname to show for an account.
+///
+/// **Inputs:** `names` – from [`nicknames`]; `id`. **Output:** the nickname, or the account number.
+pub(crate) fn nickname(names: &HashMap<i64, String>, id: i64) -> String {
+    names
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| format!("account {id}"))
+}
 
 /// `GET /friends`: the caller's friends from the regional replica, plus the realms of this region
 /// where each friend has characters (read from each realm's async replica).

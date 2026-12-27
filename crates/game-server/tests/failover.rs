@@ -245,6 +245,14 @@ async fn failover_keeps_the_realm_playable() {
         assert_eq!(silver["status"], "failover");
         assert_eq!(silver["primary_node"], "silverpine-standby");
         crystals([Down, Promoted, OutOfDate]);
+        // A server that can't change the settings of the promoted standby doesn't use it yet: every
+        // save would wait for a standby of its own.
+        let fresh = start("eu").await;
+        let blocked = fresh.state.realm("silverpine").unwrap();
+        blocked.standby.close().await;
+        assert!(!game_server::failover::fail_over(&blocked).await);
+        assert_eq!(blocked.primary().name, "silverpine-primary");
+
         // The wolf is still there for whoever enters now, read from the promoted standby.
         let (_, list) = h.get(post, &admin_token).await;
         assert_eq!(list["source"], "silverpine-standby");

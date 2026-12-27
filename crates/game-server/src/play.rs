@@ -97,8 +97,8 @@ impl TradeMode {
 ///
 /// **Inputs:** `pool` – realm primary; `t` – the transfer; `mode` – lock order and pause.
 /// **Output:** the balances after commit.
-/// **Errors:** 404 unknown character, 403 not the owner, 422 not enough gold, or the raw database
-/// error (40P01 / 55P03 are retried by [`trade_with_retry`]).
+/// **Errors:** 400 no amount or the same character twice, 404 unknown character, 403 not the owner,
+/// 422 not enough gold, or the raw database error (40P01 / 55P03 are retried by [`trade_with_retry`]).
 pub async fn trade_once(pool: &PgPool, t: Trade, mode: TradeMode) -> Result<TradeResult, AppError> {
     let Trade {
         owner,
@@ -106,6 +106,12 @@ pub async fn trade_once(pool: &PgPool, t: Trade, mode: TradeMode) -> Result<Trad
         to,
         amount,
     } = t;
+    // A negative amount would take gold from the receiver.
+    if amount <= 0 || from == to {
+        return Err(AppError::BadRequest(
+            "a trade needs two characters and an amount above 0".into(),
+        ));
+    }
     let (order, pause) = (mode.order, mode.pause);
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '3s'")

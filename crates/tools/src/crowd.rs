@@ -257,33 +257,47 @@ impl Walker {
     ///
     /// **Inputs:** `conn`, `stop`. **Output:** none.
     fn live(mut self, conn: &WorldConn, stop: &AtomicBool) {
+        let send = |msg| conn.send(msg);
         while !stop.load(Ordering::Relaxed) {
-            match conn.recv(Duration::from_millis(50)) {
-                Some(ServerMsg::Players { players, .. }) => {
-                    if let Some(me) = players.iter().find(|p| p.character_id == self.id) {
-                        self.act(conn, me);
-                    }
-                }
-                Some(ServerMsg::Chat { message }) if message.character_id != self.id => {
-                    if asks_for_money(&message.body) {
-                        self.promise(message.character_id);
-                    }
-                }
-                Some(ServerMsg::Entities { entities }) => {
-                    self.map.set_obstacles(entities.iter().map(|e| (e.x, e.y)));
-                    // The way may be blocked now; choose a new one.
-                    self.plan = Plan::Rest(Instant::now());
-                }
-                // A new connection starts with no key held.
-                Some(ServerMsg::Welcome { .. }) => (self.held, self.pressed) = (None, None),
-                Some(ServerMsg::Closed { reason }) => {
-                    tracing::warn!(character = self.id, %reason, "had to leave");
-                    return;
-                }
-                _ => {}
+            if let Some(msg) = conn.recv(Duration::from_millis(50))
+                && !self.hear(msg, &send)
+            {
+                return;
             }
-            self.pay(conn);
+            self.pay(&send);
         }
+    }
+
+    /// Reacts to a message from the server.
+    ///
+    /// **Inputs:** `msg`; `send` – sends an input to the server.
+    /// **Output:** `false` when the server has ended the session.
+    fn hear(&mut self, msg: ServerMsg, send: &dyn Fn(ClientMsg)) -> bool {
+        match msg {
+            ServerMsg::Players { players, .. } => {
+                if let Some(me) = players.iter().find(|p| p.character_id == self.id) {
+                    self.act(send, me);
+                }
+            }
+            ServerMsg::Chat { message } if message.character_id != self.id => {
+                if asks_for_money(&message.body) {
+                    self.promise(message.character_id);
+                }
+            }
+            ServerMsg::Entities { entities } => {
+                self.map.set_obstacles(entities.iter().map(|e| (e.x, e.y)));
+                // The way may be blocked now; choose a new one.
+                self.plan = Plan::Rest(Instant::now());
+            }
+            // A new connection starts with no key held.
+            ServerMsg::Welcome { .. } => (self.held, self.pressed) = (None, None),
+            ServerMsg::Closed { reason } => {
+                tracing::warn!(character = self.id, %reason, "had to leave");
+                return false;
+            }
+            _ => {}
+        }
+        true
     }
 
     /// Decides to give somebody money in a moment.
@@ -302,15 +316,15 @@ impl Walker {
         self.owes = Some((who, self.rng.random_range(10..=100), now + reaction));
     }
 
-    /// Makes the promised trade when it is time. **Inputs:** `conn`. **Output:** none.
-    fn pay(&mut self, conn: &WorldConn) {
+    /// Makes the promised trade when it is time. **Inputs:** `send`. **Output:** none.
+    fn pay(&mut self, send: &dyn Fn(ClientMsg)) {
         let Some((to, amount, _)) = self.owes.take_if(|(_, _, at)| *at <= Instant::now()) else {
             return;
         };
-        conn.send(ClientMsg::Trade { to, amount });
+        send(ClientMsg::Trade { to, amount });
         if self.rng.random_bool(0.2) {
             let line = REPLIES.choose(&mut self.rng).expect("there are replies");
-            conn.send(ClientMsg::Chat {
+            send(ClientMsg::Chat {
                 body: (*line).into(),
             });
         }
@@ -318,15 +332,15 @@ impl Walker {
 
     /// Continues with the plan, after an update from the server.
     ///
-    /// **Inputs:** `conn`; `me` – as the server sees this player. **Output:** none.
-    fn act(&mut self, conn: &WorldConn, me: &PlayerView) {
+    /// **Inputs:** `send`; `me` – as the server sees this player. **Output:** none.
+    fn act(&mut self, send: &dyn Fn(ClientMsg), me: &PlayerView) {
         let (now, map, at) = (Instant::now(), &self.map, (me.x, me.y));
         let want = match &self.plan {
             Plan::Go(route, _) => route.next(map, at),
             _ => None,
         };
         if want != self.held {
-            conn.send(ClientMsg::Walk { dir: want });
+            send(ClientMsg::Walk { dir: want });
             self.held = want;
         }
         match &self.plan {
@@ -349,7 +363,7 @@ impl Walker {
                     // Carried one tile too far by the last key: walk back later.
                     self.plan = Plan::Rest(now);
                 } else if !waiting {
-                    conn.send(ClientMsg::Interact);
+                    send(ClientMsg::Interact);
                     self.pressed = Some(now);
                 }
             }
@@ -379,6 +393,8 @@ impl Walker {
 
 #[cfg(test)]
 mod tests {
+    use common::world_msg::EntityView;
+
     use super::*;
 
     /// Following a route from the spawn reaches every training tile in the promised steps.
@@ -396,6 +412,56 @@ mod tests {
             }
             assert_eq!((at, steps), (to, route.left(map.spawn)), "{}", s.name);
         }
+    }
+
+    /// Players of the crowd go around entities: with something on three sides they leave by the
+    /// fourth, wherever they are going.
+    #[test]
+    fn the_crowd_walks_around_entities() {
+        let (x, y) = town().spawn;
+        let entities: Vec<EntityView> = [(x - 1, y), (x + 1, y), (x, y - 1)]
+            .iter()
+            .zip(1..)
+            .map(|((x, y), entity_id)| EntityView {
+                entity_id,
+                template_id: 1,
+                name: "Forest Wolf".into(),
+                x: *x,
+                y: *y,
+                level: 5,
+            })
+            .collect();
+        let here = || ServerMsg::Players {
+            tick: 1,
+            players: vec![PlayerView {
+                character_id: 7,
+                name: "Walker".into(),
+                x,
+                y,
+                dir: Dir::Down,
+                training: None,
+            }],
+        };
+        let mut walks = 0;
+        for seed in 0..20 {
+            let mut walker = Walker::new(7, true, seed);
+            let sent = std::cell::RefCell::new(Vec::new());
+            let send = |msg| sent.borrow_mut().push(msg);
+            let entities = entities.clone();
+            assert!(walker.hear(ServerMsg::Entities { entities }, &send));
+            // The first update makes a plan, the second starts to walk.
+            for _ in 0..2 {
+                walker.hear(here(), &send);
+            }
+            for msg in sent.into_inner() {
+                let down = ClientMsg::Walk {
+                    dir: Some(Dir::Down),
+                };
+                assert_eq!(msg, down, "seed {seed}");
+                walks += 1;
+            }
+        }
+        assert!(walks > 15, "{walks}");
     }
 
     /// The crowd listens for one phrase, in any case.

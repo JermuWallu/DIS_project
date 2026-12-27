@@ -4,7 +4,6 @@
 //! Players are also found here by the name of a character, since characters are stored per realm.
 //! (Nickname lookup and warn/mute/kick are on the account service: they use the global DB.)
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use axum::Json;
@@ -20,6 +19,7 @@ use serde::Deserialize;
 use sqlx::PgPool;
 
 use crate::realms::load_characters;
+use crate::social::{nickname, nicknames};
 use crate::state::{AppState, RealmHandle};
 
 /// Activity rows and chat messages returned per realm.
@@ -139,30 +139,6 @@ pub async fn account_realms(
         out.push(realm_view(&h, account).await);
     }
     Ok(Json(out))
-}
-
-/// Reads nicknames from the region's profile replica.
-///
-/// **Inputs:** `pool` – profile replica; `ids` – accounts. **Output:** the nicknames by account; an
-/// account that hasn't replicated yet is missing. **Errors:** database errors.
-async fn nicknames(pool: &PgPool, ids: &[i64]) -> Result<HashMap<i64, String>, AppError> {
-    let rows: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT account_id, nickname FROM account_profile WHERE account_id = ANY($1)",
-    )
-    .bind(ids)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows.into_iter().collect())
-}
-
-/// The nickname to show for an account.
-///
-/// **Inputs:** `names` – from [`nicknames`]; `id`. **Output:** the nickname, or the account number.
-fn nickname(names: &HashMap<i64, String>, id: i64) -> String {
-    names
-        .get(&id)
-        .cloned()
-        .unwrap_or_else(|| format!("account {id}"))
 }
 
 /// Finds out whose character it is.

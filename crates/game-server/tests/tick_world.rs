@@ -344,10 +344,23 @@ async fn entities_stand_in_the_town() {
     let mine = steps.iter().filter(|p| p.character_id == id);
     assert!(mine.clone().all(|p| p.x == 30), "{steps:?}");
 
+    // Moves are seen as quickly. More than one, because the server also looks every 5 s by itself.
     let path = format!("/admin/realms/silverpine/entities/{}", wolf.entity_id);
+    for y in [23, 22, 23, 22] {
+        let change = json!({"place": [31, y]});
+        let (s, body) = h
+            .call(Method::PATCH, &path, Some(&admin), Some(change))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let moved = Instant::now();
+        player.wait_entities(|all| all.iter().any(|e| e.name == name && e.y == y));
+        assert!(moved.elapsed() < Duration::from_secs(1), "{moved:?}");
+    }
     let (s, _) = h.call(Method::DELETE, &path, Some(&admin), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
+    let deleted = Instant::now();
     player.wait_entities(|all| all.iter().all(|e| e.name != name));
+    assert!(deleted.elapsed() < Duration::from_secs(1), "{deleted:?}");
     player.wait_player(id, |p| p.x > 30);
 
     while let Some(m) = elsewhere.conn.try_recv() {
