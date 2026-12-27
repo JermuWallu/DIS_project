@@ -717,3 +717,190 @@ I add this plan as Phase 7 to `tasks/plan.md` and `tasks/todo.md`. The open item
 - **Per task:** the tests above. **Checkpoint H:** the full suite.
 - **End to end on this PC:** 30 players → two clients at opposite ends of the town → walk towards each other, trade, chat → `traffic` → block UDP and play on → restart the game server and see everybody come back → crash and rebuild Silverpine with the admin watching.
 - **On the VMs:** the list in Task 38, then the recording itself, which uses every feature once more.
+
+## Phase 8: Friends and Guilds (approved 2026-12-27)
+
+### Context
+
+Friends and guilds exist only as seeded data today: the realm selection lists friends without an online status, and the popup of a player shows a guild name. Nobody can add a friend or found, join or leave a guild. The SPEC lists both as deferred, and the README names them as a limitation.
+
+After this phase, players make friends and guilds by meeting in the town. Friends belong to the **account** and live in the **global** database. Guilds belong to the **character** and live in the **realm** database, as in Part 1.
+
+**What you asked for**
+- You can only add somebody by clicking their character in the town. There is no search.
+- The other player gets a popup and accepts or denies. After a denial, the same player can't ask again for 5 minutes.
+- The friends tab shows who is online, and the realm and character if they are in a town.
+- Guilds work the same way, for characters: a leader founds and names one and invites; those who accept become normal members.
+- The leader can promote members to an extra rank, which may invite people and kick normal members.
+
+**Your decisions from the interview**
+- The features are a bonus for the demo: you show them if they are ready, and the recording doesn't depend on them.
+- When all tests pass, I merge, push, update the VMs and test there without asking again.
+- A leader can't just leave: they hand the guild over first, or disband it.
+- An ignored popup disappears after 60 seconds, without the 5 minutes.
+- The guild tab shows who is in the town now, and nothing about the person's other characters.
+
+**Filled in by me, please check**
+1. **The extra rank is called Warden:** they guard the gate and decide who comes in and who goes. It replaces the placeholder `officer` in the database.
+2. **If a leader's account is deleted,** the longest-serving Warden takes over, or else the longest-serving member. A guild without members is deleted.
+3. **Friends can be removed again,** by either of the two.
+4. **The crowd's players say yes to both,** so you can show the features without a second client.
+5. **Until the VMs are updated, you can record there as before.** I build in a second folder on a branch of its own, so `cargo run -p client` in this folder keeps matching the VMs. I tell you before I start with the VMs, and again when they are free.
+
+### How it works
+
+#### Asking and answering (friends and guilds alike)
+
+```
+A clicks B in the town ─► "Add friend" or "Invite to guild"
+      │  game server: are both here? already friends? denied less than 5 minutes ago?
+      ▼
+request saved in the database ─► popup for B: Accept / Deny (disappears after 60 s)
+      ├─ Accept ─► request deleted and friendship or membership saved, in one transaction
+      └─ Deny ───► time of the denial saved; asking again is refused for 5 minutes
+```
+
+- Requests are rows in the database, not in the server's memory. So the 5 minutes also hold after a restart, and for friends on every realm and region.
+- The messages use the WebSocket that exists, because they must arrive. The popup doesn't stop B from walking.
+- An ignored popup counts as no answer: A may ask again after the 60 seconds. If B also asks A meanwhile, that counts as accepting.
+- The popup shows A's character, and the guild's name for an invitation. Friends learn each other's nickname only after accepting.
+- For guilds, the 5 minutes count for the whole guild, so a second Warden can't ask instead.
+
+#### Who is online
+
+- New table `presence` in the global database: account, region, realm, character, last sign of life. It is copied to both regions like the friends list.
+- Each game server writes only the rows of its own region, like the leaderboard push does: at once when somebody enters or leaves a town, and every 20 seconds for all of them in one statement.
+- **Online** means signed in. In the menus, the client asks for its friends every 10 seconds, and that is the sign of life. In a town, the connection is.
+- After leaving, a player is offline within about 20 seconds. If a whole region goes down, its players turn offline after 60 seconds, because nobody renews their rows.
+- Only friends get to see this.
+
+#### What each rank may do
+
+| | Leader | Warden | Member |
+|---|---|---|---|
+| invite | ✓ | ✓ | |
+| kick normal members | ✓ | ✓ | |
+| kick Wardens | ✓ | | |
+| promote and demote | ✓ | | |
+| hand over, disband | ✓ | | |
+| leave | after handing over | ✓ | ✓ |
+
+- The database guarantees at most one guild per character (already there) and at most one leader per guild (new).
+- Every change locks the guild first. So a promotion and a kick at the same moment can't contradict each other.
+- A guild name has 3 to 32 letters, digits, spaces, `'` or `-`, and is unique in its realm.
+
+#### What you see
+
+- The panel beside the town gets three tabs above the chat: **Skills**, **Friends**, **Guild**.
+- **Friends:** nickname, online or offline, realm and character, and a button to remove a friend. The card on the realm selection shows the same.
+- **Guild:** without one, a field to found one. With one, the members with rank and who is in the town now, and the buttons your rank allows.
+- **Popup of a player:** "Add friend" and "Invite to guild" beside the trade. A button that isn't possible is grey and says why.
+
+**Out of scope:** guild chat, renaming a guild, searching for guilds, blocking players, sparks for guild changes in the admin's database view.
+
+### Technical notes
+
+- **Database:** `friend_request` and `presence` in `sql/global.sql`; only `presence` joins the publication `profile_pub` and `sql/global_profile.sql`. `guild_invite`, the new rank and the leader index in `sql/realm.sql`.
+- **Existing databases:** `SCHEMA_PATCHES` in `crates/tools/src/bin/patch_static.rs` only covers realms today. It also gets the global database and the two regional copies, including the refresh of their subscriptions. `deploy.sh` already runs this tool, so no data is lost on an update.
+- **Town:** new inputs and effects in `tick.rs`, checked like `Trade` ("that player has left"). The database work runs as jobs like `run_trade`, in new modules `friends.rs` and `guild.rs`, because `socket.rs` already has 895 lines.
+- **Who is in the town:** `WorldHandle` gets a list of the characters and accounts present. `presence` and the guild's member list both use it.
+- **Managing** (list, found, promote, kick, leave, hand over, disband, remove a friend) goes over HTTP like creating a character. `Event::Done` tells the players concerned, so their tabs reload.
+- **Deleted leaders:** `crates/account-service/src/delete.rs` chooses the new leader inside the two-phase commit, so it happens on all databases or on none.
+- **Reused:** `push_leaderboard` as the pattern for `presence`, `trade_once` for locking, `nicknames()`, the name check from `create_character`, `PlayerCard`, `Task`, `theme`.
+
+### Tasks
+
+One commit each, test first, on the branch `friends-and-guilds`. clippy, fmt and `check_docs.sh` pass before each commit.
+
+```
+40 add a friend ─► 41 friends tab, online ─► [I] ─► 42 found, invite, join ─► 43 ranks, leaving ─► 44 docs ─► [J] ─► 45 merge, push, VMs
+```
+
+#### Task 40: Add a friend in the town (M)
+- [ ] clicking a player and "Add friend" opens the popup there; accepting makes both friends, in both directions, in one transaction
+- [ ] after a denial, asking again is refused for 5 minutes, also after a server restart and on another realm; the one who denied may ask at any time
+- [ ] refused with a reason: yourself, your own other characters, somebody who is a friend already or has left, an answer to a request that doesn't exist or is too old
+- [ ] if the global database is down, the player gets a message and the town goes on
+- **Verify:** tick-rule tests; `game-server/tests/friends.rs` with two connected players, including two answers at the same moment; client tests for the button and the popup
+- **Files:** `sql/global.sql`, `patch_static.rs`, `common/src/world_msg.rs`, `game-server/src/{tick,socket,friends}.rs`, client `screens/play.rs` and a new file for the popup; one line in `crowd.rs`
+- **Depends on:** none
+
+#### Task 41: The friends tab with online status (M)
+- [ ] the tab and the realm selection show online or offline, and realm and character for friends in a town, also when the friend plays in the other region
+- [ ] entering and leaving a town shows within 15 seconds; closing the client within 30
+- [ ] when a region goes down, its players are offline after about a minute
+- [ ] removing a friend removes them for both
+- [ ] existing databases get the new table without losing data, and running the update twice changes nothing
+- **Verify:** `game-server/tests/presence.rs` across both regions; an update test that starts from the old tables; `test_schema.sh` and `test_topology.sh` with the new tables
+- **Files:** `sql/global.sql`, `sql/global_profile.sql`, `docker/postgres/init-global.sh`, `patch_static.rs`, `common/src/api.rs`, `game-server/src/{presence,social}.rs`, client friends panel, `realm_select.rs`, `seed.rs`
+- **Depends on:** 40
+
+#### Checkpoint I: friends work
+- [ ] two real clients off-screen on this PC: ask, deny, wait, ask again, accept, see each other's status in both regions
+
+#### Task 42: Found a guild, invite, join (M)
+- [ ] a character without a guild founds one and is its leader; a name that is taken or not allowed is refused
+- [ ] leader and Wardens invite from the popup of a player; accepting makes the character a normal member, and both sides see it at once
+- [ ] denial, 5 minutes and expiry as for friends, for the whole guild
+- [ ] two guilds accepted at the same moment: exactly one counts
+- [ ] seeded and existing officers are Wardens
+- **Verify:** `game-server/tests/guild.rs`; client tests for the tab; `test_schema.sh` for the new rules in the database
+- **Files:** `sql/realm.sql`, `patch_static.rs`, `mockgen.rs`, `common/src/{api,world_msg}.rs`, `game-server/src/{guild,tick,socket,lib}.rs`, client guild tab; one line in `crowd.rs`
+- **Depends on:** 40
+
+#### Task 43: Wardens, kicking, leaving, and leaders who are gone (M)
+- [ ] every cell of the table above is tested, the empty ones as refusals
+- [ ] whoever is kicked, promoted or demoted is told at once if they are in the town
+- [ ] promoting, kicking and handing over at the same moment never leave a guild with no leader or with two
+- [ ] deleting a leader's account passes the guild on; if the deletion is aborted, nothing has changed
+- **Verify:** `game-server/tests/guild.rs`; `account-service/tests/admin.rs` for the deletion, including the abort
+- **Files:** `game-server/src/guild.rs`, `lib.rs`, `account-service/src/delete.rs`, client guild tab
+- **Depends on:** 42
+
+#### Task 44: Docs (S)
+- [ ] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
+- [ ] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
+- [ ] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
+- **Depends on:** 41, 43
+
+#### Checkpoint J: ready
+- [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
+- [ ] a guild founded before a crash of Silverpine is still there after the failover and after the rebuild
+- [ ] checked with real clients off-screen, with pictures of the tabs and popups
+- [ ] the traffic per player in the town hasn't grown
+
+#### Task 45: Merge, push, update the VMs and test there (S)
+- [ ] merge into `main` and push, together with the commit from Phase 7 that is still only on this PC
+- [ ] a message to you, then `scripts/deploy.sh` without a reset: the data there must survive the update
+- [ ] tested there: friends across Europe and North America, status with North America switched off, a guild, and deleting a leader's account
+- [ ] afterwards: `scripts/deploy.sh --seed` for fresh data, all three VMs healthy, and a message that they are free. This folder is on the new version then, so client and servers match
+- **Depends on:** J
+
+**Time:** about one hour of my time up to Checkpoint J, and about 15 minutes for the VMs. Phase 7 was of a similar size and took 1 h 10 min including the VMs.
+
+### What your approval covers
+
+- **On this PC:** a second folder with the branch, local commits, and changing and resetting the local databases.
+- **After Checkpoint J:** merging into `main`, one push to GitHub (plus one for fixes found on the VMs), updating the three VMs, **deleting all data there and creating it again**, and shutting down and starting VM 203.
+- Nothing else on the Proxmox host is touched.
+
+If a test fails and I can't fix it, I stop before the merge and tell you. The VMs then keep the version they have.
+
+I add this plan as Phase 8 to `tasks/plan.md` and `tasks/todo.md`. The open items there stay as they are.
+
+### Risks
+
+| Risk | Impact | What I do |
+|---|---|---|
+| The new table doesn't reach the regional copies of databases that exist | High | tested on databases with the old tables first; `check_replication.sh` afterwards |
+| The status costs too many writes in the global database | Medium | one statement per region every 20 s, not one per player; measured with the crowd |
+| A guild ends up without a leader | Medium | the guild is locked for every change, the database allows one leader only, tests with simultaneous changes |
+| The panel gets too full in small windows | Low | tabs share the space of the skills; the chat keeps its minimum height; checked in pictures |
+| It takes longer than planned | Low | the version on the VMs stays usable until Task 45; friends (40, 41) are complete without guilds |
+| Something works here but not on the VMs | Medium | I deploy the previous version again; it ignores the new tables |
+
+### Verification
+
+- **Per task:** the tests above, each seen failing first.
+- **End to end on this PC:** two clients and the crowd: add a friend, deny and try again, accept → one goes to Stonebrook, the other sees it → found a guild, invite, promote to Warden, let the Warden invite and kick → delete the leader's account and see the Warden take over → `orphan_check` finds nothing.
+- **Full suite:** `scripts/test_all.sh` at Checkpoint J.

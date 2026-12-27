@@ -219,6 +219,49 @@ Details: `tasks/plan.md`, Phase 7.
   - [x] the three architecture slides and the two network slides, as one PDF and as single pictures (outside the repository)
   - [x] VM data reset once more after the tests, crowd stopped, all three VMs running and healthy, no leftovers on the disks
 
+## Phase 8: Friends and Guilds (approved 2026-12-27)
+
+Details: `tasks/plan.md`, Phase 8.
+
+- [ ] **Task 40: Add a friend in the town (M)** **Verify:** tick-rule tests; `game-server/tests/friends.rs` with two connected players, including two answers at the same moment; client tests for the button and the popup **Depends on:** none
+  - [ ] clicking a player and "Add friend" opens the popup there; accepting makes both friends, in both directions, in one transaction
+  - [ ] after a denial, asking again is refused for 5 minutes, also after a server restart and on another realm; the one who denied may ask at any time
+  - [ ] refused with a reason: yourself, your own other characters, somebody who is a friend already or has left, an answer to a request that doesn't exist or is too old
+  - [ ] if the global database is down, the player gets a message and the town goes on
+- [ ] **Task 41: The friends tab with online status (M)** **Verify:** `game-server/tests/presence.rs` across both regions; an update test that starts from the old tables; `test_schema.sh` and `test_topology.sh` with the new tables **Depends on:** 40
+  - [ ] the tab and the realm selection show online or offline, and realm and character for friends in a town, also when the friend plays in the other region
+  - [ ] entering and leaving a town shows within 15 seconds; closing the client within 30
+  - [ ] when a region goes down, its players are offline after about a minute
+  - [ ] removing a friend removes them for both
+  - [ ] existing databases get the new table without losing data, and running the update twice changes nothing
+- [ ] **Checkpoint I: friends work**
+  - [ ] two real clients off-screen on this PC: ask, deny, wait, ask again, accept, see each other's status in both regions
+- [ ] **Task 42: Found a guild, invite, join (M)** **Verify:** `game-server/tests/guild.rs`; client tests for the tab; `test_schema.sh` for the new rules in the database **Depends on:** 40
+  - [ ] a character without a guild founds one and is its leader; a name that is taken or not allowed is refused
+  - [ ] leader and Wardens invite from the popup of a player; accepting makes the character a normal member, and both sides see it at once
+  - [ ] denial, 5 minutes and expiry as for friends, for the whole guild
+  - [ ] two guilds accepted at the same moment: exactly one counts
+  - [ ] seeded and existing officers are Wardens
+- [ ] **Task 43: Wardens, kicking, leaving, and leaders who are gone (M)** **Verify:** `game-server/tests/guild.rs`; `account-service/tests/admin.rs` for the deletion, including the abort **Depends on:** 42
+  - [ ] every cell of the table above is tested, the empty ones as refusals
+  - [ ] whoever is kicked, promoted or demoted is told at once if they are in the town
+  - [ ] promoting, kicking and handing over at the same moment never leave a guild with no leader or with two
+  - [ ] deleting a leader's account passes the guild on; if the deletion is aborted, nothing has changed
+- [ ] **Task 44: Docs (S)** **Depends on:** 41, 43
+  - [ ] SPEC: tables, assumption 3, success criteria, a new decision, and the deferred entry removed
+  - [ ] README: what a click on a player offers, the two tabs, the traceability to Part 1, and the limitation removed
+  - [ ] `docs/demo_script.md`: an optional section of about 40 seconds that can be skipped, and what to shorten for it, so that the total stays under 10 minutes
+- [ ] **Checkpoint J: ready**
+  - [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
+  - [ ] a guild founded before a crash of Silverpine is still there after the failover and after the rebuild
+  - [ ] checked with real clients off-screen, with pictures of the tabs and popups
+  - [ ] the traffic per player in the town hasn't grown
+- [ ] **Task 45: Merge, push, update the VMs and test there (S)** **Depends on:** J
+  - [ ] merge into `main` and push, together with the commit from Phase 7 that is still only on this PC
+  - [ ] a message to you, then `scripts/deploy.sh` without a reset: the data there must survive the update
+  - [ ] tested there: friends across Europe and North America, status with North America switched off, a guild, and deleting a leader's account
+  - [ ] afterwards: `scripts/deploy.sh --seed` for fresh data, all three VMs healthy, and a message that they are free. This folder is on the new version then, so client and servers match
+
 ## Before recording
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
