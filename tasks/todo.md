@@ -207,20 +207,16 @@ Details: `tasks/plan.md`, Phase 7.
   - [x] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans
   - [x] the sight settings and the UDP ports in the README; SPEC Tech Stack, Decisions 10 and 12, success criteria, and the future plans under *Out of Scope (Deferred)*; `docs/demo_script.md` sections 4 and 5; `tasks/todo.md`
   - Result with 31 players: 143 bytes a second to each instead of 12,966, and 5 kB/s from the server instead of 402. The byte count also showed that training results repeated the whole character; now they hold only what has changed
-- [ ] **Checkpoint H: ready for the VMs**
-  - [ ] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
-  - [ ] checked with two real clients off-screen: walking in and out of each other's view, trade, chat, popup, sparks for the admin
+- [x] **Checkpoint H: ready for the VMs**
+  - [x] `scripts/test_all.sh` passes, including failover (it resets the data on this PC)
+  - [x] checked with two real clients off-screen: walking in and out of each other's view, trade, chat, popup, sparks for the admin
 - [ ] **Task 38: Merge, push, update the VMs and test there (S)** **Depends on:** H
   - [ ] merge `network-traffic` into `main` and push to GitHub
   - [ ] `scripts/deploy.sh --seed`: **deletes all data on VMs 201–203** and creates it again
   - [ ] tested there: replication, UDP over the network, `traffic` with 30 players, tick rhythm, crash and rebuild of Silverpine (never done there with this version), North America off and on, account deletion, no orphans
-- [ ] **Task 39: The final video (M)** **Depends on:** 38
-  - [ ] slides: your name on the title; the network slides with the tick, UDP and TCP, before and after
-  - [ ] a new scene: Demo Hero's client loses 30 % of its packets, a normal client is shown beside it, people walk to the same places in both, and a trade arrives exactly once
-  - [ ] all sections recorded on the VMs with fresh data, including the Silverpine crash and VM 203 off and on
-  - [ ] every part checked in pictures; under 10 minutes
-  - [ ] you get the finished video
-  - [ ] afterwards: VM data reset once more, crowd stopped, all three VMs running and healthy, no leftovers on the disks
+- [x] **Task 39: Slides instead of the final video (S)** (changed on 27 Dec: you record the demo yourself)
+  - [x] the three architecture slides and the two network slides, as one PDF and as single pictures (outside the repository)
+  - [ ] VM data reset once more after the tests, crowd stopped, all three VMs running and healthy, no leftovers on the disks
 
 ## Before recording
 - [ ] **Checkpoint F: ready to record**

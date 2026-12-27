@@ -22,7 +22,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 ## 1. Architecture (~60 s)
 
-- **Do:** show the architecture part of `README.md`
+- **Do:** show the three architecture slides (or the architecture part of `README.md`)
 - **Do:** `scripts/remote.sh global check_replication.sh`
 - **Point:** 13 PostgreSQL servers on three VMs: global, EU, NA
 - **Point:** synchronous standby, asynchronous regional copies
@@ -54,10 +54,10 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 
 ## 5. Network traffic (~85 s)
 
-- **Do:** show *Network traffic during play* in `README.md`: the tick, and the table with UDP and TCP
+- **Do:** show the slide *Network traffic: one tick every 200 ms* (or *Network traffic during play* in `README.md`)
 - **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 8 --account-url http://192.168.1.61:8080`
 - **Do:** open one client with `--udp-loss 30` as Demo Hero and a normal one as Kelvorn, both at the same place: people walk to the same tiles in both. Then give Kelvorn 100 gold
-- **Do:** show the table with the first version and now
+- **Do:** show the slide *What it costs* (or the measurements in `README.md`)
 - **Point:** this answers the feedback on Part 1: how data is updated and queried during play, and how the traffic is kept small
 - **Point:** the game runs on ticks of 200 ms; walking never waits for a database; positions are saved every 10 s, XP and gold at once
 - **Point:** positions go over UDP: a packet may get lost, because the next one has the new positions. What must arrive goes over TCP: keys, trades, XP, chat
