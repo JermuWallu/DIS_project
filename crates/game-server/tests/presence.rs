@@ -21,7 +21,7 @@ async fn with_jobs(region: &str) -> Harness {
         // The other jobs have their own tests.
         leaderboard_interval: Duration::from_secs(3600),
         health_interval: Duration::from_secs(3600),
-        ..Options::default()
+        ..support::test_options()
     };
     start_with(region, opts).await
 }

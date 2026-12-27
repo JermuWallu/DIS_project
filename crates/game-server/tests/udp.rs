@@ -68,7 +68,7 @@ impl Relay {
         let opts = Options {
             background_jobs: false,
             udp_public_port: Some(self.port),
-            ..Options::default()
+            ..support::test_options()
         };
         let h = start_with("eu", opts).await;
         self.server.set(h.state.udp.local_addr()).unwrap();

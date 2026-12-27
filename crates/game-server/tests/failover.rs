@@ -58,7 +58,7 @@ async fn a_stopped_standby_causes_no_failover() {
     let opts = Options {
         background_jobs: true,
         health_interval: Duration::from_secs(1),
-        ..Options::default()
+        ..support::test_options()
     };
     let h = start_with("eu", opts).await;
     let handle = h.state.realm("silverpine").unwrap();
@@ -148,7 +148,7 @@ async fn failover_keeps_the_realm_playable() {
     let opts = Options {
         background_jobs: true,
         health_interval: Duration::from_secs(1),
-        ..Options::default()
+        ..support::test_options()
     };
     let h = start_with("eu", opts.clone()).await;
     let na = start("na").await;

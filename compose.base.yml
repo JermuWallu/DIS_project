@@ -71,6 +71,12 @@ services:
       SIGHT_PLAYER: ${SIGHT_PLAYER:-1}
       SIGHT_MODERATOR: ${SIGHT_MODERATOR:-1}
       SIGHT_ADMIN: ${SIGHT_ADMIN:-all}
+      # Encrypted backups: a volume per site, one every BACKUP_INTERVAL seconds, and how many of
+      # those are kept. Without the key a backup can't be read: keep it somewhere else as well.
+      BACKUP_DIR: /backups
+      BACKUP_KEY: ${BACKUP_KEY:-woah_dev_backup}
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
+      BACKUP_KEEP: ${BACKUP_KEEP:-3}
       RUST_LOG: ${RUST_LOG:-info,sqlx=error}
       # Empty in development (every site on one Docker host). On the VMs: this site's name and
       # the host of every site, e.g. global=192.168.1.61,eu=192.168.1.62,na=192.168.1.63.

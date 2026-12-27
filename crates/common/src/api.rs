@@ -386,6 +386,35 @@ pub struct DeleteAccountResult {
     pub pending: Vec<String>,
 }
 
+/// Why a backup was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupKind {
+    /// By the server, once a day. Only the newest few are kept.
+    Daily,
+    /// By an admin. It stays until an admin deletes it.
+    Manual,
+}
+
+/// A backup of a database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub id: String,
+    /// Name of the database, e.g. `silverpine`.
+    pub database: String,
+    /// When it was made, in seconds since 1970.
+    pub taken: i64,
+    pub kind: BackupKind,
+    /// Nickname of the admin who made it.
+    pub by: Option<String>,
+    /// Node the data was read from.
+    pub source: String,
+    /// Characters in it (accounts, for the global database).
+    pub count: i64,
+    /// Size of the file in bytes.
+    pub size: u64,
+}
+
 /// A world entity on a realm (Fig 4 "Active world entities"), as admins see it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorldEntity {

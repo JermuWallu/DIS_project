@@ -104,6 +104,7 @@ services:
   game-server-eu:
     extends: { file: compose.base.yml, service: rust }
     command: ["game-server", "--region", "eu"]
+    volumes: ["backups-eu:/backups"]
     # TCP for HTTP and the WebSockets, UDP for the positions in the town.
     ports: ["8081:8081", "8081:8081/udp"]
     healthcheck:
@@ -126,3 +127,4 @@ volumes:
   ironhollow-primary:
   ironhollow-standby:
   ironhollow-replica:
+  backups-eu:

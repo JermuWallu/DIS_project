@@ -13,6 +13,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use common::auth::{JwtKeys, Role};
+use common::backup::Vault;
 use common::db::connect_lazy;
 use common::error::AppError;
 use common::extract::AuthState;
@@ -68,12 +69,16 @@ impl Sights {
 /// Server options (from the environment in production, set directly in tests).
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Run the background jobs (leaderboard push, failover monitor).
+    /// Run the background jobs (leaderboard push, online status, failover monitor, daily backups).
     pub background_jobs: bool,
     /// How often realm XP totals are pushed to the global leaderboard (Part 1 Table 4: every minute).
     pub leaderboard_interval: Duration,
     /// How often the failover monitor checks each realm primary.
     pub health_interval: Duration,
+    /// How often each realm is backed up (Part 1 §4.1: daily).
+    pub backup_interval: Duration,
+    /// Where the backups are kept.
+    pub vault: Vault,
     pub sights: Sights,
     /// Where to listen for UDP packets. The server uses its HTTP address (`main.rs`); the default is
     /// any free port on this machine, for tests.
@@ -83,8 +88,8 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// Defaults, overridable with `LEADERBOARD_INTERVAL` and `HEALTH_INTERVAL` (seconds), and with
-    /// the variables of [`Sights`].
+    /// Defaults, overridable with `LEADERBOARD_INTERVAL`, `HEALTH_INTERVAL` and `BACKUP_INTERVAL`
+    /// (seconds), and with the variables of [`Sights`] and [`Vault::from_env`].
     ///
     /// **Inputs:** environment. **Output:** the options.
     fn default() -> Options {
@@ -98,6 +103,8 @@ impl Default for Options {
             background_jobs: true,
             leaderboard_interval: Duration::from_secs(secs("LEADERBOARD_INTERVAL", 60)),
             health_interval: Duration::from_secs(secs("HEALTH_INTERVAL", 2)),
+            backup_interval: Duration::from_secs(secs("BACKUP_INTERVAL", 24 * 60 * 60)),
+            vault: Vault::from_env(),
             sights: Sights::read(|var| std::env::var(var).ok()),
             udp_listen: "127.0.0.1:0".into(),
             udp_public_port: None,

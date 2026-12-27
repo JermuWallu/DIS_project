@@ -270,11 +270,11 @@ Details: `tasks/plan.md`, Phase 9.
 
 **Part 1: Backups**
 
-- [ ] **Task 46: Daily encrypted backups (M)** **Verify:** unit tests for the file and for which backups are kept; `game-server/tests/backup.rs` compares a backup with the database **Depends on:** none
-  - [ ] each realm is backed up once a day, also when the server was off at that time; the interval is a setting
-  - [ ] the 3 newest daily ones are kept, and those made by hand are never deleted by themselves; a failed backup deletes nothing and leaves no half file
-  - [ ] a backup holds everything that was saved before it started, also while 30 players train and trade
-  - [ ] the file can't be read without the key; a damaged one, or one of another realm, is refused
+- [x] **Task 46: Daily encrypted backups (M)** **Verify:** unit tests for the file and for which backups are kept; `game-server/tests/backup.rs` compares a backup with the database **Depends on:** none
+  - [x] each realm is backed up once a day, also when the server was off at that time; the interval is a setting
+  - [x] the 3 newest daily ones are kept, and those made by hand are never deleted by themselves; a failed backup deletes nothing and leaves no half file
+  - [x] a backup holds everything that was saved before it started, also while 30 players train and trade
+  - [x] the file can't be read without the key; a damaged one, or one of another realm, is refused
 - [ ] **Task 47: Admins manage the backups (S)** **Verify:** endpoint tests; client tests for the card **Depends on:** 46
   - [ ] the console lists the backups of a realm; admins make one now and delete one; both are in the audit log
   - [ ] others get 403

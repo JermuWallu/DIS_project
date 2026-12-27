@@ -907,6 +907,8 @@ I add this plan as Phase 8 to `tasks/plan.md` and `tasks/todo.md`. The open item
 
 ## Phase 9: Backups, Global Failover and Encryption (approved 2026-12-27)
 
+Source spec: `SPEC.md`
+
 ### Context
 
 Three things from Part 1 are designed but not built. The README lists them as limitations, and the demo notes mention them in the closing section.

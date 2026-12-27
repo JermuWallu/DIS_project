@@ -37,6 +37,7 @@ services:
       context: .
       dockerfile: docker/rust.Dockerfile
     command: ["account-service"]
+    volumes: ["backups-global:/backups"]
     ports: ["8080:8080"]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
@@ -50,3 +51,4 @@ services:
 volumes:
   global-primary:
   global-standby:
+  backups-global:

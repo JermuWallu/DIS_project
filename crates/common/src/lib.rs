@@ -4,6 +4,7 @@
 //! - [`static_data`]: skills, entity templates and zones copied to every realm DB
 //! - [`game`]: XP curve and training rules
 //! - [`db`]: connection pools, sync-standby wait, static-data checksum
+//! - [`backup`]: encrypted backups of a database, and restoring them
 //! - [`password`]: Argon2 password hashing
 //! - [`auth`]: roles, the strictly-higher rule, JWT, email masking, sign-up validation
 //! - [`extract`]: the `AuthUser` axum extractor
@@ -17,6 +18,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod backup;
 pub mod db;
 pub mod error;
 pub mod extract;

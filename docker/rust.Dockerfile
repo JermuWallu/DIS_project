@@ -17,7 +17,9 @@ RUN cargo build --release --target-dir /tmp/target -p account-service -p game-se
 
 FROM debian:trixie-slim
 LABEL project=woah
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+# postgresql-client: pg_dump for the backups, in the same major version as the databases.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl postgresql-client-17 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/ /usr/local/bin/
 COPY topology.toml /app/topology.toml

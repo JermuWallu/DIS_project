@@ -15,11 +15,12 @@
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
 //! - `DELETE /friends/{account}` – ends a friendship, on the global primary
 //!
-//! Background jobs: the leaderboard push ([`leaderboard`]), who is online ([`presence`]) and the
-//! failover monitor ([`failover`]).
+//! Background jobs: the leaderboard push ([`leaderboard`]), who is online ([`presence`]), the failover
+//! monitor ([`failover`]) and the daily backups ([`backup`]).
 //! Each realm's 2D world has its own loop ([`socket`]) that applies the rules in [`tick`]. Positions
 //! travel over UDP ([`udp`]), on the same port number.
 
+pub mod backup;
 pub mod chat;
 pub mod failover;
 pub mod friends;
@@ -88,7 +89,7 @@ async fn health() -> &'static str {
 }
 
 /// Starts the background jobs of a game server: the leaderboard push (Part 1 Table 4), the online
-/// status, and the realm failover monitor (§3.4).
+/// status, the realm failover monitor (§3.4), and the daily backups (§4.1).
 ///
 /// **Inputs:** `state`. **Output:** none; jobs run as tokio tasks (skipped when
 /// `opts.background_jobs` is false, as in tests).
@@ -97,5 +98,6 @@ pub fn spawn_background_jobs(state: &AppState) {
         tokio::spawn(leaderboard::run(state.clone()));
         tokio::spawn(presence::run(state.clone()));
         tokio::spawn(failover::run(state.clone()));
+        tokio::spawn(backup::run(state.clone()));
     }
 }

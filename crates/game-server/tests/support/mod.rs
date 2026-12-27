@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::api::{ChatMessage, ClusterGroup};
 use common::auth::{Claims, JwtKeys, Role};
+use common::backup::Vault;
 use common::db::connect;
 use common::map::town;
 use common::packet::Picture;
@@ -40,14 +41,19 @@ pub struct Harness {
 ///
 /// **Inputs:** `region` – `eu` or `na`. **Output:** a [`Harness`].
 pub async fn start(region: &str) -> Harness {
-    start_with(
-        region,
-        Options {
-            background_jobs: false,
-            ..Options::default()
-        },
-    )
-    .await
+    start_with(region, test_options()).await
+}
+
+/// Server options for a test: no background jobs, and a folder of its own for backups.
+///
+/// **Inputs:** none. **Output:** the options.
+pub fn test_options() -> Options {
+    let dir = std::env::temp_dir().join(unique("woah-backups-", 40));
+    Options {
+        background_jobs: false,
+        vault: Vault::new(dir, "test", 3),
+        ..Options::default()
+    }
 }
 
 /// Starts the game server of a region with explicit options.

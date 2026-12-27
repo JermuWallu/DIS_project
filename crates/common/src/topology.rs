@@ -129,30 +129,41 @@ impl Network {
 }
 
 impl Node {
+    /// Where the node can be reached.
+    ///
+    /// **Inputs:** `net` – how to reach it. **Output:** host and port.
+    pub fn address<'a>(&'a self, net: &'a Network) -> (&'a str, u16) {
+        match net {
+            Network::Docker => (&self.service, 5432),
+            Network::Host(h) => (h, self.port),
+            Network::Sites { here, hosts } => match hosts.get(&self.site) {
+                Some(h) if self.site != *here => (h, self.port),
+                _ => (&self.service, 5432),
+            },
+        }
+    }
+
     /// Builds a PostgreSQL connection URL for this node.
     ///
     /// **Inputs:** `net` – how to reach the node; `password` – password of the `postgres` user.
     /// **Output:** a URL like `postgres://postgres:pw@localhost:5511/silverpine`.
     pub fn url(&self, net: &Network, password: &str) -> String {
-        let (host, port) = match net {
-            Network::Docker => (self.service.as_str(), 5432),
-            Network::Host(h) => (h.as_str(), self.port),
-            Network::Sites { here, hosts } => match hosts.get(&self.site) {
-                Some(h) if self.site != *here => (h.as_str(), self.port),
-                _ => (self.service.as_str(), 5432),
-            },
-        };
+        let (host, port) = self.address(net);
         format!("postgres://postgres:{password}@{host}:{port}/{}", self.db)
     }
 
-    /// Builds the URL using [`Network::from_env`] and the `POSTGRES_PASSWORD` env var
-    /// (default `woah_dev`, the documented dev password).
+    /// Builds the URL using [`Network::from_env`] and [`password_from_env`].
     ///
     /// **Inputs:** none besides the environment. **Output:** the connection URL.
     pub fn url_from_env(&self) -> String {
-        let password = std::env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "woah_dev".into());
-        self.url(&Network::from_env(), &password)
+        self.url(&Network::from_env(), &password_from_env())
     }
+}
+
+/// The password of the `postgres` user, from `POSTGRES_PASSWORD` (default `woah_dev`, the documented
+/// dev password). **Inputs:** the environment. **Output:** the password.
+pub fn password_from_env() -> String {
+    std::env::var("POSTGRES_PASSWORD").unwrap_or_else(|_| "woah_dev".into())
 }
 
 /// Errors from loading the topology.
