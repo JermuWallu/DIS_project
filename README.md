@@ -122,10 +122,70 @@ Run `scripts/deploy.sh` without `--seed` to redeploy and keep the data. The data
 | `crates/account-service` | sign-up, login, staff actions, account deletion with two-phase commit |
 | `crates/game-server` | characters, the 2D world (`tick.rs` rules, `socket.rs` connections, `saves.rs` reports to admins), training, trading, chat, leaderboard push, world editor, failover |
 | `crates/client` | the desktop client |
-| `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check`, `crowd` |
+| `crates/tools` | `patch_static`, `seed`, `demo_trades`, `orphan_check`, `crowd`, `traffic` |
 | `scripts/` | tests, failover demo and deployment |
 
 Every function has a comment that describes its inputs and outputs; `scripts/check_docs.sh` checks that none is missing.
+
+## Network traffic during play
+
+The feedback on Part 1 pointed out that the design document doesn't say how data is updated and queried during play, or how the constant traffic between clients and servers is kept small. This chapter describes how the prototype does it, what it costs, and what isn't solved.
+
+### What each action does
+
+A client never talks to a database. It sends inputs to the game server, which keeps the town in memory and uses the databases only for what must last.
+
+| Action | Client sends | Database work | Who is told |
+|---|---|---|---|
+| Walk | one message when a key goes down, one when it is released | none at that moment; every 10 s one statement saves the positions of all who moved | everybody in the realm |
+| Train | one message to start, one to stop | one transaction every 2 s | XP and gold: only the player |
+| Trade | one message | one transaction that locks both characters | both players |
+| Chat | one message | a check for a mute, one insert | everybody in the realm |
+| Click a player | one message | one lookup | only who clicked |
+| Talk to an NPC | one message | none | only the player |
+| Stand still | nothing | none | nobody |
+
+In the background, the game server checks every player's account every 5 s on the profile replica in its own region, reads the entities of each realm every 5 s, and sends the leaderboard totals to the global database every minute.
+
+### How the traffic is kept small
+
+- **Inputs, not positions.** A client sends about 30 bytes when a walking key changes and nothing while it is held. More than 100 messages a second, or one over 4 kB, ends the connection.
+- **One update for everything.** All changes of a 200 ms tick go out in one message, at most 5 a second. If nothing has changed, nothing is sent. The client draws the steps in between by itself.
+- **Fixed data is in the client.** The map, the pictures and the skills are never sent. What stands in the town is sent once on entering, and again only when an admin changes it.
+- **Only to those who need it.** Results of training, trades and lookups go to the players concerned. The state of the databases goes only to admins, and isn't even read while none is in the town.
+- **One open connection.** A WebSocket per player replaces repeated requests. A client that reads too slowly is disconnected, so it can't hold up the others.
+- **Memory first, database second.** The town never waits for a database. In one minute with 31 players, about 2,000 steps and turns caused 6 database writes. XP and gold must not be lost, so they are committed one by one, about 10 transactions a second.
+
+### Measurements
+
+`traffic` joins a town as an ordinary player, stands still and counts what arrives:
+
+```bash
+scripts/crowd.sh silverpine --count 30
+cargo run -p tools --bin traffic -- silverpine
+```
+
+| Players in the town | Updates per second | To each player | From the server in total | To each player, if only changed players were sent |
+|---|---|---|---|---|
+| 1, standing still | 0 | 0 | 0 | 0 |
+| 11 | 4.6 | 4.3 kB/s | 47 kB/s | 1.0 kB/s |
+| 31 | 5.0 | 13.0 kB/s | 402 kB/s | 2.9 kB/s |
+| 61 | 5.0 | 25.4 kB/s | 1,551 kB/s | 5.5 kB/s |
+
+Measured for 60 s each on one computer, without the headers of WebSocket, TCP and IP. Entering costs another 3 to 8 kB, once.
+
+### What isn't solved
+
+- **Every update lists every player of the realm,** also those who stand still or are out of sight. So the server's traffic grows with the square of the number of players: 61 instead of 31 cost almost four times as much. That is fine for this town. A realm with 1,000 players in one place would need about 420 kB/s per player and 420 MB/s from the server (calculated from the 84 bytes per player and update above, not measured).
+- **The messages are uncompressed JSON.** Each player takes about 84 bytes per update, including the name every time. The position, direction and an id would fit in about 10.
+- **Players wait for the server to see their own steps.** On the local network a key press shows after about 114 ms (median). From another continent the round trip comes on top.
+
+The next steps, those with the most effect first:
+
+1. **Send only what has changed,** and the full list on entering. In the measurement with 31 players only 21 % of the entries had changed since the update before, which would save 78 % of the traffic. When everybody walks around and nobody trains, half of them change and it saves 47 %.
+2. **Send only what is near.** The window shows about 19 of the town's 40 columns. The traffic would then depend on how crowded a place is and no longer on the size of the realm.
+3. **A binary format** with short ids, and names only once.
+4. **Show the player's own steps at once** and correct them if the server disagrees.
 
 ## From Part 1 to the code
 
@@ -151,6 +211,7 @@ Every function has a comment that describes its inputs and outputs; `scripts/che
 | §4.1: password hashes, masked emails, audit log | `common/src/password.rs`, `auth.rs`, both `moderation.rs` | `account-service/tests/moderation.rs` |
 | §4.3: locking order, deadlock detection and retry, timeouts | `game-server/src/play.rs`, `tools/src/bin/demo_trades.rs` | `game-server/tests/play.rs` |
 | §4.3: two-phase commit | `account-service/src/delete.rs` | `account-service/tests/admin.rs` |
+| Feedback on Part 1: traffic during play | `common/src/world_msg.rs`, `game-server/src/tick.rs`, `socket.rs` | `tools/src/traffic.rs`, `tools/tests/crowd.rs` |
 
 ### See it happen
 
@@ -158,6 +219,7 @@ Every function has a comment that describes its inputs and outputs; `scripts/che
 cargo run -p tools --bin demo_trades -- --ordered      # fixed lock order: no deadlocks
 cargo run -p tools --bin demo_trades -- --unordered    # deadlocks, detected and retried
 cargo run -p tools --bin orphan_check                  # characters without an account
+cargo run -p tools --bin traffic -- silverpine         # what the game server sends to one player
 scripts/fail_realm.sh silverpine                       # crash a primary; the standby takes over
 scripts/reset_realm.sh silverpine                      # rebuild the cluster, keeping its data; no saves until it is done
 docker compose stop silverpine-standby                 # commits wait for the synchronous standby…
@@ -194,6 +256,7 @@ scripts/test_all.sh          # everything; needs the running stack
 - **Failover is decided by the realm's game server alone.** If only the network between them breaks, it could promote the standby while the old primary still runs. A real deployment would use a quorum.
 - **After a failover** the realm runs without a synchronous standby, and its asynchronous replica stops updating, until `reset_realm.sh` has rebuilt the cluster. Until then a second crash could lose data, and moderators see old data for that realm.
 - **Deleting an account needs every realm database and its synchronous standby.** If one is down, the deletion is refused and nothing changes.
+- **Every player gets the whole list of players** in each update, which is fine for dozens of players but not for a full realm. See [Network traffic during play](#network-traffic-during-play).
 - **Positions are saved every 10 s** and when a player leaves, so a crash of the game server can move players back a few steps. XP, gold and chat are saved one by one.
 - **A save that is interrupted by a crash** is reported as failed even if the standby had already received it. It is never applied twice.
 - **`orphan_check` is started by hand** or from cron; Part 1 describes a regular background job.

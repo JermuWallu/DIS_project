@@ -167,12 +167,16 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] logging in works without the global standby and doesn't tell which emails exist; trades refuse negative amounts; a failover that is only half done is tried again
   - [x] tests for the five behaviours whose breaking no test noticed; `cargo audit`: no known vulnerabilities in 596 packages (5 no longer maintained, 1 withdrawn version)
   - [ ] on the VMs: needs `scripts/deploy.sh` (no database change)
+- [x] **Task 32: Network traffic, documented and measured (S)** (asked for on 27 Dec, after the feedback on Part 1) **Verify:** unit tests of `tools/src/traffic.rs`, `tools/tests/crowd.rs`
+  - [x] `traffic` shows what the game server sends to one player; its numbers agree with the kernel's byte counter
+  - [x] a chapter in the README and a section in `docs/demo_script.md`: what happens now, what it costs, what isn't solved
+  - [x] found and fixed: the crowd stopped for good when all of its players happened to stand still in the same tick
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 
 ## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [x] `docs/demo_script.md` (planned 9 min 30 s with the world editor; every terminal command tried on the VMs on 26 Dec)
+  - [x] `docs/demo_script.md` (planned 9 min 10 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
   - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle

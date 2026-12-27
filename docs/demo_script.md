@@ -1,6 +1,6 @@
 # Demo notes (video of at most 10 minutes)
 
-Features in recording order. **Do** is what to click or run, **Point** is what to mention.
+Features in recording order. **Do** is what to click or run, **Point** is what to mention. The times are for the finished video (9 min 10 s): cut or speed up the waiting in 5, 10 and 11.
 
 ## Before recording
 
@@ -10,6 +10,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - Open two clients: `cargo run -p client -- --account-url http://192.168.1.61:8080`
 - Try the window size: standing at the campfire on the square, all three pedestals should be visible
 - Open a terminal in the repository, large font, `deploy.env` not visible
+- Build the measuring tool, so that it starts at once: `cargo build -p tools`. It logs in as Aria, so don't play Aria meanwhile
 - Every password is `woah-demo`; pick the email from the arrow beside the email field
 
 | Login | Role |
@@ -19,7 +20,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 | `eira@woah.test` | moderator |
 | `rowan@woah.test` | admin |
 
-## 1. Architecture (~45 s)
+## 1. Architecture (~60 s)
 
 - **Do:** show the architecture part of `README.md`
 - **Do:** `scripts/remote.sh global check_replication.sh`
@@ -33,14 +34,14 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** email and password hash stay in the global database
 - **Point:** regions only get the public profile (vertical fragment)
 
-## 3. Realms and characters (~35 s)
+## 3. Realms and characters (~30 s)
 
 - **Do:** create `Demo Hero` on Silverpine (Europe)
 - **Do:** switch to Stonebrook (North America): no character there, create one
 - **Point:** characters are split by realm (horizontal fragments)
 - **Point:** the panel labels show which database answered
 
-## 4. The town (~80 s)
+## 4. The town (~70 s)
 
 - **Do:** Demo Hero enters Silverpine: walk with WASD, walk into a tree, press E at the campfire
 - **Do:** walk up to a soldier north of the square, press E: he answers, only you hear it
@@ -51,13 +52,24 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** 30 transactions change the same row at once, and each one counts exactly once
 - **Point:** the popup shows only name, guild and level: Part 1 allows limited info
 
-## 5. Deadlock handling (~30 s)
+## 5. Network traffic (~50 s)
+
+- **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 10 --account-url http://192.168.1.61:8080`
+- **Do:** show *Network traffic during play* in `README.md`: the first table while the command runs, then *What isn't solved*
+- **Point:** this answers the feedback on Part 1: how data is updated and queried during play, and how the traffic is kept small
+- **Point:** small already: clients send about 30 bytes per key change; one update for all changes, at most 5 a second, and none when nothing changes; map and pictures are in the client
+- **Point:** walking doesn't touch a database; positions are saved every 10 s, XP and gold at once
+- **Point:** with 31 players each one receives about 13 kB/s, and the server sends about 400 kB/s
+- **Point:** not solved: every update lists every player, so twice the players cost four times the traffic; only about a fifth of the entries has changed
+- **Point:** next steps: send only changes, then only what is near, then a binary format
+
+## 6. Deadlock handling (~40 s)
 
 - **Do:** `scripts/remote.sh eu compose run --rm --no-deps -T game-server-eu demo_trades --unordered --trades 50`
 - **Point:** normal trades lock characters in a fixed order; this run turns that off
 - **Point:** PostgreSQL detects the deadlocks, the service retries, total gold is unchanged
 
-## 6. Moderator tools (~50 s)
+## 7. Moderator tools (~35 s)
 
 - **Do:** sign in as Eira, *Moderator console*, search for `Demo Hero` (the character; the nickname `DemoHero` works too)
 - **Do:** write a reason and mute; then try to chat as Demo Hero: refused at once
@@ -66,14 +78,14 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Instead of searching:** enter Silverpine as Eira, click the player, *Moderator page*; only staff see the account there
 - **Point:** characters, activity and chat are read from the async replica, so the game isn't slowed down
 
-## 7. World editor (~30 s)
+## 8. World editor (~30 s)
 
 - **Do:** sign in as Rowan, *World editor*: click a free tile near Demo Hero, place a *Forest Wolf*, drag it somewhere else
 - **Do:** show the other client: the wolf stands there, and nobody can walk through it
 - **Point:** Part 1 Fig 4: an admin changes the realm's database, and every player of the realm sees it
 - **Point:** the database allows one entity per tile; every change is in the audit log
 
-## 8. The databases in the town (~70 s)
+## 9. The databases in the town (~50 s)
 
 - **Do:** as Rowan, enter Silverpine, train at the campfire; press C twice
 - **Do:** `scripts/remote.sh eu compose stop silverpine-standby`: saves circle the primary
@@ -82,7 +94,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** gold = saved on primary and standby, blue = has reached the async replica; the times shown are real, only the flight is slowed down
 - **Point:** synchronous replication: without the standby nothing counts as saved
 
-## 9. Database failover (~80 s)
+## 10. Database failover (~60 s)
 
 - **Do:** stay in the town as Rowan and keep training: `scripts/remote.sh eu fail_realm.sh silverpine`
 - **Do:** wait for the standby's crystal to turn into the primary (~5 s); training goes on by itself, now "primary only"
@@ -91,7 +103,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** the synchronous standby had every committed change, so no XP or gold is lost, and the wolf from the world editor is still there
 - **Point:** the replica is out of date until the realm is rebuilt
 
-## 10. NA region off, and account deletion (~95 s)
+## 11. NA region off, and account deletion (~65 s)
 
 - **Do:** `ssh r710 qm shutdown 203` (~20 s), then look at the town: Europe still plays
 - **Do:** *Moderator console*, delete `DemoHero`: refused after a few seconds
@@ -100,14 +112,14 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** deletion uses two-phase commit, so every database deletes or none does
 - **Point:** no character is left without an account
 
-## 11. Closing (~20 s)
+## 12. Closing (~25 s)
 
 - **Do:** show the limitations in `README.md`
 - **Point:** designed but not built: encryption, backups, automatic failover of the global database
 
 ## If something goes wrong
 
-- Running late: skip the `\dt` command (2) and stopping the standby (8)
+- Running late: skip the `\dt` command (2) and stopping the standby (9)
 - Time left: in the *World editor*, give a soldier a name and the role *Towner*, then talk to him again
 - The crowd is gone or stuck: `scripts/remote.sh global crowd.sh silverpine --count 30`
 - Silverpine doesn't recover: `scripts/remote.sh eu reset_realm.sh silverpine`

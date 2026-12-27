@@ -110,7 +110,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 - **Language:** Rust stable (cargo 1.100+), as one Cargo workspace.
 - **Services:** `tokio`, `axum`, `sqlx` (Postgres, **runtime** queries only, with no compile-time `query!` macros), `serde`, `jsonwebtoken` (HS256), `argon2`, `tracing`.
 - **Client:** `eframe`/`egui`. `reqwest` (blocking) runs on a worker thread and sends results to the UI over `std::sync::mpsc`.
-- **World connection:** WebSockets, with axum's `ws` feature on the server and `tungstenite` in the client and the crowd tool (Decision 10).
+- **World connection:** WebSockets, with axum's `ws` feature on the server and `tungstenite` in the client and the tools `crowd` and `traffic` (Decision 10).
 - **Tools:** `clap`, plus `fake` and `rand` with a fixed seed.
 - **Errors:** `thiserror` in libraries and services, `anyhow` in binaries and tools.
 - **Containers:** Docker Compose. One multi-stage Rust image (`rust:1` → `debian:trixie-slim`), with the binary chosen by `command`.
@@ -139,6 +139,7 @@ cargo run -p tools --bin seed -- --reset    # deterministic mock data
 cargo run -p tools --bin demo_trades -- --ordered|--unordered --trades 200
 cargo run -p tools --bin orphan_check       # §4.1 cross-DB account_id check
 scripts/crowd.sh silverpine --count 30      # 30 players that walk, train and trade; `stop` ends it
+cargo run -p tools --bin traffic -- silverpine   # what the game server sends to one player (Decision 12)
 
 # Demo
 cargo run -p client -- --account-url http://localhost:8080
@@ -162,7 +163,7 @@ crates/game-server/        regional layer, --region eu|na: realms, characters, f
                            talk to NPCs);
                            background tasks: world loop per realm, leaderboard push, failover monitor
 crates/client/             eframe/egui: Login (with sign-up form and a list of used emails), RealmSelect, town, Moderator, Admin screens
-crates/tools/              bins: patch_static, seed, demo_trades, orphan_check, crowd
+crates/tools/              bins: patch_static, seed, demo_trades, orphan_check, crowd, traffic
 crates/*/tests/            integration tests (#[ignore], need the running stack)
 sql/global.sql             global primary schema (account_login + profile tables + audit_log)
 sql/global_profile.sql     subscriber schema: published profile tables only
@@ -296,7 +297,7 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 9. **M4/M5:** every function in `crates/` and every script has an inputs/outputs comment, and clippy is clean. The README lists every library used and references any complete function adapted from elsewhere.
 10. **Realm chat:** a message posted on Silverpine shows up in a second client on Silverpine within ~1 s and never on Ironhollow; chat works again after a Silverpine failover; a moderator sees the message from the async replica.
 11. **Scalability:** stopping `game-server-na`, or shutting down the whole `woah-na` VM, doesn't affect EU play or login; NA comes back when it's started again, and its profile replica catches up.
-12. **Docs:** the README has setup, demo logins, an architecture → containers map, a Part 1 traceability table (section → file/test), limitations and library references. `docs/demo_script.md` exists and fits in 10 minutes.
+12. **Docs:** the README has setup, demo logins, an architecture → containers map, a Part 1 traceability table (section → file/test), a chapter on the network traffic during play with measurements, limitations and library references. `docs/demo_script.md` exists and fits in 10 minutes.
 13. **2D town:**
     - Two players in one realm see each other walk; other realms don't. A blocked tile, training on the wrong tile and somebody else's character are refused.
     - With 30 players and all of them trading with one player at once, every trade is applied exactly once, the total gold is unchanged, and ticks stay at 200 ms.
@@ -357,3 +358,7 @@ None.
     - **NPC roles:** *greeter* (the default) greets the player by name; *towner* and *soldier* say a random line from their own list. E talks to the NPC in front. The answer is a speech bubble and a line in the player's own chat panel; it is neither sent to others nor stored.
     - **For admins:** the world editor is a map of the realm's town: click to place, change or delete, drag to move. An NPC's name and role and a monster's name and level can be changed. Every change is written to the realm primary with an audit row; the game server then reads the entities again and sends them to everybody in the realm.
     - **Mock data:** 26 entities per realm instead of 150, because each needs a tile.
+12. **Network traffic is documented and measured, not redesigned.** The feedback on Part 1 asked how data is updated and queried during play and how the traffic between clients and servers is kept small.
+    - The README has a chapter on it, and the demo a section: what each action sends and stores, what keeps the traffic small, measurements, and what isn't solved.
+    - **`traffic`** makes the measurements repeatable. It joins a town as an ordinary player and counts the messages by type and size, and how many of the player entries had changed.
+    - **Known limit:** every update lists every player of the realm, so the server's traffic grows with the square of the number of players. Sending only changes, and only what is near, is left for later.
