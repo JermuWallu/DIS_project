@@ -292,9 +292,10 @@ Details: `tasks/plan.md`, Phase 9.
   - [x] `scripts/test_all.sh` passes (it resets the data on this PC)
   - [x] real clients off-screen: back up, change gold and a guild, restore; players see the warning, land at the realm selection and enter again
   - [x] docs: SPEC, README (backups, traceability, limitations), and an optional part in the demo notes
-- [ ] **Task 50: Merge, push, VMs: backups (S)** **Depends on:** K
-  - [ ] as described under *Each update of the VMs*
-  - [ ] tested there: back up and restore Silverpine while North America plays on
+- [x] **Task 50: Merge, push, VMs: backups (S)** **Depends on:** K
+  - [x] as described under *Each update of the VMs*
+  - [x] tested there: back up and restore Silverpine while North America plays on
+  - Result on 27 Dec: the update kept all rows. With 30 players in Silverpine a restore took under a second after the warning, and they came back by themselves. Ironhollow was rebuilt from a backup after all three of its databases had been deleted; every row was the same
 
 **Part 2: Global failover**
 
