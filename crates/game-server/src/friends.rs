@@ -16,7 +16,8 @@ use common::game::{ANSWER_WITHIN, DENIED_FOR};
 use common::world_msg::{Bond, ServerMsg};
 use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
-use crate::socket::{Event, Visitor, explain};
+use crate::jobs::report;
+use crate::socket::Visitor;
 use crate::state::{AppState, RealmHandle};
 
 /// Answers may take this much longer than the popup is shown, for the way back and forth.
@@ -221,23 +222,6 @@ pub(crate) async fn who_is(realm: &RealmHandle, id: i64) -> Result<Visitor, AppE
 fn news(text: String) -> ServerMsg {
     let bond = Bond::Friend;
     ServerMsg::Social { bond, text }
-}
-
-/// Sends the outcome of a job to the players.
-///
-/// **Inputs:** `realm`; `by` – who started it; `done` – the messages by character, or why it was
-/// refused. **Output:** none.
-pub(crate) async fn report(
-    realm: &RealmHandle,
-    by: i64,
-    done: Result<Vec<(i64, ServerMsg)>, AppError>,
-) {
-    let refused = |e| vec![(by, ServerMsg::Notice { text: explain(&e) })];
-    let event = Event::Done {
-        replies: done.unwrap_or_else(refused),
-        input: None,
-    };
-    realm.world.post(event).await;
 }
 
 /// Stores a friend request between two characters' accounts and shows it to the other player.

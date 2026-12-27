@@ -19,6 +19,7 @@
 pub mod chat;
 pub mod failover;
 pub mod friends;
+mod jobs;
 pub mod leaderboard;
 pub mod moderation;
 pub mod play;

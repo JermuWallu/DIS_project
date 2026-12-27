@@ -28,17 +28,14 @@ use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
-use common::world_msg::{Bond, ClientMsg, Progress, SaveKind, ServerMsg, TICK_MS};
+use common::world_msg::{Bond, ClientMsg, ServerMsg, TICK_MS};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
-use crate::chat::store_chat;
 use crate::failover::realm_group;
-use crate::friends::{are_friends, run_answer, run_ask};
-use crate::moderation::character_owner;
-use crate::play::{Trade, TradeMode, trade_with_retry, train};
-use crate::realms::{load_characters, public_character};
-use crate::saves::Save;
+use crate::friends::{run_answer, run_ask};
+use crate::jobs::{explain, run_chat, run_inspect, run_trade, run_training};
+use crate::realms::load_characters;
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
 use crate::udp::Route;
@@ -434,143 +431,6 @@ fn tell(conns: &mut HashMap<i64, Conn>, to: Option<i64>, msg: &ServerMsg) {
 fn tell_admins(conns: &mut HashMap<i64, Conn>, msg: &ServerMsg) {
     let msg = Outgoing::new(msg);
     conns.retain(|_, c| c.role != Role::Admin || c.queue(msg.clone()));
-}
-
-/// What a player is told when a job fails: rule violations as they are, database trouble in
-/// general terms.
-///
-/// **Inputs:** `e`. **Output:** the text.
-pub(crate) fn explain(e: &AppError) -> String {
-    if e.status().is_client_error() {
-        return e.to_string();
-    }
-    tracing::warn!(error = %e, "world job failed");
-    "the database is unavailable right now".to_string()
-}
-
-/// Commits a training session on the realm primary and reports back to the loop.
-///
-/// **Inputs:** `realm`, `character_id`, `skill_id`. **Output:** none.
-async fn run_training(realm: Arc<RealmHandle>, character_id: i64, skill_id: i16) {
-    let mut save = Save::start(&realm, character_id, SaveKind::Training).await;
-    let primary = realm.primary();
-    let trained = train(&primary.pool, character_id, skill_id).await;
-    save.end(&primary.name, trained.is_ok()).await;
-    let (replies, result) = match trained {
-        Ok((character, gained_xp)) => {
-            let reply = ServerMsg::Trained {
-                gained_xp,
-                progress: Progress::of(&character, skill_id),
-                source: primary.name,
-            };
-            (vec![(character_id, reply)], Ok(()))
-        }
-        Err(e) => (Vec::new(), Err(explain(&e))),
-    };
-    let done = Event::Done {
-        replies,
-        input: Some(Input::Trained(character_id, result)),
-    };
-    realm.world.post(done).await;
-    save.follow().await;
-}
-
-/// Moves gold between two players (ordered locks and retries, Part 1 §4.3) and tells both.
-///
-/// **Inputs:** `realm`; `from`, `to` – characters in the world; `amount` – more than 0.
-/// **Output:** none.
-async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
-    let mut save = Save::start(&realm, from, SaveKind::Trade).await;
-    let primary = realm.primary();
-    let trade = Trade {
-        // The connection already proved that `from` belongs to the player.
-        owner: None,
-        from,
-        to,
-        amount,
-    };
-    let (result, _) = trade_with_retry(&primary.pool, trade, TradeMode::game()).await;
-    save.end(&primary.name, result.is_ok()).await;
-    let replies = match result {
-        Ok(r) => [(from, r.from_gold), (to, r.to_gold)]
-            .map(|(id, gold)| {
-                let msg = ServerMsg::Traded {
-                    from,
-                    to,
-                    amount,
-                    gold,
-                    attempts: r.attempts,
-                    source: primary.name.clone(),
-                };
-                (id, msg)
-            })
-            .into(),
-        Err(e) => vec![(from, ServerMsg::Notice { text: explain(&e) })],
-    };
-    let done = Event::Done {
-        replies,
-        input: None,
-    };
-    realm.world.post(done).await;
-    save.follow().await;
-}
-
-/// Reads another player's public details, for staff also the account, and sends them.
-///
-/// **Inputs:** `st`, `realm`; `staff` – whether a staff member asks; `by` – who asks; `id` – whom
-/// about. **Output:** none.
-async fn run_inspect(st: AppState, realm: Arc<RealmHandle>, staff: bool, by: i64, id: i64) {
-    let primary = realm.primary();
-    let profiles = &st.profile_replica;
-    let read = async {
-        let character = public_character(&primary.pool, id).await?;
-        let owner = if staff {
-            Some(character_owner(&primary.pool, profiles, id).await?)
-        } else {
-            None
-        };
-        let friend = match (realm.world.visitor(by), realm.world.visitor(id)) {
-            // Without the replica the popup still works; asking a friend again is refused later.
-            (Some(a), Some(b)) => are_friends(profiles, a.account_id, b.account_id)
-                .await
-                .unwrap_or(false),
-            _ => false,
-        };
-        Ok::<_, AppError>((character, owner, friend))
-    };
-    let msg = match read.await {
-        Ok((character, owner, friend)) => ServerMsg::Inspected {
-            character,
-            source: primary.name,
-            owner,
-            friend,
-        },
-        Err(e) => ServerMsg::Notice { text: explain(&e) },
-    };
-    let done = Event::Done {
-        replies: vec![(by, msg)],
-        input: None,
-    };
-    realm.world.post(done).await;
-}
-
-/// Stores a chat message on the realm primary and reports back to the loop.
-///
-/// **Inputs:** `realm`; `character_id` – the speaker; `body`. **Output:** none.
-async fn run_chat(realm: Arc<RealmHandle>, character_id: i64, body: String) {
-    let mut save = Save::start(&realm, character_id, SaveKind::Chat).await;
-    let primary = realm.primary();
-    let stored = store_chat(&primary.pool, character_id, &body).await;
-    save.end(&primary.name, stored.is_ok()).await;
-    let done = Event::Done {
-        replies: Vec::new(),
-        input: Some(Input::ChatStored(
-            character_id,
-            stored.map_err(|e| explain(&e)),
-        )),
-    };
-    realm.world.post(done).await;
-    save.follow().await;
 }
 
 /// Handles the connection side of an event.
