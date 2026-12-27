@@ -312,13 +312,14 @@ Details: `tasks/plan.md`, Phase 9.
   - [x] the services and both regional copies switch back by themselves, and the copies are complete
   - [x] the whole cycle works a second time; if a step fails, the data is still in the kept file
   - [x] `reset_global.sh <backup>` builds it from a backup. Characters whose account is missing after that are removed with `orphan_check --delete`; without that option it only shows them, as today
-- [ ] **Checkpoint L: the global database survives a crash**
-  - [ ] `scripts/test_all.sh` passes
-  - [ ] real clients off-screen: kill the global primary while somebody plays and somebody else logs in; rebuild it; kill it again
-  - [ ] docs: SPEC, README, and an optional part in the demo notes
-- [ ] **Task 54: Merge, push, VMs: global failover (S)** **Depends on:** L
-  - [ ] as described under *Each update of the VMs*
-  - [ ] tested there: the crash and the rebuild, with friends across both regions, and North America off and on
+- [x] **Checkpoint L: the global database survives a crash**
+  - [x] `scripts/test_all.sh` passes
+  - [x] real clients off-screen: kill the global primary while somebody plays and somebody else logs in; rebuild it; kill it again
+  - [x] docs: SPEC, README, and an optional part in the demo notes
+- [x] **Task 54: Merge, push, VMs: global failover (S)** **Depends on:** L
+  - [x] as described under *Each update of the VMs*
+  - [x] tested there: the crash and the rebuild, twice, with both regions following
+  - Result on 27 Dec: the promoted standby was in charge about 5 s after the crash, and both regions followed at once and without a new copy. A login was refused during the crash and worked right after it, while Rowan went on training. An account was deleted while the standby was in charge; 0 orphans. The rebuild took 21 s. Switching North America off was not repeated here; it was tested in Phase 8
 
 **Part 3: Encryption**
 
