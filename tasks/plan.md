@@ -381,3 +381,123 @@ Work happens on a branch `world-2d`. Each task is one commit, test first, with c
 
 - Per task: the tests listed. At the checkpoints: the full suite in parallel parts, failover test last.
 - End to end, locally and then on the VMs: start the crowd → walk → blocked tile → train → chat → inspect → "give me money" → show the admin layer as Rowan → kill the Silverpine primary → training continues, total gold unchanged → NA off while Europe plays → delete account → `orphan_check` reports 0.
+
+## Phase 6: People and Monsters in the Town (approved 2026-12-27)
+
+### Context
+
+The world editor changes rows nobody can see: 450 mock entities in made-up zones. Part 1 promises more. Its Table 1 lets admins "spawn, edit and delete world entities", and the Figure 4 mock-up has coordinates and a map preview. This phase puts entities on the real town map: players walk around them and talk to NPCs, and admins place and edit them on a map.
+
+**Deadline:** today, Sun 27 Dec, 23:55, including the video. Work happens on a new branch, `world-entities`, on top of `mod-console`. If this phase isn't finished in time, `mod-console` is complete and can be submitted without it.
+
+**Out of scope:** editing tiles, combat, moving NPCs, looting chests or resources, custom texts per NPC.
+
+### What it will do
+
+| Kind | In the town | Interaction |
+|---|---|---|
+| **NPC** | person with a name tag | press **E** facing them: a speech bubble over the NPC, and the same line in *your* chat panel. Nobody else sees it and it isn't stored |
+| **Monster** | sprite with name, level and health bar | none yet. The bar is always full, because nothing can hurt them |
+| **Resource, object** | sprite | none |
+
+All of them block the way. Players still walk through each other.
+
+**NPC roles** decide what an NPC says:
+- **Greeter** (default): "Hello, Aria! I'm Elder Maren. Welcome to Silverpine."
+- **Towner:** random lines such as "Fish is dear again this week."
+- **Soldier:** random lines such as "Move along. Nothing to see at the gate."
+
+**Admin editor:** the whole town on one map. Click a free tile to place something, click an entity to select it, drag it to move it. Beside the map you change its name, an NPC's role or a monster's level, or delete it. Players in the town see it within a second.
+
+### Choices I made, please check
+
+1. **Zones go away.** Coordinates replace them; both are in the Figure 4 mock-up. The SPEC will say that each realm's town is one zone.
+2. **The 450 old entities are deleted and replaced by about 25 per realm.** They have no coordinates, and 150 would fill the town. The success criterion "≥ 400 world entities" becomes "≥ 60, all on free tiles".
+   - **Still within Moodle's requirement** ("a good amount of (mock-up) data, not just couple of entities"): all databases together go from about 119,600 rows to 119,300 (−0.3 %). The 400 was our own number.
+   - About 40 per realm (120 in total) would also fit, in a busier town. Tell me if you prefer that.
+3. **Talking uses E while facing the NPC**, as in Pokémon, not a mouse click. While you train, E still stops training first.
+4. **An admin can block a path** with entities. The server only refuses tiles that are blocked, taken, a training tile or the spawn.
+
+### How it works
+
+- **Storage:** `world_entity` in each realm database gets `pos_x`, `pos_y`, `name` (empty = the template's name) and `npc_role`, and loses `zone`. The database itself enforces a known role and **one entity per tile**, so two admins can't use the same tile at once. Writes go to the realm primary with an audit row, as today, so they survive a failover.
+- **Live updates:** one task per realm reads the entities after every edit and every 5 s, and hands the full list to the tick loop. This is the pattern of `watch_databases` in `game-server/src/socket.rs`. While no database answers, the town keeps the last list.
+- **Blocking:** `Map` in `common/src/map.rs` learns about obstacles, so `Map::walkable` covers them everywhere at once: walking, entering, and the crowd's route finding.
+- **Texts and roles** are static data in `common/src/static_data.rs`, next to the entity templates. The server picks the line.
+- **Pictures** are drawn in code, as now. NPCs reuse the character sprites; the 5 monsters, 3 resources and 2 objects get new ones.
+
+### Tasks
+
+One commit each, test first, with clippy, fmt, `check_docs.sh` and the full suite passing.
+
+```
+26 place in the database ─► 27 in the town ─┬► 28 talk to NPCs ─┐
+                                            └► 29 map editor ───┴► [G] ─► 30 docs, then VMs if you agree
+```
+
+#### Task 26: Entities have a place, a name and a role (M, many small edits)
+- an admin creates, moves, renames and deletes an entity over the API, and changes an NPC's role or a level; each change is audited
+- refused with a reason: a blocked, training or spawn tile, an occupied tile (409), an unknown role, a role on something that isn't an NPC; moderators and players get 403
+- `patch_static` upgrades an existing database and can be repeated; the seed places about 25 entities per realm and every training tile stays reachable
+- the current editor keeps working, with x and y instead of the zone, until Task 29 replaces it
+- **Verify:** `game-server/tests/admin.rs`, `tools/tests/seed.rs`, a unit test for the seed's places, `scripts/test_schema.sh`
+- **Files:** `sql/realm.sql`, `common/src/static_data.rs`, `common/src/api.rs`, `game-server/src/world.rs`, `tools/src/mockgen.rs`, `bin/seed.rs`, `bin/patch_static.rs`, client `screens/admin.rs`
+- **Depends on:** none
+
+#### Task 27: They stand in the town and block the way (M)
+- everybody in the realm sees the entities; other realms don't; an edit shows within a second
+- walking into one only turns you; you start at the spawn if your saved tile is taken now
+- monsters show name, level and health bar; NPCs show their name
+- the crowd walks around them, and an entity placed before a failover is still there after it
+- **Verify:** tick-rule tests, `game-server/tests/tick_world.rs`, one check in `failover.rs`, crowd test; off-screen pictures of the client
+- **Files:** `common/src/map.rs`, `common/src/world_msg.rs`, `game-server/src/tick.rs`, `socket.rs`, `tools/src/crowd.rs`, client `world_view.rs`, `sprites.rs`
+- **Depends on:** 26
+
+#### Task 28: Talk to NPCs (S)
+- facing an NPC shows "E  Talk to Elder Maren"; E shows the bubble and the line in your own chat panel
+- a second player next to you gets nothing, and `chat_message` has no new row
+- greeters use your name; towners and soldiers say different lines from their own list
+- **Verify:** tick-rule tests; one test with two connected players; client test for the chat panel
+- **Files:** `tick.rs`, `socket.rs`, `world_msg.rs`, client `world_view.rs`, `screens/play.rs`
+- **Depends on:** 27
+
+#### Task 29: The map editor (M)
+- the World editor shows the selected realm's town with its entities; the database status stays below it
+- place, select, drag, edit and delete work, and a refused change puts things back and says why
+- the form shows only what fits: role for NPCs, level for monsters
+- **Verify:** headless UI tests (`client/src/ui_test.rs`): click a free tile, drag an entity, change a role; then try it in the off-screen client with a player in the same town
+- **Files:** client `screens/admin.rs`, `world_view.rs` (its ground drawing becomes shared)
+- **Depends on:** 27
+
+#### Checkpoint G
+- full suite passes, including failover
+- you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him
+
+#### Task 30: Docs, then the VMs (S)
+- SPEC (S4, Decision 10, new success criterion), README and `docs/demo_script.md` match; the demo stays under 10 minutes
+- I ask you before merging to `main`, before pushing, and before updating the VMs
+- on the VMs, only with your yes: `scripts/deploy.sh --seed`, which **resets all data there** and puts the new entities in
+- **Depends on:** 28, 29
+
+### Schedule
+
+About an hour of my work, test runs included.
+
+- **On approval:** I save this plan as Phase 6 in `tasks/plan.md` and `tasks/todo.md` (existing open items stay), then build Tasks 26–29 without stopping in between.
+- **Cut-off 15:00:** what isn't done by then is left out. After Task 28 the town is complete and the old-style editor still works, so Task 29 is the first to cut.
+- **After that:** your rehearsal, the recording and Moodle.
+
+### Risks
+
+| Risk | Impact | What I do |
+|---|---|---|
+| It eats the time for the video | High | separate branch, cut-off at 15:00, and a submittable version already exists |
+| Entities block the crowd or a training tile | Medium | the crowd gets the same obstacles; a test checks that the seeded places leave every training tile reachable |
+| New columns on the VMs go wrong | Medium | the upgrade is tried on this PC's databases first; `--seed` rebuilds the data anyway |
+| Existing tests walk near the spawn | Low | the seed keeps the middle of the square free |
+| Two entity edits at the same moment | Low | the database allows only one entity per tile, tested with two at once |
+
+### Verification
+
+- **Per task:** the tests above. **At Checkpoint G:** the full suite in parallel parts, failover last.
+- **End to end on this PC:** start the crowd → place a Forest Wolf and a Soldier as Rowan → see both appear for Aria → walk into the wolf → talk to the soldier twice → move and rename him → kill Silverpine's primary → both still stand there → delete them.

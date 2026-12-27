@@ -128,6 +128,37 @@ Branch `world-2d`. Details, schedule and cut-offs: `tasks/plan.md`, Phase 5. **C
   - [x] clicking a player opens a popup over them that follows them, and holds still under the mouse
   - [x] moderators and admins see the account's nickname there and a shortcut to its moderator page; players never receive the account
   - [ ] on the VMs: needs `scripts/deploy.sh` (no database change, the data stays)
+
+## Phase 6: People and Monsters in the Town (approved 2026-12-27)
+
+Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
+
+- [ ] **Task 26: Entities have a place, a name and a role (M, many small edits)** **Verify:** `game-server/tests/admin.rs`, `tools/tests/seed.rs`, a unit test for the seed's places, `scripts/test_schema.sh` **Depends on:** none
+  - [ ] an admin creates, moves, renames and deletes an entity over the API, and changes an NPC's role or a level; each change is audited
+  - [ ] refused with a reason: a blocked, training or spawn tile, an occupied tile (409), an unknown role, a role on something that isn't an NPC; moderators and players get 403
+  - [ ] `patch_static` upgrades an existing database and can be repeated; the seed places about 25 entities per realm and every training tile stays reachable
+  - [ ] the current editor keeps working, with x and y instead of the zone, until Task 29 replaces it
+- [ ] **Task 27: They stand in the town and block the way (M)** **Verify:** tick-rule tests, `game-server/tests/tick_world.rs`, one check in `failover.rs`, crowd test; off-screen pictures of the client **Depends on:** 26
+  - [ ] everybody in the realm sees the entities; other realms don't; an edit shows within a second
+  - [ ] walking into one only turns you; you start at the spawn if your saved tile is taken now
+  - [ ] monsters show name, level and health bar; NPCs show their name
+  - [ ] the crowd walks around them, and an entity placed before a failover is still there after it
+- [ ] **Task 28: Talk to NPCs (S)** **Verify:** tick-rule tests; one test with two connected players; client test for the chat panel **Depends on:** 27
+  - [ ] facing an NPC shows "E  Talk to Elder Maren"; E shows the bubble and the line in your own chat panel
+  - [ ] a second player next to you gets nothing, and `chat_message` has no new row
+  - [ ] greeters use your name; towners and soldiers say different lines from their own list
+- [ ] **Task 29: The map editor (M)** **Verify:** headless UI tests (`client/src/ui_test.rs`): click a free tile, drag an entity, change a role; then try it in the off-screen client with a player in the same town **Depends on:** 27
+  - [ ] the World editor shows the selected realm's town with its entities; the database status stays below it
+  - [ ] place, select, drag, edit and delete work, and a refused change puts things back and says why
+  - [ ] the form shows only what fits: role for NPCs, level for monsters
+- [ ] **Checkpoint G**
+  - [ ] full suite passes, including failover
+  - [ ] you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him
+- [ ] **Task 30: Docs, then the VMs (S)** **Depends on:** 28, 29
+  - [ ] SPEC (S4, Decision 10, new success criterion), README and `docs/demo_script.md` match; the demo stays under 10 minutes
+  - [ ] I ask you before merging to `main`, before pushing, and before updating the VMs
+  - [ ] on the VMs, only with your yes: `scripts/deploy.sh --seed`, which **resets all data there** and puts the new entities in
+
 - [ ] **Checkpoint F: ready to record**
   - [ ] one timed rehearsal on the VMs, then Task 12 (video) and Checkpoint D (submit)
 
