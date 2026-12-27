@@ -159,6 +159,7 @@ async fn failover_keeps_the_realm_playable() {
     let iron = h.character("ironhollow", &token).await;
     let c = h.character("silverpine", &token).await;
     let d = h.character("silverpine", &token).await;
+    let guest = h.character("silverpine", &token).await;
     let handle = h.state.realm("silverpine").unwrap();
     // More trainees, with the number of sessions each was shown as done.
     let mut crowd = Vec::new();
@@ -249,7 +250,7 @@ async fn failover_keeps_the_realm_playable() {
         assert_eq!(list["source"], "silverpine-standby");
         let rows = list["data"].as_array().unwrap();
         assert!(rows.iter().any(|e| e["entity_id"] == wolf), "round {round}");
-        let visitor = h.enter("silverpine", &token, b);
+        let visitor = h.enter("silverpine", &token, guest);
         visitor.wait_entities(|all| all.iter().any(|e| e.entity_id == wolf));
         // Saves now reach one node only, and the admin is told so.
         let (_, saved) = admin.wait_save(

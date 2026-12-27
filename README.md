@@ -41,7 +41,7 @@ The password of every seeded account is `woah-demo`. The arrow beside the email 
 
 These passwords, and the defaults for `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD` and `WOAH_JWT_SECRET`, are for development only. Set the variables to override them.
 
-The seed creates about 2,100 accounts, 6,300 characters, 63,000 skill rows, 450 world entities, 25,000 activity rows and 2,400 chat messages.
+The seed creates about 2,100 accounts, 6,300 characters, 63,000 skill rows, 78 world entities (26 in each town), 25,000 activity rows and 2,400 chat messages.
 
 ### Play
 
@@ -50,7 +50,7 @@ Sign in, pick a realm and choose *Enter World*.
 | Key | Action |
 |---|---|
 | W A S D | walk |
-| E | train, on a plate with golden corners; again to stop |
+| E | train, on a plate with golden corners; again to stop. Facing an NPC: talk |
 | Enter | chat |
 | click a player | see level and guild, or give gold; staff also see the account and can open its moderator page |
 | C | admins: show or hide the databases |
@@ -61,6 +61,8 @@ Fill the town with players that walk, train and trade by themselves, then write 
 scripts/crowd.sh silverpine --count 30
 scripts/crowd.sh stop
 ```
+
+**World editor** (admins, in the top bar): a map of the realm's town. Click a free tile to place a monster, NPC, resource or object, click one to change or delete it, drag it to move it. Players in the town see it at once.
 
 **What an admin sees:** the crystals are the realm's primary, standby and replica. A gold spark is a save on its way to the primary and, once committed, to the standby. A blue one is the same save reaching the replica. A save that can't finish circles the primary, and a failed one turns red. The events are real; only the animation is slowed down.
 
@@ -128,7 +130,8 @@ Every function has a comment that describes its inputs and outputs; `scripts/che
 | Fig 2: region and realm selection | `game-server/src/realms.rs`, `social.rs`, `client/src/screens/realm_select.rs` | `game-server/tests/realms.rs` |
 | §2.1: players see limited info about others | `game-server/src/realms.rs` (`public_character`), `client/src/screens/play.rs` | `game-server/tests/play.rs` |
 | Fig 3: moderator console | `account-service/src/moderation.rs`, `game-server/src/moderation.rs`, `client/src/screens/moderator.rs` | `moderation.rs` tests of both services |
-| Fig 4: administrator console | `game-server/src/world.rs`, `failover.rs`, `client/src/screens/admin.rs` | `game-server/tests/admin.rs` |
+| Fig 4, Table 1: world editor, entities in the realm's world | `game-server/src/world.rs`, `tick.rs`, `client/src/screens/admin.rs`, `town_map.rs`, `entities.rs` | `game-server/tests/admin.rs`, `tick_world.rs`, `tools/src/townsfolk.rs` |
+| Fig 4: database status | `game-server/src/failover.rs`, `client/src/screens/admin.rs` | `game-server/tests/failover.rs` |
 | Table 1: only admins see the database status | `game-server/src/socket.rs`, `saves.rs`, `client/src/crystals.rs`, `sparks.rs` | `game-server/tests/tick_world.rs` |
 | §3.2, Table 2: data model | `sql/*.sql` | `scripts/test_schema.sh` |
 | §3.3, Table 3: horizontal and vertical fragments | `sql/realm.sql` (`CHECK realm_id = …`), `sql/global.sql` | `scripts/test_schema.sh`, `tools/tests/seed.rs` |
@@ -174,7 +177,7 @@ scripts/test_all.sh          # everything; needs the running stack
 **Not built**
 - **Encryption and backups (§4.1):** no TLS, encryption at rest, daily backups or point-in-time recovery.
 - **Failover of the global database (§3.4):** its standby exists but must be promoted by hand. While the global site is down, nobody can log in.
-- **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold and chatting. World entities are not on the map. Friends and guilds come from the seed and can't be changed.
+- **Gameplay:** no 3D world or combat. Playing means walking around a 2D town, training skills, trading gold and chatting. Monsters can't be fought, NPCs don't move, and the ground of the town can't be edited. Friends and guilds come from the seed and can't be changed.
 - **Chapter 5:** no GDPR data export, age rating or DDoS protection. Account deletion is an admin action.
 
 **Simplified**

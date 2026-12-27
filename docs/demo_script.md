@@ -26,24 +26,24 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** 13 PostgreSQL servers on three VMs: global, EU, NA
 - **Point:** synchronous standby, asynchronous regional copies
 
-## 2. Sign-up and split account data (~40 s)
+## 2. Sign-up and split account data (~35 s)
 
 - **Do:** create the account `hero@example.test` / `DemoHero`, sign in
 - **Do:** `scripts/remote.sh eu compose exec -T global-replica-eu psql -U postgres -d global -c '\dt'`
 - **Point:** email and password hash stay in the global database
 - **Point:** regions only get the public profile (vertical fragment)
 
-## 3. Realms and characters (~40 s)
+## 3. Realms and characters (~35 s)
 
 - **Do:** create `Demo Hero` on Silverpine (Europe)
 - **Do:** switch to Stonebrook (North America): no character there, create one
 - **Point:** characters are split by realm (horizontal fragments)
 - **Point:** the panel labels show which database answered
 
-## 4. The town (~75 s)
+## 4. The town (~80 s)
 
 - **Do:** Demo Hero enters Silverpine: walk with WASD, walk into a tree, press E at the campfire
-- **Do:** press E somewhere else: refused ("there is nothing to do here")
+- **Do:** walk up to a soldier north of the square, press E: he answers, only you hear it
 - **Do:** Enter, write `give me money`: 30 players pay at once
 - **Do:** click somebody: a popup shows who it is; give 100 gold
 - **Point:** clients send only key presses; the server decides everything, 5 times a second
@@ -57,7 +57,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** normal trades lock characters in a fixed order; this run turns that off
 - **Point:** PostgreSQL detects the deadlocks, the service retries, total gold is unchanged
 
-## 6. Moderator tools (~55 s)
+## 6. Moderator tools (~50 s)
 
 - **Do:** sign in as Eira, *Moderator console*, search for `Demo Hero` (the character; the nickname `DemoHero` works too)
 - **Do:** write a reason and mute; then try to chat as Demo Hero: refused at once
@@ -66,25 +66,32 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Instead of searching:** enter Silverpine as Eira, click the player, *Moderator page*; only staff see the account there
 - **Point:** characters, activity and chat are read from the async replica, so the game isn't slowed down
 
-## 7. The databases in the town (~75 s)
+## 7. World editor (~30 s)
 
-- **Do:** sign in as Rowan, enter Silverpine, train at the campfire; press C twice
+- **Do:** sign in as Rowan, *World editor*: click a free tile near Demo Hero, place a *Forest Wolf*, drag it somewhere else
+- **Do:** show the other client: the wolf stands there, and nobody can walk through it
+- **Point:** Part 1 Fig 4: an admin changes the realm's database, and every player of the realm sees it
+- **Point:** the database allows one entity per tile; every change is in the audit log
+
+## 8. The databases in the town (~70 s)
+
+- **Do:** as Rowan, enter Silverpine, train at the campfire; press C twice
 - **Do:** `scripts/remote.sh eu compose stop silverpine-standby`: saves circle the primary
 - **Do:** `scripts/remote.sh eu compose start silverpine-standby`: they all finish
 - **Point:** only admins get this view (Part 1 Table 1); each crystal is a real PostgreSQL server
 - **Point:** gold = saved on primary and standby, blue = has reached the async replica; the times shown are real, only the flight is slowed down
 - **Point:** synchronous replication: without the standby nothing counts as saved
 
-## 8. Database failover (~80 s)
+## 9. Database failover (~80 s)
 
 - **Do:** stay in the town as Rowan and keep training: `scripts/remote.sh eu fail_realm.sh silverpine`
 - **Do:** wait for the standby's crystal to turn into the primary (~5 s); training goes on by itself, now "primary only"
 - **Do:** `scripts/remote.sh eu reset_realm.sh silverpine` (~20 s): three crystals again. Saves turn red meanwhile: the realm refuses them while its data is copied, so none is lost
 - **Point:** people can still walk while no database answers
-- **Point:** the synchronous standby had every committed change, so no XP or gold is lost
+- **Point:** the synchronous standby had every committed change, so no XP or gold is lost, and the wolf from the world editor is still there
 - **Point:** the replica is out of date until the realm is rebuilt
 
-## 9. NA region off, and account deletion (~100 s)
+## 10. NA region off, and account deletion (~95 s)
 
 - **Do:** `ssh r710 qm shutdown 203` (~20 s), then look at the town: Europe still plays
 - **Do:** *Moderator console*, delete `DemoHero`: refused after a few seconds
@@ -93,15 +100,15 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** deletion uses two-phase commit, so every database deletes or none does
 - **Point:** no character is left without an account
 
-## 10. Closing (~25 s)
+## 11. Closing (~20 s)
 
 - **Do:** show the limitations in `README.md`
 - **Point:** designed but not built: encryption, backups, automatic failover of the global database
 
 ## If something goes wrong
 
-- Running late: skip the `\dt` command (2) and stopping the standby (7)
-- Time left: *World editor* as Rowan: spawn an entity, edit its level, delete it (Fig 4)
+- Running late: skip the `\dt` command (2) and stopping the standby (8)
+- Time left: in the *World editor*, give a soldier a name and the role *Towner*, then talk to him again
 - The crowd is gone or stuck: `scripts/remote.sh global crowd.sh silverpine --count 30`
 - Silverpine doesn't recover: `scripts/remote.sh eu reset_realm.sh silverpine`
 - NA isn't back after a minute: `scripts/remote.sh na compose up -d --wait`

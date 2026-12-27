@@ -34,9 +34,9 @@ Build a working prototype of the distributed database design from Part 1 for CT8
 | # | Scenario | Reads | Modifies |
 |---|---|---|---|
 | S1 | Sign up, then log in (Fig 1) | `account_login` on the global primary | `account_login` + `account_profile` (new account, one transaction), `audit_log` (sign-up and each login attempt) |
-| S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`; `leaderboard_entry` through the push |
+| S2 | Pick a region and realm, see characters, friends and leaderboard, create a character, then walk around the realm's 2D town: train, trade gold, chat, inspect other players, talk to NPCs (Fig 2 + play) | realm primary, regional profile replica | `character` (also its position), `character_skill`, `activity_log`, `chat_message`; `leaderboard_entry` through the push |
 | S3 | Moderator looks up a player by nickname or character name, or clicks them in the town, reads their characters, activity and chat, and warns, mutes or kicks them (Fig 3) | regional profile replica, realm async replica | `account_profile.status`, `audit_log` |
-| S4 | Admin spawns, edits or deletes world entities, bans an account, changes a role, deletes an account with 2PC, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
+| S4 | Admin places, changes, moves or deletes world entities on a map of the realm's town, bans an account, changes a role, deletes an account with 2PC, and watches cluster status, in the console (Fig 4) and as crystals in the town | realm primary, `pg_stat_replication` | `world_entity`, `account_*`, every realm holding the account's characters |
 
 ## Assumptions (correct any of these before approving)
 
@@ -46,6 +46,7 @@ Build a working prototype of the distributed database design from Part 1 for CT8
    - *train*: on a skill's training tile, a session every 2 s adds XP, which can raise the level, and grants some gold
    - *trade*: a one-way gold transfer to another player in the town (no two-sided trade window)
    - *inspect*: another player's name, guild and total level (staff also see the account)
+   - *talk*: an NPC in the town answers, by its role (Decision 11)
    - *realm chat*: a message to everyone on that realm (see 8 below)
 2. **Topology:** 2 regions; for the demo each region runs on its own VM (Decision 8):
    - EU: **Silverpine** and **Ironhollow**
@@ -157,7 +158,8 @@ crates/common/             topology loader, JWT sign/verify, Role, DTOs, error t
 crates/account-service/    global layer: /register /login /me /regions /mod/* /admin/accounts/* (2PC delete)
 crates/game-server/        regional layer, --region eu|na: realms, characters, friends/leaderboard,
                            /mod/characters, /admin/entities, /admin/cluster; the 2D world
-                           (/realms/:realm/world: walk, train, trade, chat, inspect);
+                           (/realms/:realm/world: walk, train, trade, chat, inspect,
+                           talk to NPCs);
                            background tasks: world loop per realm, leaderboard push, failover monitor
 crates/client/             eframe/egui: Login (with sign-up form and a list of used emails), RealmSelect, town, Moderator, Admin screens
 crates/tools/              bins: patch_static, seed, demo_trades, orphan_check, crowd
@@ -181,7 +183,7 @@ Part 1 artefacts (the PDFs and mock-up PNGs) live in `Part-1/` and are not chang
 |---|---|---|
 | global primary (+ sync standby) | `account_login(account_id, email UNIQUE, password_hash)`, `account_profile(account_id, nickname UNIQUE, role, status, warning_count, kicked_at, created_at)`, `friendship`, `leaderboard_entry`, `audit_log` | writes from account-service; leaderboard upserts from the game servers |
 | global-replica-eu / -na | `account_profile`, `friendship`, `leaderboard_entry` only (**no** `account_login`) | logical replication, publication `profile_pub` |
-| `<realm>` primary (+ sync standby + async replica) | `character` (`CHECK gold >= 0`, `CHECK realm_id = '<realm>'`), `character_skill`, `guild`, `guild_member`, `world_entity`, `activity_log`, `chat_message`, `audit_log` | writes from its region's game server only |
+| `<realm>` primary (+ sync standby + async replica) | `character` (`CHECK gold >= 0`, `CHECK realm_id = '<realm>'`), `character_skill`, `guild`, `guild_member`, `world_entity` (one per tile of the town), `activity_log`, `chat_message`, `audit_log` | writes from its region's game server only |
 | every realm DB | `region`, `realm`, `skill`, `entity_template` (identical copies) | `patch_static` |
 
 Every primary sets `synchronous_standby_names = 'FIRST 1 (<name>_standby)'` and `max_prepared_transactions = 20`.
@@ -254,7 +256,7 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 
 1. **M1:**
    - 13 DB containers come up healthy with `docker compose up -d --wait`.
-   - After `seed`, there are ≥ 2,000 accounts, ≥ 5,000 characters over 3 realms, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 400 world entities, ≥ 20,000 activity rows, ≥ 2,000 chat messages, 3 moderators and 2 admins.
+   - After `seed`, there are ≥ 2,000 accounts, ≥ 5,000 characters over 3 realms, ≥ 50,000 skill rows, ≥ 40 guilds, ≥ 60 world entities, each on a free tile of its realm's town, ≥ 20,000 activity rows, ≥ 2,000 chat messages, 3 moderators and 2 admins.
    - The Part 1 names are present.
 2. **M3 partitioning:**
    - Realm fragments are disjoint and complete, and `orphan_check` reports 0 orphans after the seed.
@@ -299,6 +301,8 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
     - Walking goes on during a realm failover, and training resumes by itself on the promoted standby.
     - Only admins receive the state of the databases and the progress of saves.
     - While only the synchronous standby is down, saves wait and nothing is promoted; they finish when it is back.
+    - An entity an admin places appears for everybody in that realm within a second and in no other realm, nobody can walk through it, and it survives a failover. Two admins can't put something on the same tile.
+    - What an NPC says reaches only the player who talks to it and isn't stored.
 
 ## Out of Scope (Deferred to V2)
 
@@ -308,7 +312,8 @@ The detailed per-task acceptance criteria are in `tasks/todo.md`. V1 is done whe
 - **Re-pointing the old async replica after a realm failover.** It stays on the old timeline until `reset_realm.sh` rebuilds it (a documented limitation).
 - **A third region (Asia-Pacific in Fig 2), a second NA realm, more realms per region.** One VM per site stands in for a data centre; all three VMs share one physical host.
 - **GDPR data export, PEGI and DDoS protection (Chapter 5).** Mentioned in the README only.
-- **A 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too. (A small 2D town is in scope since Decision 10.) World entities are not shown on the map.
+- **A 3D world, combat, inventory and premium features.** These were out of scope in Part 1 too. (A small 2D town is in scope since Decision 10.)
+- **Editing the ground of the town, moving NPCs, NPC texts written by admins.** The map is part of the program; admins place what stands on it.
 - **Cross-realm or region-wide chat, private messages.** Chat is per realm.
 
 ## Decisions (answered 2026-12-10)
@@ -341,3 +346,12 @@ None.
     - **Admin layer:** the database view inside the town is sent only to admins (Part 1 Table 1: "view database status"). Three crystals show the state of the realm's primary, standby and replica. Every training session, trade and chat message is a spark: gold to the primary and the standby once committed, blue to the replica when `pg_stat_replication` shows it arrived, circling while it waits, red if it failed. The events are real; only the animation is slowed down. C hides it all.
     - **Crowd:** `crowd` logs in seeded players over the normal API; "give me money" in the chat makes all of them trade with the speaker.
     - **Unchanged:** a character belongs to one realm, as in Part 1 §3.3. Storing characters per region was considered and rejected because it conflicts with that section.
+
+## Decisions (2026-12-27)
+
+11. **World entities stand in the town (`tasks/plan.md` Phase 6):** Part 1 lets admins spawn, edit and delete monsters, NPCs, resources and objects (Table 1, Fig 4). They now stand on the 2D map, where players see them.
+    - **Place:** a tile instead of a zone. Fig 4 has both; each realm's town is one zone, so only the coordinates are kept. The database allows one entity per tile. The server refuses blocked tiles, training tiles and the spawn.
+    - **For players:** nobody can walk through an entity. Monsters show name, level and a health bar, which is always full because there is no combat. NPCs show their name.
+    - **NPC roles:** *greeter* (the default) greets the player by name; *towner* and *soldier* say a random line from their own list. E talks to the NPC in front. The answer is a speech bubble and a line in the player's own chat panel; it is neither sent to others nor stored.
+    - **For admins:** the world editor is a map of the realm's town: click to place, change or delete, drag to move. An NPC's name and role and a monster's name and level can be changed. Every change is written to the realm primary with an audit row; the game server then reads the entities again and sends them to everybody in the realm.
+    - **Mock data:** 26 entities per realm instead of 150, because each needs a tile.

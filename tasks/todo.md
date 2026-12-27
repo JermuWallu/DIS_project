@@ -152,11 +152,12 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
   - [x] place, select, drag, edit and delete work, and a refused change puts things back and says why
   - [x] the form shows only what fits: role for NPCs, level for monsters
 - [ ] **Checkpoint G**
-  - [ ] full suite passes, including failover
+  - [x] full suite passes, including failover
   - [ ] you try it on this PC: place a soldier, talk to him as Aria, rename him, delete him
 - [ ] **Task 30: Docs, then the VMs (S)** **Depends on:** 28, 29
-  - [ ] SPEC (S4, Decision 10, new success criterion), README and `docs/demo_script.md` match; the demo stays under 10 minutes
-  - [ ] I ask you before merging to `main`, before pushing, and before updating the VMs
+  - [x] SPEC (S4, Decision 11, new success criteria), README and `docs/demo_script.md` match; the demo stays under 10 minutes
+  - [x] merged into `main` (you asked for it on 27 Dec, once the tests passed)
+  - [ ] I ask you before pushing and before updating the VMs
   - [ ] on the VMs, only with your yes: `scripts/deploy.sh --seed`, which **resets all data there** and puts the new entities in
 
 - [ ] **Checkpoint F: ready to record**
@@ -165,6 +166,6 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
 ## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [x] `docs/demo_script.md` (planned 9 min 25 s with the town; every terminal command tried on the VMs with the final version)
+  - [x] `docs/demo_script.md` (planned 9 min 30 s with the world editor; every terminal command tried on the VMs on 26 Dec)
   - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle
