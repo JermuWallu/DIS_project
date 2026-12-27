@@ -257,11 +257,12 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] checked with real clients off-screen, with pictures of the tabs and popups
   - [x] the traffic per player in the town hasn't grown
   - Result on 27 Dec: 140 bytes a second to one of 31 players (143 before) and 5 kB/s from the server. The online status of 30 players costs the global database three statements a minute. A guild founded before the crash was there 4 s after it on the standby, and again after the rebuild
-- [ ] **Task 45: Merge, push, update the VMs and test there (S)** **Depends on:** J
-  - [ ] merge into `main` and push, together with the commit from Phase 7 that is still only on this PC
-  - [ ] a message to you, then `scripts/deploy.sh` without a reset: the data there must survive the update
-  - [ ] tested there: friends across Europe and North America, status with North America switched off, a guild, and deleting a leader's account
-  - [ ] afterwards: `scripts/deploy.sh --seed` for fresh data, all three VMs healthy, and a message that they are free. This folder is on the new version then, so client and servers match
+- [x] **Task 45: Merge, push, update the VMs and test there (S)** **Depends on:** J
+  - [x] merge into `main` and push, together with the commit from Phase 7 that is still only on this PC
+  - [x] a message to you, then `scripts/deploy.sh` without a reset: the data there must survive the update
+  - [x] tested there: friends across Europe and North America, status with North America switched off, a guild, and deleting a leader's account
+  - [x] afterwards: `scripts/deploy.sh --seed` for fresh data, all three VMs healthy, and a message that they are free. This folder is on the new version then, so client and servers match
+  - Result on 27 Dec: the update kept all rows on the VMs, and the 32 officers of each realm became Wardens. A friend in North America turned offline 60 s after the region was switched off. Deleting a leader's account passed the guild to the Warden; 0 orphans
 
 ## Before recording
 - [ ] **Checkpoint F: ready to record**
