@@ -24,7 +24,7 @@ use crate::socket::Visitor;
 use crate::state::{AppState, RealmHandle};
 
 /// Answers may take this much longer than the popup is shown, for the way back and forth.
-const GRACE: f64 = 5.0;
+pub(crate) const GRACE: f64 = 5.0;
 
 /// What came of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +272,7 @@ pub(crate) async fn run_ask(st: AppState, realm: Arc<RealmHandle>, from: i64, to
                         from,
                         name: me.name,
                         bond: Bond::Friend,
+                        guild: None,
                     };
                     let sent = news(format!("You asked {} to be your friend", other.name));
                     vec![(to, popup), (from, sent)]

@@ -61,7 +61,7 @@ const PROFILE_PATCHES: [&str; 1] = ["CREATE TABLE IF NOT EXISTS presence (
 
 /// Schema changes of the realm databases since the first deployment. Each is harmless to repeat, and is also part of
 /// `sql/realm.sql` for new databases.
-const SCHEMA_PATCHES: [&str; 7] = [
+const SCHEMA_PATCHES: [&str; 13] = [
     // Phase 5: position in the 2D town.
     "ALTER TABLE character ADD COLUMN IF NOT EXISTS pos_x integer,
                            ADD COLUMN IF NOT EXISTS pos_y integer",
@@ -81,6 +81,22 @@ const SCHEMA_PATCHES: [&str; 7] = [
          ADD CONSTRAINT world_entity_npc_role_check
              CHECK (npc_role IN ('greeter', 'towner', 'soldier'))",
     "CREATE UNIQUE INDEX IF NOT EXISTS world_entity_place ON world_entity (pos_x, pos_y)",
+    // Phase 8: players run their guilds. The rank between leader and member is the warden.
+    "ALTER TABLE guild_member DROP CONSTRAINT IF EXISTS guild_member_rank_check",
+    "UPDATE guild_member SET rank = 'warden' WHERE rank = 'officer'",
+    "ALTER TABLE guild_member
+         ADD CONSTRAINT guild_member_rank_check CHECK (rank IN ('leader', 'warden', 'member'))",
+    "ALTER TABLE guild DROP CONSTRAINT IF EXISTS guild_name_check,
+         ADD CONSTRAINT guild_name_check CHECK (char_length(name) BETWEEN 3 AND 32)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS guild_one_leader ON guild_member (guild_id)
+         WHERE rank = 'leader'",
+    "CREATE TABLE IF NOT EXISTS guild_invite (
+         guild_id     bigint      NOT NULL REFERENCES guild (guild_id) ON DELETE CASCADE,
+         character_id bigint      NOT NULL REFERENCES character (character_id) ON DELETE CASCADE,
+         invited_by   bigint      NOT NULL REFERENCES character (character_id) ON DELETE CASCADE,
+         asked_at     timestamptz NOT NULL DEFAULT now(),
+         denied_at    timestamptz,
+         PRIMARY KEY (guild_id, character_id))",
 ];
 
 /// Applies the schema changes to the global primary, in one transaction.

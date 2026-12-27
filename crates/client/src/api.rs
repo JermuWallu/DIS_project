@@ -3,9 +3,10 @@
 
 use common::api::{
     AccountInfo, CharacterInfo, CharacterSearch, ChatMessage, ClusterGroup, CreateCharacterRequest,
-    DeleteAccountResult, EditEntityRequest, ErrorBody, FriendInfo, Leaderboard, LoginRequest,
-    LoginResponse, ModAccount, RealmModView, RealmStatus, RegionInfo, RegisterRequest,
-    RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest, WorldEntity,
+    DeleteAccountResult, EditEntityRequest, ErrorBody, FoundGuildRequest, FriendInfo, GuildInfo,
+    Leaderboard, LoginRequest, LoginResponse, ModAccount, RealmModView, RealmStatus, RegionInfo,
+    RegisterRequest, RoleChangeRequest, Sourced, SpawnEntityRequest, StaffActionRequest,
+    WorldEntity,
 };
 use reqwest::blocking::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -195,6 +196,34 @@ impl Api {
     /// **Inputs:** `game`. **Output:** friends with source node. **Errors:** see [`Api::send`].
     pub fn friends(&self, game: &str) -> Result<Sourced<Vec<FriendInfo>>, String> {
         self.get(&format!("{game}/friends"))
+    }
+
+    /// The guild of one of the caller's characters (realm primary).
+    ///
+    /// **Inputs:** `game`, `realm`, `character`. **Output:** the guild, `None` without one, with the
+    /// source node. **Errors:** see [`Api::send`].
+    pub fn guild(
+        &self,
+        game: &str,
+        realm: &str,
+        character: i64,
+    ) -> Result<Sourced<Option<GuildInfo>>, String> {
+        self.get(&format!(
+            "{game}/realms/{realm}/guild?character={character}"
+        ))
+    }
+
+    /// Founds a guild with a character as its leader.
+    ///
+    /// **Inputs:** `game`, `realm`; `req` – character and name. **Output:** none.
+    /// **Errors:** e.g. `409 – … is already taken`, see [`Api::send`].
+    pub fn found_guild(
+        &self,
+        game: &str,
+        realm: &str,
+        req: &FoundGuildRequest,
+    ) -> Result<(), String> {
+        self.post(&format!("{game}/realms/{realm}/guild"), req)
     }
 
     /// Ends a friendship, for both.

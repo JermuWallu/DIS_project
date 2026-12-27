@@ -22,6 +22,8 @@ struct Request {
     from: i64,
     name: String,
     bond: Bond,
+    /// The guild to join.
+    guild: Option<String>,
     until: Instant,
 }
 
@@ -30,6 +32,10 @@ impl Request {
     fn question(&self) -> String {
         match self.bond {
             Bond::Friend => format!("{} wants to be your friend", self.name),
+            Bond::Guild => {
+                let guild = self.guild.as_deref().unwrap_or("their guild");
+                format!("{} invites you to {guild}", self.name)
+            }
         }
     }
 }
@@ -43,13 +49,22 @@ pub struct Requests {
 impl Requests {
     /// Adds a request; an older one of the same kind by the same player is replaced.
     ///
-    /// **Inputs:** `from`, `name`, `bond` – as in `ServerMsg::Asked`; `now`. **Output:** none.
-    pub fn add(&mut self, from: i64, name: String, bond: Bond, now: Instant) {
+    /// **Inputs:** `from`, `name`, `bond`, `guild` – as in `ServerMsg::Asked`; `now`.
+    /// **Output:** none.
+    pub fn add(
+        &mut self,
+        from: i64,
+        name: String,
+        bond: Bond,
+        guild: Option<String>,
+        now: Instant,
+    ) {
         self.open.retain(|r| (r.from, r.bond) != (from, bond));
         self.open.push_back(Request {
             from,
             name,
             bond,
+            guild,
             until: now + ANSWER_WITHIN,
         });
     }
@@ -113,23 +128,27 @@ mod tests {
         let ctx = egui::Context::default();
         let now = Instant::now();
         let mut requests = Requests::default();
-        requests.add(7, "Aria".into(), Bond::Friend, now);
-        requests.add(8, "Kelvorn".into(), Bond::Friend, now);
+        requests.add(7, "Aria".into(), Bond::Friend, None, now);
+        let guild = Some("Dawnguard".to_string());
+        requests.add(7, "Aria".into(), Bond::Guild, guild, now);
         let mut answers = Vec::new();
-        for (button, name) in [("Accept", "Aria"), ("Deny", "Kelvorn")] {
-            let question = format!("{name} wants to be your friend");
+        for (button, question) in [
+            ("Accept", "Aria wants to be your friend"),
+            ("Deny", "Aria invites you to Dawnguard"),
+        ] {
             let mut draw = |ui: &mut Ui| answers.extend(requests.show(ui.ctx(), TOWN, now));
             frame(&ctx, &mut draw, vec![]);
             let texts = frame(&ctx, &mut draw, vec![]);
-            assert!(has(&texts, &question), "{texts:?}");
+            assert!(has(&texts, question), "{texts:?}");
             click(&ctx, &mut draw, button);
         }
-        let answer = |to, accept| ClientMsg::Answer {
-            to,
-            bond: Bond::Friend,
+        let answer = |bond, accept| ClientMsg::Answer {
+            to: 7,
+            bond,
             accept,
         };
-        assert_eq!(answers, [answer(7, true), answer(8, false)]);
+        let both = [answer(Bond::Friend, true), answer(Bond::Guild, false)];
+        assert_eq!(answers, both);
         let mut draw = |ui: &mut Ui| answers.extend(requests.show(ui.ctx(), TOWN, now));
         assert!(frame(&ctx, &mut draw, vec![]).is_empty(), "nothing left");
     }
@@ -140,7 +159,7 @@ mod tests {
         let ctx = egui::Context::default();
         let start = Instant::now();
         let mut requests = Requests::default();
-        requests.add(7, "Aria".into(), Bond::Friend, start);
+        requests.add(7, "Aria".into(), Bond::Friend, None, start);
         for (after, there) in [(0, true), (59, true), (60, false)] {
             let now = start + Duration::from_secs(after);
             let mut draw = |ui: &mut Ui| assert_eq!(requests.show(ui.ctx(), TOWN, now), None);
@@ -149,7 +168,7 @@ mod tests {
             assert_eq!(!texts.is_empty(), there, "after {after} s: {texts:?}");
         }
         for _ in 0..2 {
-            requests.add(7, "Aria".into(), Bond::Friend, start);
+            requests.add(7, "Aria".into(), Bond::Friend, None, start);
         }
         assert_eq!(requests.open.len(), 1);
     }

@@ -1,7 +1,7 @@
-//! The popup over a player who was clicked in the town: who it is, trading, and becoming friends.
-//! Staff also see the account behind the character, with a shortcut to its moderator page.
+//! The popup over a player who was clicked in the town: who it is, trading, becoming friends, and an
+//! invitation to the guild. Staff also see the account behind the character, with a shortcut to its moderator page.
 
-use common::api::{CharacterOwner, PublicCharacter};
+use common::api::{CharacterOwner, GuildRank, PublicCharacter};
 use common::world_msg::Bond;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2, pos2};
 
@@ -23,6 +23,14 @@ pub struct PlayerCard {
     pub friend: bool,
     /// Where the popup is; `None` until its size is known.
     rect: Option<Rect>,
+}
+
+/// What the popup has to know about the player who looks at it.
+#[derive(Debug, Clone, Copy)]
+pub struct Me {
+    pub gold: i64,
+    /// Rank in the guild, if in one.
+    pub rank: Option<GuildRank>,
 }
 
 /// What was clicked in the popup.
@@ -65,14 +73,14 @@ impl PlayerCard {
     /// Draws the popup over a player.
     ///
     /// **Inputs:** `ctx`; `player` – where they are on the screen; `town` – space there is; `name`,
-    /// `gold` – as in [`PlayerCard::show`]. **Output:** what was clicked, if anything.
+    /// `me` – as in [`PlayerCard::show`]. **Output:** what was clicked, if anything.
     pub fn popup(
         &mut self,
         ctx: &egui::Context,
         player: Rect,
         town: Rect,
         name: &str,
-        gold: i64,
+        me: Me,
     ) -> Option<CardAction> {
         let corner = self.place(player, town, ctx.pointer_hover_pos());
         let expected = self.rect.map_or(Vec2::ZERO, |r| r.size());
@@ -82,7 +90,7 @@ impl PlayerCard {
             // The first frame is invisible and only finds out how large the popup is.
             .sizing_pass(self.rect.is_none())
             .show(ctx, |ui| {
-                theme::card(ui, |ui| action = self.show(ui, name, gold));
+                theme::card(ui, |ui| action = self.show(ui, name, me));
             });
         let drawn = area.response.rect;
         let resized = (drawn.size() - expected).abs().max_elem() >= 1.0;
@@ -97,12 +105,13 @@ impl PlayerCard {
 
     /// Draws what is in the popup.
     ///
-    /// **Inputs:** `ui`; `name` – of the player; `gold` – the own gold.
+    /// **Inputs:** `ui`; `name` – of the player; `me` – who looks at it.
     /// **Output:** what was clicked, if anything.
-    fn show(&mut self, ui: &mut egui::Ui, name: &str, gold: i64) -> Option<CardAction> {
+    fn show(&mut self, ui: &mut egui::Ui, name: &str, me: Me) -> Option<CardAction> {
+        let gold = me.gold;
         let mut action = None;
         // Room for the longest character name and nickname side by side.
-        ui.set_width(if self.owner.is_some() { 330.0 } else { 230.0 });
+        ui.set_width(if self.owner.is_some() { 330.0 } else { 260.0 });
         ui.horizontal(|ui| {
             ui.label(theme::section(name));
             if let Some(owner) = &self.owner {
@@ -158,6 +167,21 @@ impl PlayerCard {
             if friend.clicked() {
                 action = Some(CardAction::Ask(Bond::Friend));
             }
+            let guild = self.details.as_ref().map(|d| d.guild.is_some());
+            let refusal = match (me.rank, guild) {
+                (None, _) => "You are not in a guild",
+                (Some(rank), _) if !rank.may_invite() => "Only the leader and Wardens can invite",
+                (_, Some(true)) => "They are in a guild already",
+                _ => "",
+            };
+            let ready = refusal.is_empty() && guild.is_some();
+            let invite = ui
+                .add_enabled(ready, egui::Button::new(INVITE))
+                .on_hover_text("They have to accept")
+                .on_disabled_hover_text(refusal);
+            if invite.clicked() {
+                action = Some(CardAction::Ask(Bond::Guild));
+            }
         });
         action
     }
@@ -165,6 +189,9 @@ impl PlayerCard {
 
 /// The button in the popup for becoming friends.
 const ADD_FRIEND: &str = "👥 Add friend";
+
+/// The button in the popup for an invitation to the own guild.
+const INVITE: &str = "🏰 Invite to guild";
 
 /// The shortcut in the popup that staff get.
 const MODERATE: &str = "🛡 Moderator page";
@@ -195,6 +222,12 @@ mod tests {
     use crate::ui_test::{click, frame, has};
     use eframe::egui::{Event, Key, Modifiers, vec2};
 
+    /// A player with 100 gold and no guild.
+    const ME: Me = Me {
+        gold: 100,
+        rank: None,
+    };
+
     /// The popup of a player the server has described. **Inputs:** none. **Output:** the popup.
     fn card() -> PlayerCard {
         PlayerCard {
@@ -218,7 +251,7 @@ mod tests {
         let texts = frame(
             &ctx,
             &mut |ui| {
-                card.show(ui, "Aria", 100);
+                card.show(ui, "Aria", ME);
             },
             vec![],
         );
@@ -229,7 +262,7 @@ mod tests {
             account_id: 3,
             nickname: "AriaStormvale".into(),
         });
-        let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+        let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", ME).or(clicked);
         let texts = frame(&ctx, &mut draw, vec![]);
         assert!(has(&texts, "AriaStormvale"));
         click(&ctx, &mut draw, MODERATE);
@@ -248,9 +281,34 @@ mod tests {
         let ask = Some(CardAction::Ask(Bond::Friend));
         for (mut card, asks) in [(unknown, None), (friend, None), (card(), ask)] {
             let mut clicked = None;
-            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", ME).or(clicked);
             click(&ctx, &mut draw, ADD_FRIEND);
             assert_eq!(clicked, asks);
+        }
+    }
+
+    /// Whoever may invite can invite somebody without a guild, and nobody else.
+    #[test]
+    fn guild_mates_are_invited_in_the_popup() {
+        let ctx = egui::Context::default();
+        let free = || PlayerCard {
+            details: card().details.map(|d| PublicCharacter { guild: None, ..d }),
+            ..card()
+        };
+        let invite = Some(CardAction::Ask(Bond::Guild));
+        for (rank, mut card, expected) in [
+            (None, free(), None),
+            (Some(GuildRank::Member), free(), None),
+            (Some(GuildRank::Warden), free(), invite),
+            (Some(GuildRank::Leader), free(), invite),
+            (Some(GuildRank::Leader), card(), None),
+            (Some(GuildRank::Leader), PlayerCard::new(7), None),
+        ] {
+            let me = Me { rank, ..ME };
+            let mut clicked = None;
+            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", me).or(clicked);
+            click(&ctx, &mut draw, INVITE);
+            assert_eq!(clicked, expected, "{rank:?}");
         }
     }
 
@@ -260,7 +318,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut card = card();
         let mut clicked = None;
-        let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+        let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", ME).or(clicked);
         click(&ctx, &mut draw, "10");
         let select_all = Event::Key {
             key: Key::A,
@@ -277,7 +335,7 @@ mod tests {
         for (typed, given) in [("", None), ("0", None), ("101", None), ("100", Some(100))] {
             card.amount = typed.into();
             let mut clicked = None;
-            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", ME).or(clicked);
             click(&ctx, &mut draw, "Trade");
             assert_eq!(clicked, given.map(CardAction::Trade), "{typed:?}");
         }
@@ -321,7 +379,7 @@ mod tests {
                 });
                 for _ in 0..3 {
                     let mut draw = |ui: &mut egui::Ui| {
-                        card.popup(ui.ctx(), player, town, "Aria", 100);
+                        card.popup(ui.ctx(), player, town, "Aria", ME);
                     };
                     frame(&ctx, &mut draw, vec![pointer.clone()]);
                 }

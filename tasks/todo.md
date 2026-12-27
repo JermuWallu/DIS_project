@@ -236,12 +236,12 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] existing databases get the new table without losing data, and running the update twice changes nothing
 - [x] **Checkpoint I: friends work**
   - [x] two real clients off-screen on this PC: ask, deny, wait, ask again, accept, see each other's status in both regions
-- [ ] **Task 42: Found a guild, invite, join (M)** **Verify:** `game-server/tests/guild.rs`; client tests for the tab; `test_schema.sh` for the new rules in the database **Depends on:** 40
-  - [ ] a character without a guild founds one and is its leader; a name that is taken or not allowed is refused
-  - [ ] leader and Wardens invite from the popup of a player; accepting makes the character a normal member, and both sides see it at once
-  - [ ] denial, 5 minutes and expiry as for friends, for the whole guild
-  - [ ] two guilds accepted at the same moment: exactly one counts
-  - [ ] seeded and existing officers are Wardens
+- [x] **Task 42: Found a guild, invite, join (M)** **Verify:** `game-server/tests/guild.rs`; client tests for the tab; `test_schema.sh` for the new rules in the database **Depends on:** 40
+  - [x] a character without a guild founds one and is its leader; a name that is taken or not allowed is refused
+  - [x] leader and Wardens invite from the popup of a player; accepting makes the character a normal member, and both sides see it at once
+  - [x] denial, 5 minutes and expiry as for friends, for the whole guild
+  - [x] two guilds accepted at the same moment: exactly one counts
+  - [x] seeded and existing officers are Wardens
 - [ ] **Task 43: Wardens, kicking, leaving, and leaders who are gone (M)** **Verify:** `game-server/tests/guild.rs`; `account-service/tests/admin.rs` for the deletion, including the abort **Depends on:** 42
   - [ ] every cell of the table above is tested, the empty ones as refusals
   - [ ] whoever is kicked, promoted or demoted is told at once if they are in the town

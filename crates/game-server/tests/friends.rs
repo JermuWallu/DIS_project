@@ -4,69 +4,9 @@
 
 mod support;
 
-use common::auth::Role;
 use common::world_msg::{Bond, ClientMsg, ServerMsg};
 use sqlx::PgPool;
-use support::{Harness, Player, start};
-
-/// A player for these tests: account, session token, character and connection.
-struct Someone {
-    account: i64,
-    token: String,
-    id: i64,
-    conn: Player,
-}
-
-/// Creates an account with a character and enters the town with it.
-///
-/// **Inputs:** `h`, `realm`. **Output:** the player, already in the town.
-async fn someone(h: &Harness, realm: &str) -> Someone {
-    let (account, token) = h.account(Role::Player).await;
-    let id = h.character(realm, &token).await;
-    let conn = h.enter(realm, &token, id);
-    conn.wait_player(id, |_| true);
-    Someone {
-        account,
-        token,
-        id,
-        conn,
-    }
-}
-
-impl Someone {
-    /// Asks somebody to be friends. **Inputs:** `to`. **Output:** none.
-    fn ask(&self, to: &Someone) {
-        self.conn.wait_player(to.id, |_| true);
-        let (to, bond) = (to.id, Bond::Friend);
-        self.conn.send(ClientMsg::Ask { to, bond });
-    }
-
-    /// Answers a request. **Inputs:** `to` – who asked; `accept`. **Output:** none.
-    fn answer(&self, to: &Someone, accept: bool) {
-        let (to, bond) = (to.id, Bond::Friend);
-        self.conn.send(ClientMsg::Answer { to, bond, accept });
-    }
-
-    /// Waits for the popup of a request. **Inputs:** `from`. **Output:** the name shown in it.
-    fn wait_asked(&self, from: &Someone) -> String {
-        match self
-            .conn
-            .wait(|m| matches!(m, ServerMsg::Asked { from: f, .. } if *f == from.id))
-        {
-            ServerMsg::Asked { name, bond, .. } => {
-                assert_eq!(bond, Bond::Friend);
-                name
-            }
-            _ => unreachable!(),
-        }
-    }
-
-    /// Waits for news about friends. **Inputs:** `with` – part of the text. **Output:** none.
-    fn wait_news(&self, with: &str) {
-        self.conn
-            .wait(|m| matches!(m, ServerMsg::Social { text, .. } if text.contains(with)));
-    }
-}
+use support::{Someone, start};
 
 /// The friendships between two accounts, in any direction. **Inputs:** `db`, `a`, `b`.
 /// **Output:** how many rows there are.
@@ -104,21 +44,18 @@ async fn age(db: &PgPool, from: i64, to: i64, seconds: i32) {
 #[ignore = "needs the running stack"]
 async fn a_request_is_accepted() {
     let h = start("eu").await;
-    let (a, b) = (
-        someone(&h, "silverpine").await,
-        someone(&h, "silverpine").await,
-    );
-    a.ask(&b);
+    let (a, b) = (h.someone("silverpine").await, h.someone("silverpine").await);
+    a.ask(&b, Bond::Friend);
     a.wait_news(&format!("You asked {}", a.conn.names()[&b.id]));
-    assert_eq!(b.wait_asked(&a), b.conn.names()[&a.id]);
+    assert_eq!(b.wait_asked(&a), (b.conn.names()[&a.id].clone(), None));
     assert_eq!(friendships(&h.global, a.account, b.account).await, 0);
-    b.answer(&a, true);
+    b.answer(&a, Bond::Friend, true);
     a.wait_news("is your friend now");
     b.wait_news("is your friend now");
     assert_eq!(friendships(&h.global, a.account, b.account).await, 2);
 
     for (one, other) in [(&a, &b), (&b, &a)] {
-        one.ask(other);
+        one.ask(other, Bond::Friend);
         assert!(one.conn.wait_notice().contains("friends already"));
         // The replica has it a moment later.
         let mut friend = false;
@@ -142,15 +79,12 @@ async fn a_request_is_accepted() {
 #[ignore = "needs the running stack"]
 async fn a_denial_counts_for_five_minutes() {
     let h = start("eu").await;
-    let (a, b) = (
-        someone(&h, "silverpine").await,
-        someone(&h, "silverpine").await,
-    );
-    a.ask(&b);
+    let (a, b) = (h.someone("silverpine").await, h.someone("silverpine").await);
+    a.ask(&b, Bond::Friend);
     b.wait_asked(&a);
-    b.answer(&a, false);
+    b.answer(&a, Bond::Friend, false);
     assert!(a.conn.wait_notice().contains("doesn't want"));
-    a.ask(&b);
+    a.ask(&b, Bond::Friend);
     let refused = a.conn.wait_notice();
     assert!(
         refused.contains("in 5:00") || refused.contains("in 4:5"),
@@ -171,21 +105,21 @@ async fn a_denial_counts_for_five_minutes() {
             conn,
         });
     }
-    there[0].ask(&there[1]);
+    there[0].ask(&there[1], Bond::Friend);
     assert!(there[0].conn.wait_notice().contains("they said no"));
 
     age(&h.global, a.account, b.account, 4 * 60 + 40).await;
-    a.ask(&b);
+    a.ask(&b, Bond::Friend);
     assert!(a.conn.wait_notice().contains("ask again in 0:"));
     age(&h.global, a.account, b.account, 30).await;
-    a.ask(&b);
+    a.ask(&b, Bond::Friend);
     b.wait_asked(&a);
-    b.answer(&a, false);
+    b.answer(&a, Bond::Friend, false);
     a.conn.wait_notice();
 
-    b.ask(&a);
+    b.ask(&a, Bond::Friend);
     a.wait_asked(&b);
-    a.answer(&b, true);
+    a.answer(&b, Bond::Friend, true);
     b.wait_news("is your friend now");
     assert_eq!(friendships(&h.global, a.account, b.account).await, 2);
 }
@@ -196,24 +130,21 @@ async fn a_denial_counts_for_five_minutes() {
 #[ignore = "needs the running stack"]
 async fn an_ignored_request_expires() {
     let h = start("eu").await;
-    let (a, b) = (
-        someone(&h, "ironhollow").await,
-        someone(&h, "ironhollow").await,
-    );
-    b.answer(&a, true);
+    let (a, b) = (h.someone("ironhollow").await, h.someone("ironhollow").await);
+    b.answer(&a, Bond::Friend, true);
     assert!(
         b.conn.wait_notice().contains("no longer open"),
         "never asked"
     );
-    a.ask(&b);
+    a.ask(&b, Bond::Friend);
     b.wait_asked(&a);
-    a.ask(&b);
+    a.ask(&b, Bond::Friend);
     assert!(a.conn.wait_notice().contains("already asked"));
     age(&h.global, a.account, b.account, 70).await;
-    b.answer(&a, true);
+    b.answer(&a, Bond::Friend, true);
     assert!(b.conn.wait_notice().contains("no longer open"));
     assert_eq!(friendships(&h.global, a.account, b.account).await, 0);
-    a.ask(&b);
+    a.ask(&b, Bond::Friend);
     b.wait_asked(&a);
 }
 
@@ -223,39 +154,30 @@ async fn an_ignored_request_expires() {
 #[ignore = "needs the running stack"]
 async fn asking_each_other_is_a_yes() {
     let h = start("eu").await;
-    let (a, b) = (
-        someone(&h, "ironhollow").await,
-        someone(&h, "ironhollow").await,
-    );
-    a.ask(&b);
+    let (a, b) = (h.someone("ironhollow").await, h.someone("ironhollow").await);
+    a.ask(&b, Bond::Friend);
     b.wait_asked(&a);
-    b.ask(&a);
+    b.ask(&a, Bond::Friend);
     a.wait_news("is your friend now");
     b.wait_news("is your friend now");
     assert_eq!(friendships(&h.global, a.account, b.account).await, 2);
 
-    let (c, d) = (
-        someone(&h, "ironhollow").await,
-        someone(&h, "ironhollow").await,
-    );
-    c.ask(&d);
+    let (c, d) = (h.someone("ironhollow").await, h.someone("ironhollow").await);
+    c.ask(&d, Bond::Friend);
     d.wait_asked(&c);
     for _ in 0..3 {
-        d.answer(&c, true);
+        d.answer(&c, Bond::Friend, true);
     }
     c.wait_news("is your friend now");
     assert!(d.conn.wait_notice().contains("no longer open"));
     assert!(d.conn.wait_notice().contains("no longer open"));
     assert_eq!(friendships(&h.global, c.account, d.account).await, 2);
 
-    let (e, f) = (
-        someone(&h, "ironhollow").await,
-        someone(&h, "ironhollow").await,
-    );
-    e.ask(&f);
+    let (e, f) = (h.someone("ironhollow").await, h.someone("ironhollow").await);
+    e.ask(&f, Bond::Friend);
     f.wait_asked(&e);
-    f.answer(&e, true);
-    f.answer(&e, false);
+    f.answer(&e, Bond::Friend, true);
+    f.answer(&e, Bond::Friend, false);
     assert!(f.conn.wait_notice().contains("no longer open"));
     // Either both are friends, or the denial is stored; never half of it.
     let denied: i64 = sqlx::query_scalar(
@@ -285,7 +207,7 @@ async fn asking_each_other_is_a_yes() {
 #[ignore = "needs the running stack"]
 async fn own_characters_are_no_friends() {
     let h = start("eu").await;
-    let a = someone(&h, "silverpine").await;
+    let a = h.someone("silverpine").await;
     let id = h.character("silverpine", &a.token).await;
     let conn = h.enter("silverpine", &a.token, id);
     conn.wait_player(a.id, |_| true);

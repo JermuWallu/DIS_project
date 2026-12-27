@@ -10,15 +10,16 @@ use common::api::{CharacterInfo, ChatMessage, Sourced};
 use common::game::{MAX_LEVEL, xp_for_level};
 use common::static_data::skill;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, SaveKind, ServerMsg};
+use common::world_msg::{Bond, ClientMsg, SaveKind, ServerMsg};
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
 use crate::entities::NPC_NAME;
 use crate::friends::Friends;
+use crate::guild::Guild;
 use crate::requests::Requests;
 use crate::screens::moderator::PlayerRef;
-use crate::screens::player_card::{CardAction, PlayerCard};
+use crate::screens::player_card::{CardAction, Me, PlayerCard};
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
 use crate::theme;
@@ -48,6 +49,7 @@ struct NpcLine {
 enum Tab {
     Skills,
     Friends,
+    Guild,
 }
 
 /// Height of a tab's contents; the same for all, so the chat keeps its place.
@@ -69,6 +71,7 @@ pub struct PlayScreen {
     card: Option<PlayerCard>,
     /// What others ask this player.
     requests: Requests,
+    guild: Guild,
     tab: Tab,
     /// When to read the character again after a trade.
     reload_at: Option<Instant>,
@@ -106,6 +109,7 @@ impl PlayScreen {
             keys: WalkKeys::default(),
             closed: None,
             source: world.realm_primary.clone(),
+            guild: Guild::new(&world.game, &world.realm_id, id),
             world,
             message: None,
             card: None,
@@ -147,6 +151,7 @@ impl PlayScreen {
                 self.source = list.source;
             }
         }
+        self.guild.poll();
         if self.reload_at.is_some_and(|t| t <= Instant::now()) {
             self.reload_at = None;
             self.reload(ctx, api);
@@ -217,6 +222,7 @@ impl PlayScreen {
                 // The server sends it again if this is (still) an admin.
                 self.view.crystals.update(None);
                 self.catch_up_chat(ctx, api);
+                self.guild.read(ctx, api);
                 self.world.character = *character;
                 self.source = source;
             }
@@ -270,10 +276,16 @@ impl PlayScreen {
                     card.friend = friend;
                 }
             }
-            ServerMsg::Asked { from, name, bond } => {
-                self.requests.add(from, name, bond, Instant::now());
-            }
-            ServerMsg::Social { text, .. } => {
+            ServerMsg::Asked {
+                from,
+                name,
+                bond,
+                guild,
+            } => self.requests.add(from, name, bond, guild, Instant::now()),
+            ServerMsg::Social { bond, text } => {
+                if bond == Bond::Guild {
+                    self.guild.read(ctx, api);
+                }
                 self.message = Some((false, text));
                 self.inspect();
             }
@@ -390,8 +402,12 @@ impl PlayScreen {
         let card = self.card.as_mut()?;
         // Not drawn yet in the frame of the click.
         let player = self.view.marked()?;
-        let (name, gold) = (self.view.name_of(card.id), self.world.character.gold);
-        match card.popup(ui.ctx(), player, ui.min_rect(), &name, gold)? {
+        let name = self.view.name_of(card.id);
+        let me = Me {
+            gold: self.world.character.gold,
+            rank: self.guild.info().map(|g| g.rank),
+        };
+        match card.popup(ui.ctx(), player, ui.min_rect(), &name, me)? {
             CardAction::Close => self.card = None,
             CardAction::Trade(amount) => self.conn.send(ClientMsg::Trade {
                 to: card.id,
@@ -428,11 +444,8 @@ impl PlayScreen {
             );
             ui.label(format!("· level {} · {} XP", ch.total_level, ch.total_xp));
         });
-        let guild = ch
-            .guild
-            .as_deref()
-            .map(|g| format!(" · {g}"))
-            .unwrap_or_default();
+        let guild = self.guild.info();
+        let guild = guild.map_or(String::new(), |g| format!(" · {}", g.name));
         ui.label(
             RichText::new(format!(
                 "{}, {} · {} player(s) here{guild}",
@@ -453,8 +466,15 @@ impl PlayScreen {
             theme::message(ui, &self.message);
         });
         ui.horizontal(|ui| {
-            for (tab, name) in [(Tab::Skills, "Skills"), (Tab::Friends, "Friends")] {
-                ui.selectable_value(&mut self.tab, tab, name);
+            for (tab, name) in [
+                (Tab::Skills, "Skills"),
+                (Tab::Friends, "Friends"),
+                (Tab::Guild, "Guild"),
+            ] {
+                let opened = ui.selectable_value(&mut self.tab, tab, name).changed();
+                if opened && tab == Tab::Guild {
+                    self.guild.read(ui.ctx(), api);
+                }
             }
         });
         theme::card(ui, |ui| {
@@ -468,6 +488,14 @@ impl PlayScreen {
                         .id_salt("friends")
                         .auto_shrink(false)
                         .show(ui, |ui| friends.show(ui, api));
+                }
+                Tab::Guild => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("guild")
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            self.guild.show(ui, api, |id| self.view.is_here(id));
+                        });
                 }
             }
         });

@@ -51,7 +51,7 @@ async fn reset_global(pool: &PgPool) -> sqlx::Result<()> {
 /// **Inputs:** `pool` – realm primary. **Output:** `Ok(())`. **Errors:** database errors.
 async fn reset_realm(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query(
-        "TRUNCATE character, character_skill, guild, guild_member, world_entity, activity_log,
+        "TRUNCATE character, character_skill, guild, guild_member, guild_invite, world_entity, activity_log,
                   chat_message, audit_log RESTART IDENTITY CASCADE",
     )
     .execute(pool)

@@ -47,6 +47,8 @@ pub enum ClientMsg {
 pub enum Bond {
     /// To be friends. This is between the two accounts.
     Friend,
+    /// To join the guild of the one who asks. This is between characters.
+    Guild,
 }
 
 /// The name of a player in the realm.
@@ -212,8 +214,11 @@ pub enum ServerMsg {
         from: i64,
         name: String,
         bond: Bond,
+        /// The guild to join.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        guild: Option<String>,
     },
-    /// News about this player's friends. What the client knows about them may be old now.
+    /// News about this player's friends or guild. What the client knows about them may be old now.
     Social { bond: Bond, text: String },
     /// Somebody said something; it is stored in the realm database.
     Chat { message: ChatMessage },

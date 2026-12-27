@@ -18,7 +18,7 @@ use common::map::town;
 use common::packet::Picture;
 use common::topology::Topology;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, EntityView, PlayerView, Progress, SaveState, ServerMsg};
+use common::world_msg::{Bond, ClientMsg, EntityView, PlayerView, Progress, SaveState, ServerMsg};
 use game_server::{AppState, Options, app};
 use reqwest::{Client, StatusCode};
 use serde_json::Value;
@@ -194,6 +194,22 @@ impl Harness {
             conn: WorldConn::open(&self.base, realm, token, id, || {}),
             town: RefCell::default(),
             names: RefCell::default(),
+        }
+    }
+
+    /// Creates an account with a character and enters the town with it.
+    ///
+    /// **Inputs:** `realm`. **Output:** the player, already in the town.
+    pub async fn someone(&self, realm: &str) -> Someone {
+        let (account, token) = self.account(Role::Player).await;
+        let id = self.character(realm, &token).await;
+        let conn = self.enter(realm, &token, id);
+        conn.wait_player(id, |_| true);
+        Someone {
+            account,
+            token,
+            id,
+            conn,
         }
     }
 
@@ -430,5 +446,52 @@ impl Player {
             ServerMsg::Closed { reason } => reason,
             _ => unreachable!(),
         }
+    }
+}
+
+/// A player in the town: account, session token, character and connection.
+pub struct Someone {
+    pub account: i64,
+    pub token: String,
+    pub id: i64,
+    pub conn: Player,
+}
+
+impl Someone {
+    /// The character's name. **Inputs:** `self`. **Output:** the name.
+    pub fn name(&self) -> String {
+        self.conn.names()[&self.id].clone()
+    }
+
+    /// Asks somebody for something. **Inputs:** `to`, `bond`. **Output:** none.
+    pub fn ask(&self, to: &Someone, bond: Bond) {
+        self.conn.wait_player(to.id, |_| true);
+        let to = to.id;
+        self.conn.send(ClientMsg::Ask { to, bond });
+    }
+
+    /// Answers a request. **Inputs:** `to` – who asked; `bond`; `accept`. **Output:** none.
+    pub fn answer(&self, to: &Someone, bond: Bond, accept: bool) {
+        let to = to.id;
+        self.conn.send(ClientMsg::Answer { to, bond, accept });
+    }
+
+    /// Waits for the popup of a request. **Inputs:** `from`. **Output:** the name and the guild shown
+    /// in it.
+    pub fn wait_asked(&self, from: &Someone) -> (String, Option<String>) {
+        match self
+            .conn
+            .wait(|m| matches!(m, ServerMsg::Asked { from: f, .. } if *f == from.id))
+        {
+            ServerMsg::Asked { name, guild, .. } => (name, guild),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Waits for news about friends or the guild. **Inputs:** `with` – part of the text.
+    /// **Output:** none.
+    pub fn wait_news(&self, with: &str) {
+        self.conn
+            .wait(|m| matches!(m, ServerMsg::Social { text, .. } if text.contains(with)));
     }
 }

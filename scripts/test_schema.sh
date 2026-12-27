@@ -51,7 +51,7 @@ tables() {
 # --- 1. placement ------------------------------------------------------------------
 GLOBAL_TABLES="account_login,account_profile,audit_log,friend_request,friendship,leaderboard_entry,presence"
 PROFILE_TABLES="account_profile,friendship,leaderboard_entry,presence"
-REALM_TABLES="activity_log,audit_log,character,character_skill,chat_message,entity_template,guild,guild_member,realm,region,skill,world_entity"
+REALM_TABLES="activity_log,audit_log,character,character_skill,chat_message,entity_template,guild,guild_invite,guild_member,realm,region,skill,world_entity"
 
 [ "$(tables global-primary global)" = "$GLOBAL_TABLES" ]; check "global primary holds exactly the global tables" $?
 for rep in global-replica-eu global-replica-na; do
@@ -107,6 +107,18 @@ for r in "${REALMS[@]}"; do
 		"$WOLF; UPDATE world_entity SET pos_x = NULL WHERE pos_x = -7" "null value in column"
 	expect_error "$r: an NPC's role is a known one" "$r-primary" "$r" \
 		"$WOLF; UPDATE world_entity SET npc_role = 'king' WHERE pos_x = -7" "world_entity_npc_role_check"
+	GUILD="$CHAR; INSERT INTO character (character_id, account_id, name) VALUES ($P + 1, 2, 'Probe_z');
+	       INSERT INTO guild (guild_id, name) VALUES ($P, 'Probe guild'); INSERT INTO guild_member VALUES ($P, $P, 'leader')"
+	expect_ok "$r: a guild with a leader and a warden is accepted" "$r-primary" "$r" \
+		"$GUILD; INSERT INTO guild_member VALUES ($P, $P + 1, 'warden')"
+	expect_error "$r: a guild has one leader" "$r-primary" "$r" \
+		"$GUILD; INSERT INTO guild_member VALUES ($P, $P + 1, 'leader')" "guild_one_leader"
+	expect_error "$r: a guild rank is a known one" "$r-primary" "$r" \
+		"$GUILD; INSERT INTO guild_member VALUES ($P, $P + 1, 'officer')" "guild_member_rank_check"
+	expect_error "$r: a character is in one guild" "$r-primary" "$r" \
+		"$GUILD; INSERT INTO guild (guild_id, name) VALUES ($P + 1, 'Probe guild 2'); INSERT INTO guild_member VALUES ($P + 1, $P)" "guild_member_character_id_key"
+	expect_error "$r: a guild name has 3..32 characters" "$r-primary" "$r" \
+		"$GUILD; UPDATE guild SET name = 'ab' WHERE guild_id = $P" "guild_name_check"
 	expect_error "$r: character name is unique per realm" "$r-primary" "$r" \
 		"$CHAR; INSERT INTO character (character_id, account_id, name, gold) VALUES ($P + 1, 2, 'Probe_x', 0)" "character_realm_id_name_key"
 done

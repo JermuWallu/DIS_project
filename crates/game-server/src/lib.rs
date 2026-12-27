@@ -4,6 +4,7 @@
 //! - `GET /realms` – realms of this region with status (Fig 2)
 //! - `GET|POST /realms/{realm}/characters` – the caller's characters; create one (Fig 2)
 //! - `GET /realms/{realm}/chat` – earlier realm chat (SPEC Assumption 8)
+//! - `GET|POST /realms/{realm}/guild` – a character's guild; found one
 //! - `GET /realms/{realm}/world` – WebSocket of the 2D world: walk, train, trade, chat, inspect
 //!   (SPEC S2 and Decision 10)
 //! - `GET /mod/accounts/{id}/realms`, `GET /mod/characters?name=` – moderator reads from the realm
@@ -21,6 +22,7 @@
 pub mod chat;
 pub mod failover;
 pub mod friends;
+pub mod guild;
 mod jobs;
 pub mod leaderboard;
 pub mod moderation;
@@ -53,6 +55,10 @@ pub fn app(state: AppState) -> Router {
             get(realms::my_characters).post(realms::create_character),
         )
         .route("/realms/{realm}/chat", get(chat::read_chat))
+        .route(
+            "/realms/{realm}/guild",
+            get(guild::show).post(guild::create),
+        )
         .route("/realms/{realm}/world", get(socket::world))
         .route("/mod/accounts/{id}/realms", get(moderation::account_realms))
         .route("/mod/characters", get(moderation::find_characters))

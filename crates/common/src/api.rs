@@ -158,6 +158,67 @@ pub struct FriendPlace {
     pub character: String,
 }
 
+/// What a member may do in a guild; a higher rank may do everything a lower one may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuildRank {
+    Member,
+    /// Guards the gate: invites people, and sends normal members away.
+    Warden,
+    /// Founded the guild, or took it over. There is exactly one.
+    Leader,
+}
+
+impl GuildRank {
+    /// The name in the database. **Inputs:** `self`. **Output:** e.g. `warden`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GuildRank::Member => "member",
+            GuildRank::Warden => "warden",
+            GuildRank::Leader => "leader",
+        }
+    }
+
+    /// Reads a rank from the database. **Inputs:** `text`. **Output:** the rank, if there is one.
+    pub fn parse(text: &str) -> Option<GuildRank> {
+        [GuildRank::Member, GuildRank::Warden, GuildRank::Leader]
+            .into_iter()
+            .find(|r| r.as_str() == text)
+    }
+
+    /// Whether this rank may invite characters. **Inputs:** `self`. **Output:** `true` if so.
+    pub fn may_invite(self) -> bool {
+        self >= GuildRank::Warden
+    }
+}
+
+/// A member of a guild as the others see it. Whether they are in the town isn't in here: the client
+/// hears of everybody who comes and goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildMember {
+    pub character_id: i64,
+    pub name: String,
+    pub rank: GuildRank,
+}
+
+/// A character's guild.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuildInfo {
+    pub name: String,
+    /// The character's own rank.
+    pub rank: GuildRank,
+    /// Everybody, highest rank first.
+    pub members: Vec<GuildMember>,
+}
+
+/// `POST /realms/{realm}/guild` body.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FoundGuildRequest {
+    /// The caller's character, who becomes the leader.
+    pub character_id: i64,
+    pub name: String,
+}
+
 /// One row of the global leaderboard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaderboardRow {

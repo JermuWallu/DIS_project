@@ -34,6 +34,7 @@ use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::failover::realm_group;
 use crate::friends::{run_answer, run_ask};
+use crate::guild::{run_invite, run_reply};
 use crate::jobs::{explain, run_chat, run_inspect, run_trade, run_training};
 use crate::realms::load_characters;
 use crate::state::{AppState, RealmHandle};
@@ -362,6 +363,9 @@ async fn run_world(st: AppState, realm: Arc<RealmHandle>, mut inbox: mpsc::Recei
                     Bond::Friend => {
                         tokio::spawn(run_ask(st.clone(), realm.clone(), from, to));
                     }
+                    Bond::Guild => {
+                        tokio::spawn(run_invite(realm.clone(), from, to));
+                    }
                 },
                 Effect::Answer {
                     by,
@@ -371,6 +375,9 @@ async fn run_world(st: AppState, realm: Arc<RealmHandle>, mut inbox: mpsc::Recei
                 } => match bond {
                     Bond::Friend => {
                         tokio::spawn(run_answer(st.clone(), realm.clone(), by, to, accept));
+                    }
+                    Bond::Guild => {
+                        tokio::spawn(run_reply(realm.clone(), by, to, accept));
                     }
                 },
                 Effect::StoreChat(id, body) => {

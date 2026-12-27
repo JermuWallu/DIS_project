@@ -388,7 +388,7 @@ pub fn generate(topo: &Topology, sizes: Sizes, seed: u64) -> World {
                 let g = rng.random_range(0..data.guilds.len());
                 let rank = match data.guilds[g].members.len() {
                     0 => "leader",
-                    1 | 2 => "officer",
+                    1 | 2 => "warden",
                     _ => "member",
                 };
                 data.guilds[g].members.push((c.id, rank));

@@ -1,6 +1,6 @@
 //! Database work of the 2D world. The loop in [`crate::socket`] never waits for a database: it starts
-//! these jobs, and each reports back with [`Event::Done`]. Friend requests have theirs in
-//! [`crate::friends`].
+//! these jobs, and each reports back with [`Event::Done`]. Friend requests and invitations have
+//! theirs in [`crate::friends`] and [`crate::guild`].
 
 use std::sync::Arc;
 
