@@ -49,8 +49,8 @@ tables() {
 }
 
 # --- 1. placement ------------------------------------------------------------------
-GLOBAL_TABLES="account_login,account_profile,audit_log,friend_request,friendship,leaderboard_entry"
-PROFILE_TABLES="account_profile,friendship,leaderboard_entry"
+GLOBAL_TABLES="account_login,account_profile,audit_log,friend_request,friendship,leaderboard_entry,presence"
+PROFILE_TABLES="account_profile,friendship,leaderboard_entry,presence"
 REALM_TABLES="activity_log,audit_log,character,character_skill,chat_message,entity_template,guild,guild_member,realm,region,skill,world_entity"
 
 [ "$(tables global-primary global)" = "$GLOBAL_TABLES" ]; check "global primary holds exactly the global tables" $?
@@ -113,8 +113,8 @@ done
 
 # --- 4. subscriptions finished their initial copy ---------------------------------------
 for rep in global-replica-eu global-replica-na; do
-	[ "$(psql_on "$rep" global "SELECT count(*) FILTER (WHERE srsubstate = 'r') || '/' || count(*) FROM pg_subscription_rel;")" = "3/3" ]
-	check "$rep: all 3 subscribed tables are ready" $?
+	[ "$(psql_on "$rep" global "SELECT count(*) FILTER (WHERE srsubstate = 'r') || '/' || count(*) FROM pg_subscription_rel;")" = "4/4" ]
+	check "$rep: all 4 subscribed tables are ready" $?
 done
 
 echo

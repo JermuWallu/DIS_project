@@ -5,8 +5,8 @@
 //! transaction per realm, and then compares checksums over all realm primaries.
 //!
 //! Like a game patch, it also brings the tables of older databases up to date: the global one
-//! ([`GLOBAL_PATCHES`]) and the realms' ([`SCHEMA_PATCHES`]). Nothing is changed when they already
-//! are.
+//! ([`GLOBAL_PATCHES`]), its regional copies ([`PROFILE_PATCHES`]) and the realms'
+//! ([`SCHEMA_PATCHES`]). Nothing is changed when they already are.
 //!
 //! Usage: `cargo run -p tools --bin patch_static`
 //! Output: one log line per realm and a final checksum; exit code 1 if the copies differ.
@@ -16,13 +16,13 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use common::db::{connect, static_checksum, wait_for_sync_standby};
 use common::static_data::{ENTITY_TEMPLATES, SKILLS};
-use common::topology::Topology;
-use sqlx::PgPool;
+use common::topology::{Region, Topology};
+use sqlx::{AssertSqlSafe, PgPool};
 use tracing::info;
 
 /// Changes of the global database since the first deployment. Each is harmless to repeat, and is
 /// also part of `sql/global.sql` for new databases.
-const GLOBAL_PATCHES: [&str; 1] = [
+const GLOBAL_PATCHES: [&str; 4] = [
     // Phase 8: friend requests between players in the town.
     "CREATE TABLE IF NOT EXISTS friend_request (
          from_id   bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
@@ -31,7 +31,33 @@ const GLOBAL_PATCHES: [&str; 1] = [
          denied_at timestamptz,
          PRIMARY KEY (from_id, to_id),
          CHECK (from_id <> to_id))",
+    // Phase 8: who is online, replicated to the regions.
+    "CREATE TABLE IF NOT EXISTS presence (
+         account_id     bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
+         region_id      text        NOT NULL,
+         realm_id       text,
+         character_name text,
+         seen_at        timestamptz NOT NULL DEFAULT now(),
+         PRIMARY KEY (account_id, region_id),
+         CHECK ((realm_id IS NULL) = (character_name IS NULL)))",
+    "GRANT SELECT ON presence TO replicator",
+    "DO $$ BEGIN
+         IF NOT EXISTS (SELECT FROM pg_publication_tables
+                         WHERE pubname = 'profile_pub' AND tablename = 'presence') THEN
+             ALTER PUBLICATION profile_pub ADD TABLE presence;
+         END IF;
+     END $$",
 ];
+
+/// Changes of the regional copies of the global database: logical replication carries rows, but not
+/// new tables. Also part of `sql/global_profile.sql`.
+const PROFILE_PATCHES: [&str; 1] = ["CREATE TABLE IF NOT EXISTS presence (
+         account_id     bigint      NOT NULL,
+         region_id      text        NOT NULL,
+         realm_id       text,
+         character_name text,
+         seen_at        timestamptz NOT NULL,
+         PRIMARY KEY (account_id, region_id))"];
 
 /// Schema changes of the realm databases since the first deployment. Each is harmless to repeat, and is also part of
 /// `sql/realm.sql` for new databases.
@@ -69,6 +95,31 @@ async fn patch_global(topo: &Topology) -> anyhow::Result<()> {
         sqlx::query(sql).execute(&mut *tx).await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+/// Applies the schema changes to a region's copy of the global database, and has its subscription
+/// look for tables that are new in the publication. Runs after [`patch_global`].
+///
+/// **Inputs:** `region`. **Output:** `Ok(())` once the new tables are subscribed; their first copy
+/// goes on in the background.
+/// **Errors:** the replica, or the global primary from there, can't be reached; any database error.
+async fn patch_profiles(region: &Region) -> anyhow::Result<()> {
+    let pool = connect(&region.replica, 1).await?;
+    for sql in PROFILE_PATCHES {
+        sqlx::query(sql).execute(&pool).await?;
+    }
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT quote_ident(subname) FROM pg_subscription
+          WHERE subdbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_all(&pool)
+    .await?;
+    for name in names {
+        // Not possible inside a transaction, and does nothing if there is no new table.
+        let refresh = format!("ALTER SUBSCRIPTION {name} REFRESH PUBLICATION");
+        sqlx::raw_sql(AssertSqlSafe(refresh)).execute(&pool).await?;
+    }
     Ok(())
 }
 
@@ -167,7 +218,12 @@ async fn main() -> anyhow::Result<()> {
     tools::init_logging();
     let topo = Topology::load_default()?;
     patch_global(&topo).await.context("patch global")?;
-    info!("global database up to date");
+    for region in &topo.regions {
+        patch_profiles(region)
+            .await
+            .with_context(|| format!("patch {}", region.replica.service))?;
+    }
+    info!("global database and its regional copies up to date");
 
     let mut sums = Vec::new();
     for (_, realm) in topo.realms() {

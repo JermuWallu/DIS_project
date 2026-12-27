@@ -197,6 +197,13 @@ impl Api {
         self.get(&format!("{game}/friends"))
     }
 
+    /// Ends a friendship, for both.
+    ///
+    /// **Inputs:** `game`; `friend` – account id. **Output:** none. **Errors:** see [`Api::send`].
+    pub fn unfriend(&self, game: &str, friend: i64) -> Result<(), String> {
+        self.delete(&format!("{game}/friends/{friend}"))
+    }
+
     /// The global leaderboard (regional replica of the global DB).
     ///
     /// **Inputs:** `game`, `limit`. **Output:** top rows + own row. **Errors:** see [`Api::send`].

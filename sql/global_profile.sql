@@ -32,3 +32,12 @@ CREATE TABLE leaderboard_entry (
     PRIMARY KEY (account_id, region_id)
 );
 CREATE INDEX leaderboard_entry_xp ON leaderboard_entry (total_xp DESC);
+
+CREATE TABLE presence (
+    account_id     bigint      NOT NULL,
+    region_id      text        NOT NULL,
+    realm_id       text,
+    character_name text,
+    seen_at        timestamptz NOT NULL,
+    PRIMARY KEY (account_id, region_id)
+);

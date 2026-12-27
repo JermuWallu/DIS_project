@@ -5,6 +5,7 @@ use common::auth::Role;
 use eframe::egui;
 
 use crate::api::Api;
+use crate::friends::Friends;
 use crate::logo::Logo;
 use crate::screens::admin::AdminScreen;
 use crate::screens::login::{LoginOutcome, LoginScreen};
@@ -26,6 +27,8 @@ enum Screen {
 pub struct WoahApp {
     api: Api,
     account: Option<AccountInfo>,
+    /// Kept across all screens: in the menus, reading it tells the servers that the player is online.
+    friends: Friends,
     screen: Screen,
     logo: Logo,
 }
@@ -42,6 +45,7 @@ impl WoahApp {
         WoahApp {
             api,
             account: None,
+            friends: Friends::default(),
             screen: Screen::Login(LoginScreen::new(None)),
             logo: Logo::new(&cc.egui_ctx),
         }
@@ -103,6 +107,7 @@ impl eframe::App for WoahApp {
             Some(Nav::Logout) => {
                 self.api.logout();
                 self.account = None;
+                self.friends = Friends::default();
                 self.screen = Screen::Login(LoginScreen::new(Some((false, "Logged out.".into()))));
             }
             Some(Nav::Realms) => {
@@ -123,9 +128,16 @@ impl eframe::App for WoahApp {
             }
             None => {}
         }
+        if self.account.is_some() {
+            let needed = match &self.screen {
+                Screen::Play(play) => play.shows_friends(),
+                _ => true,
+            };
+            self.friends.poll(&ctx, &self.api, needed);
+        }
         // The town fills the window; every other screen is a page that can scroll.
         if let Screen::Play(play) = &mut self.screen {
-            if let Some(player) = play.show(ui, &self.api)
+            if let Some(player) = play.show(ui, &self.api, &mut self.friends)
                 && let Some(acc) = &self.account
             {
                 self.screen = Screen::Moderator(Box::new(ModeratorScreen::for_player(
@@ -150,7 +162,7 @@ impl eframe::App for WoahApp {
                     }
                 }
                 Screen::RealmSelect(rs) => {
-                    if let RealmOutcome::Enter(e) = rs.show(ui, &self.api) {
+                    if let RealmOutcome::Enter(e) = rs.show(ui, &self.api, &mut self.friends) {
                         self.screen = Screen::Play(Box::new(PlayScreen::new(&ctx, &self.api, *e)));
                     }
                 }

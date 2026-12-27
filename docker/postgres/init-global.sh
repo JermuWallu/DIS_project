@@ -8,4 +8,4 @@ set -euo pipefail
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -f /sql/global.sql
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
-	-c "GRANT SELECT ON account_profile, friendship, leaderboard_entry TO replicator;"
+	-c "GRANT SELECT ON account_profile, friendship, leaderboard_entry, presence TO replicator;"

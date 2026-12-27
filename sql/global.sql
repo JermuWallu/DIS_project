@@ -56,6 +56,19 @@ CREATE TABLE leaderboard_entry (
 );
 CREATE INDEX leaderboard_entry_xp ON leaderboard_entry (total_xp DESC);
 
+-- Who is online, for their friends. Each regional game server writes the rows of its own region, like
+-- in leaderboard_entry, and renews seen_at; a row counts for a minute. realm_id and character_name
+-- say in which town the account is, and are NULL in the menus.
+CREATE TABLE presence (
+    account_id     bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
+    region_id      text        NOT NULL,
+    realm_id       text,
+    character_name text,
+    seen_at        timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, region_id),
+    CHECK ((realm_id IS NULL) = (character_name IS NULL))
+);
+
 -- Staff and security actions (Part 1 §4.1). Not published: it stays in the global layer.
 -- actor_id/target_id are plain columns (no FK) so the trail survives account deletion.
 CREATE TABLE audit_log (
@@ -70,4 +83,5 @@ CREATE INDEX audit_log_target ON audit_log (target_id, created_at DESC);
 
 -- Logical replication of the public profile fragment to every region (Part 1 Table 4:
 -- asynchronous read replica in each region). account_login and audit_log are left out.
-CREATE PUBLICATION profile_pub FOR TABLE account_profile, friendship, leaderboard_entry;
+CREATE PUBLICATION profile_pub
+    FOR TABLE account_profile, friendship, leaderboard_entry, presence;

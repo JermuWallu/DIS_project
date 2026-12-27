@@ -11,8 +11,10 @@
 //! - `GET|POST /admin/realms/{realm}/entities`, `PATCH|DELETE …/{id}` – world editor (S4)
 //! - `GET /admin/cluster` – node roles, sync state and lag (Fig 4)
 //! - `GET /friends`, `GET /leaderboard` – from the regional replica of the global DB (Fig 2)
+//! - `DELETE /friends/{account}` – ends a friendship, on the global primary
 //!
-//! Background jobs: the leaderboard push ([`leaderboard`]) and the failover monitor ([`failover`]).
+//! Background jobs: the leaderboard push ([`leaderboard`]), who is online ([`presence`]) and the
+//! failover monitor ([`failover`]).
 //! Each realm's 2D world has its own loop ([`socket`]) that applies the rules in [`tick`]. Positions
 //! travel over UDP ([`udp`]), on the same port number.
 
@@ -23,6 +25,7 @@ mod jobs;
 pub mod leaderboard;
 pub mod moderation;
 pub mod play;
+pub mod presence;
 pub mod realms;
 pub mod saves;
 pub mod social;
@@ -33,7 +36,7 @@ pub mod udp;
 pub mod world;
 
 use axum::Router;
-use axum::routing::{get, patch};
+use axum::routing::{delete, get, patch};
 
 pub use state::{AppState, Options};
 
@@ -63,6 +66,7 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/admin/cluster", get(failover::cluster))
         .route("/friends", get(social::friends))
+        .route("/friends/{account}", delete(friends::unfriend))
         .route("/leaderboard", get(social::leaderboard))
         .with_state(state)
 }
@@ -72,14 +76,15 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// Starts the background jobs of a game server: the leaderboard push (Part 1 Table 4) and the
-/// realm failover monitor (§3.4).
+/// Starts the background jobs of a game server: the leaderboard push (Part 1 Table 4), the online
+/// status, and the realm failover monitor (§3.4).
 ///
 /// **Inputs:** `state`. **Output:** none; jobs run as tokio tasks (skipped when
 /// `opts.background_jobs` is false, as in tests).
 pub fn spawn_background_jobs(state: &AppState) {
     if state.opts.background_jobs {
         tokio::spawn(leaderboard::run(state.clone()));
+        tokio::spawn(presence::run(state.clone()));
         tokio::spawn(failover::run(state.clone()));
     }
 }

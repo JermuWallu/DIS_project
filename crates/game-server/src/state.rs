@@ -4,7 +4,8 @@
 //! - each realm's primary (writes and the player's own reads), standby (failover) and replica
 //!   (moderator reads),
 //! - the region's logical replica of the global profile tables (friends, leaderboard, profiles),
-//! - the global primary only for the leaderboard push and for accounts created moments ago.
+//! - the global primary only for the leaderboard push, friend requests, the online status, and
+//!   accounts created moments ago.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -19,6 +20,7 @@ use common::map::Sight;
 use common::topology::{Realm, Region, Topology};
 use sqlx::PgPool;
 
+use crate::presence::Presence;
 use crate::socket::WorldHandle;
 use crate::udp::UdpPort;
 
@@ -208,7 +210,7 @@ pub struct AppState {
     pub topo: Arc<Topology>,
     pub region: Arc<Region>,
     pub jwt: JwtKeys,
-    /// Global primary (leaderboard push, fallback profile lookups).
+    /// Global primary (leaderboard push, friend requests, online status, fallback profile lookups).
     pub global: PgPool,
     /// This region's logical replica of the global profile tables.
     pub profile_replica: PgPool,
@@ -218,6 +220,8 @@ pub struct AppState {
     pub realm_order: Arc<Vec<String>>,
     /// The way for everybody's positions.
     pub udp: Arc<UdpPort>,
+    /// Signs of life from accounts in the menus.
+    pub presence: Arc<Presence>,
     pub opts: Options,
 }
 
@@ -266,6 +270,7 @@ impl AppState {
             region: Arc::new(region),
             topo: Arc::new(topo),
             jwt,
+            presence: Arc::default(),
             udp: Arc::new(UdpPort::bind(&opts.udp_listen, opts.udp_public_port)?),
             opts,
         })

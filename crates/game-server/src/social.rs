@@ -1,17 +1,18 @@
-//! Friends, the global leaderboard (Fig 2) and nicknames: read from this region's replica of the
-//! global DB.
+//! Friends with their online status, the global leaderboard (Fig 2) and nicknames: read from this
+//! region's replica of the global DB.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Query, State};
-use common::api::{FriendInfo, Leaderboard, LeaderboardRow, Sourced};
+use common::api::{FriendInfo, FriendPlace, Leaderboard, LeaderboardRow, Sourced};
 use common::error::AppError;
 use common::extract::AuthUser;
 use serde::Deserialize;
 use sqlx::PgPool;
 
+use crate::presence::FRESH_FOR;
 use crate::state::AppState;
 
 /// Reads nicknames from the region's profile replica.
@@ -41,8 +42,12 @@ pub(crate) fn nickname(names: &HashMap<i64, String>, id: i64) -> String {
         .unwrap_or_else(|| format!("account {id}"))
 }
 
-/// `GET /friends`: the caller's friends from the regional replica, plus the realms of this region
-/// where each friend has characters (read from each realm's async replica).
+/// A friend as read by [`friends`]: account, nickname, status, online, realm id and character.
+type FriendRow = (i64, String, String, bool, Option<String>, Option<String>);
+
+/// `GET /friends`: the caller's friends from the regional replica, those who are online first, plus
+/// the realms of this region where each friend has characters (read from each realm's async replica).
+/// The request also counts as a sign of life of the caller ([`crate::presence`]).
 ///
 /// **Inputs:** bearer token. **Output:** friends with their source node.
 /// **Errors:** 503 if the regional replica is down. A realm that is down is skipped.
@@ -50,12 +55,21 @@ pub async fn friends(
     State(st): State<AppState>,
     user: AuthUser,
 ) -> Result<Json<Sourced<Vec<FriendInfo>>>, AppError> {
-    let rows = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT p.account_id, p.nickname, p.status
+    st.presence.seen(user.account_id, Instant::now());
+    // A friend can be online in several regions; a town counts more than the menus.
+    let rows = sqlx::query_as::<_, FriendRow>(
+        "SELECT p.account_id, p.nickname, p.status,
+                w.account_id IS NOT NULL AS online, w.realm_id, w.character_name
            FROM friendship f JOIN account_profile p ON p.account_id = f.friend_id
-          WHERE f.account_id = $1 ORDER BY p.nickname",
+           LEFT JOIN LATERAL (
+                SELECT * FROM presence s
+                 WHERE s.account_id = p.account_id
+                   AND s.seen_at > now() - make_interval(secs => $2)
+                 ORDER BY s.realm_id IS NULL, s.seen_at DESC LIMIT 1) w ON true
+          WHERE f.account_id = $1 ORDER BY online DESC, p.nickname",
     )
     .bind(user.account_id)
+    .bind(FRESH_FOR.as_secs_f64())
     .fetch_all(&st.profile_replica)
     .await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.0).collect();
@@ -79,12 +93,19 @@ pub async fn friends(
     }
     let data = rows
         .into_iter()
-        .map(|(account_id, nickname, status)| FriendInfo {
-            realms: realms_of.remove(&account_id).unwrap_or_default(),
-            account_id,
-            nickname,
-            status,
-        })
+        .map(
+            |(account_id, nickname, status, online, realm_id, character)| FriendInfo {
+                realms: realms_of.remove(&account_id).unwrap_or_default(),
+                account_id,
+                nickname,
+                status,
+                online,
+                place: realm_id.zip(character).map(|(id, character)| FriendPlace {
+                    realm: st.topo.realm(&id).map_or(id, |(_, r)| r.name.clone()),
+                    character,
+                }),
+            },
+        )
         .collect();
     Ok(Json(Sourced {
         source: st.region.replica.service.clone(),

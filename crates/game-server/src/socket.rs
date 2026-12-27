@@ -194,6 +194,12 @@ impl WorldHandle {
         self.visitors.read().expect("visitors").get(&id).cloned()
     }
 
+    /// Everybody in the town. **Inputs:** none. **Output:** who they are.
+    pub(crate) fn visitors(&self) -> Vec<Visitor> {
+        let here = self.visitors.read().expect("visitors");
+        here.values().cloned().collect()
+    }
+
     /// Notes who is in the town, if that has changed. **Inputs:** `conns`. **Output:** none.
     fn note_visitors(&self, conns: &HashMap<i64, Conn>) {
         let known = self.visitors.read().expect("visitors");

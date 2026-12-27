@@ -39,7 +39,7 @@ struct Args {
 /// **Inputs:** `pool` – global primary. **Output:** `Ok(())`. **Errors:** database errors.
 async fn reset_global(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query(
-        "TRUNCATE account_profile, account_login, friendship, friend_request, leaderboard_entry, audit_log RESTART IDENTITY CASCADE",
+        "TRUNCATE account_profile, account_login, friendship, friend_request, leaderboard_entry, presence, audit_log RESTART IDENTITY CASCADE",
     )
     .execute(pool)
     .await?;

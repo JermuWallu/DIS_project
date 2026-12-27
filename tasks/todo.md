@@ -228,14 +228,14 @@ Details: `tasks/plan.md`, Phase 8.
   - [x] after a denial, asking again is refused for 5 minutes, also after a server restart and on another realm; the one who denied may ask at any time
   - [x] refused with a reason: yourself, your own other characters, somebody who is a friend already or has left, an answer to a request that doesn't exist or is too old
   - [x] if the global database is down, the player gets a message and the town goes on
-- [ ] **Task 41: The friends tab with online status (M)** **Verify:** `game-server/tests/presence.rs` across both regions; an update test that starts from the old tables; `test_schema.sh` and `test_topology.sh` with the new tables **Depends on:** 40
-  - [ ] the tab and the realm selection show online or offline, and realm and character for friends in a town, also when the friend plays in the other region
-  - [ ] entering and leaving a town shows within 15 seconds; closing the client within 30
-  - [ ] when a region goes down, its players are offline after about a minute
-  - [ ] removing a friend removes them for both
-  - [ ] existing databases get the new table without losing data, and running the update twice changes nothing
-- [ ] **Checkpoint I: friends work**
-  - [ ] two real clients off-screen on this PC: ask, deny, wait, ask again, accept, see each other's status in both regions
+- [x] **Task 41: The friends tab with online status (M)** **Verify:** `game-server/tests/presence.rs` across both regions; an update test that starts from the old tables; `test_schema.sh` and `test_topology.sh` with the new tables **Depends on:** 40
+  - [x] the tab and the realm selection show online or offline, and realm and character for friends in a town, also when the friend plays in the other region
+  - [x] entering and leaving a town shows within 15 seconds; closing the client within 30
+  - [x] when a region goes down, its players are offline after about a minute
+  - [x] removing a friend removes them for both
+  - [x] existing databases get the new table without losing data, and running the update twice changes nothing
+- [x] **Checkpoint I: friends work**
+  - [x] two real clients off-screen on this PC: ask, deny, wait, ask again, accept, see each other's status in both regions
 - [ ] **Task 42: Found a guild, invite, join (M)** **Verify:** `game-server/tests/guild.rs`; client tests for the tab; `test_schema.sh` for the new rules in the database **Depends on:** 40
   - [ ] a character without a guild founds one and is its leader; a name that is taken or not allowed is refused
   - [ ] leader and Wardens invite from the popup of a player; accepting makes the character a normal member, and both sides see it at once

@@ -74,8 +74,8 @@ has_table="SELECT to_regclass('public.account_login') IS NOT NULL;"
 for rep in "${REPLICAS[@]}"; do
 	[ "$(psql_on "$rep" global "$has_table" 2>/dev/null)" = "f" ]; check "no account_login on $rep" $?
 	[ "$(psql_on "$rep" global "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'
-	      AND tablename IN ('account_profile', 'friendship', 'leaderboard_entry');" 2>/dev/null)" = "3" ]
-	check "$rep has the 3 profile tables" $?
+	      AND tablename IN ('account_profile', 'friendship', 'leaderboard_entry', 'presence');" 2>/dev/null)" = "4" ]
+	check "$rep has the 4 profile tables" $?
 done
 
 # --- 5. logical replication carries data ---------------------------------------------

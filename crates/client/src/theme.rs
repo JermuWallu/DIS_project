@@ -73,6 +73,19 @@ pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     )
 }
 
+/// A small light that shows whether somebody is there.
+///
+/// **Inputs:** `ui`; `on`. **Output:** none.
+pub fn light(ui: &mut egui::Ui, on: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+    let painter = ui.painter();
+    if on {
+        painter.circle_filled(rect.center(), 4.0, GREEN);
+    } else {
+        painter.circle_stroke(rect.center(), 3.5, Stroke::new(1.0, Color32::GRAY));
+    }
+}
+
 /// Shows an error or info message line if there is one.
 ///
 /// **Inputs:** `ui`; `msg` – `Some((is_error, text))`. **Output:** none.

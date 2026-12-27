@@ -11,7 +11,10 @@
 
 use std::sync::Arc;
 
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use common::error::AppError;
+use common::extract::AuthUser;
 use common::game::{ANSWER_WITHIN, DENIED_FOR};
 use common::world_msg::{Bond, ServerMsg};
 use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
@@ -198,6 +201,38 @@ pub async fn answer(pool: &PgPool, by: i64, from: i64, accept: bool) -> Result<(
     }
     tx.commit().await?;
     Ok(())
+}
+
+/// Ends a friendship, for both.
+///
+/// **Inputs:** `pool` – global primary; `a`, `b` – accounts. **Output:** none.
+/// **Errors:** 404 they aren't friends; database errors.
+pub async fn part(pool: &PgPool, a: i64, b: i64) -> Result<(), AppError> {
+    let mut tx = lock_both(pool, a, b).await?;
+    let ended =
+        sqlx::query("DELETE FROM friendship WHERE (account_id, friend_id) IN (($1, $2), ($2, $1))")
+            .bind(a)
+            .bind(b)
+            .execute(&mut *tx)
+            .await?;
+    if ended.rows_affected() == 0 {
+        return Err(AppError::NotFound("you aren't friends".into()));
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `DELETE /friends/{account}`: removes a friend, for both sides.
+///
+/// **Inputs:** the friend's account id; bearer token. **Output:** 204.
+/// **Errors:** 404 not a friend; 503 global primary down.
+pub async fn unfriend(
+    State(st): State<AppState>,
+    Path(friend): Path<i64>,
+    user: AuthUser,
+) -> Result<StatusCode, AppError> {
+    part(&st.global, user.account_id, friend).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Who a character is: from the town, or from the realm database if they have left.

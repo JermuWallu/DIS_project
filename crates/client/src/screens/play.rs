@@ -15,6 +15,7 @@ use eframe::egui::{self, RichText};
 
 use crate::api::Api;
 use crate::entities::NPC_NAME;
+use crate::friends::Friends;
 use crate::requests::Requests;
 use crate::screens::moderator::PlayerRef;
 use crate::screens::player_card::{CardAction, PlayerCard};
@@ -42,6 +43,16 @@ struct NpcLine {
     text: String,
 }
 
+/// What the panel beside the town shows above the chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Skills,
+    Friends,
+}
+
+/// Height of a tab's contents; the same for all, so the chat keeps its place.
+const TAB: f32 = 252.0;
+
 /// State of the play screen.
 pub struct PlayScreen {
     world: EnterWorld,
@@ -58,6 +69,7 @@ pub struct PlayScreen {
     card: Option<PlayerCard>,
     /// What others ask this player.
     requests: Requests,
+    tab: Tab,
     /// When to read the character again after a trade.
     reload_at: Option<Instant>,
     t_reload: Option<Task<Sourced<Vec<CharacterInfo>>>>,
@@ -98,6 +110,7 @@ impl PlayScreen {
             message: None,
             card: None,
             requests: Requests::default(),
+            tab: Tab::Skills,
             reload_at: None,
             t_reload: None,
             chat: Vec::new(),
@@ -107,6 +120,11 @@ impl PlayScreen {
             focus_chat: false,
             t_chat_read: None,
         }
+    }
+
+    /// Whether the friends tab is open. **Inputs:** `self`. **Output:** `true` if so.
+    pub fn shows_friends(&self) -> bool {
+        self.tab == Tab::Friends
     }
 
     /// Collects finished HTTP requests and starts the ones that are due.
@@ -162,9 +180,12 @@ impl PlayScreen {
 
     /// Takes messages from the world connection and sends the player's keys.
     ///
-    /// **Inputs:** `ctx`, `api`. **Output:** none.
-    fn play(&mut self, ctx: &egui::Context, api: &Api) {
+    /// **Inputs:** `ctx`, `api`, `friends`. **Output:** none.
+    fn play(&mut self, ctx: &egui::Context, api: &Api, friends: &mut Friends) {
         while let Some(msg) = self.conn.try_recv() {
+            if let ServerMsg::Social { .. } = msg {
+                friends.changed();
+            }
             self.receive(msg, ctx, api);
         }
         let (pressed, down) = read_keys(ctx);
@@ -307,16 +328,22 @@ impl PlayScreen {
 
     /// Draws the screen.
     ///
-    /// **Inputs:** `ui`, `api`. **Output:** the player whose moderator page was asked for, if any.
-    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) -> Option<PlayerRef> {
+    /// **Inputs:** `ui`, `api`; `friends` – of the player. **Output:** the player whose moderator
+    /// page was asked for, if any.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        api: &Api,
+        friends: &mut Friends,
+    ) -> Option<PlayerRef> {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, api);
-        self.play(&ctx, api);
+        self.play(&ctx, api, friends);
         egui::Panel::right("sheet")
             .exact_size(PANEL)
             .resizable(false)
             .frame(egui::Frame::side_top_panel(ui.style()).inner_margin(12.0))
-            .show(ui, |ui| self.side(ui));
+            .show(ui, |ui| self.side(ui, api, friends));
         let town = egui::CentralPanel::no_frame().show(ui, |ui| self.town(ui));
         town.inner
     }
@@ -383,10 +410,10 @@ impl PlayScreen {
         None
     }
 
-    /// Draws the panel beside the town: character, skills and chat.
+    /// Draws the panel beside the town: character, tabs and chat.
     ///
-    /// **Inputs:** `ui`. **Output:** none.
-    fn side(&mut self, ui: &mut egui::Ui) {
+    /// **Inputs:** `ui`, `api`, `friends`. **Output:** none.
+    fn side(&mut self, ui: &mut egui::Ui, api: &Api, friends: &mut Friends) {
         let ch = &self.world.character;
         ui.horizontal(|ui| {
             ui.label(theme::title(&ch.name));
@@ -425,40 +452,23 @@ impl PlayScreen {
             ui.set_height(20.0);
             theme::message(ui, &self.message);
         });
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Skills, "Skills"), (Tab::Friends, "Friends")] {
+                ui.selectable_value(&mut self.tab, tab, name);
+            }
+        });
         theme::card(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::Grid::new("skills")
-                .striped(true)
-                .num_columns(3)
-                .spacing([14.0, 3.0])
-                .show(ui, |ui| {
-                    for s in &ch.skills {
-                        ui.label(&s.name);
-                        ui.label(RichText::new(s.level.to_string()).strong());
-                        let progress = if s.level >= MAX_LEVEL {
-                            1.0
-                        } else {
-                            let lo = xp_for_level(s.level);
-                            let hi = xp_for_level(s.level + 1);
-                            (s.xp - lo) as f32 / (hi - lo).max(1) as f32
-                        };
-                        ui.add(
-                            egui::ProgressBar::new(progress)
-                                .desired_width(160.0)
-                                .desired_height(12.0),
-                        );
-                        ui.end_row();
-                    }
-                });
-            ui.label(
-                RichText::new("WASD: walk · E on a golden plate: train · click a player").small(),
-            );
-            if self.view.crystals.allowed() {
-                ui.label(
-                    RichText::new("Admin · C: show or hide the databases")
-                        .small()
-                        .color(theme::GOLD),
-                );
+            ui.set_height(TAB);
+            match self.tab {
+                Tab::Skills => self.skills(ui),
+                Tab::Friends => {
+                    friends.heading(ui);
+                    egui::ScrollArea::vertical()
+                        .id_salt("friends")
+                        .auto_shrink(false)
+                        .show(ui, |ui| friends.show(ui, api));
+                }
             }
         });
         ui.add_space(6.0);
@@ -466,6 +476,43 @@ impl PlayScreen {
             ui.set_width(ui.available_width());
             self.chat_panel(ui);
         });
+    }
+
+    /// Draws the skills with their progress, and what the keys do.
+    ///
+    /// **Inputs:** `ui`. **Output:** none.
+    fn skills(&self, ui: &mut egui::Ui) {
+        egui::Grid::new("skills")
+            .striped(true)
+            .num_columns(3)
+            .spacing([14.0, 3.0])
+            .show(ui, |ui| {
+                for s in &self.world.character.skills {
+                    ui.label(&s.name);
+                    ui.label(RichText::new(s.level.to_string()).strong());
+                    let progress = if s.level >= MAX_LEVEL {
+                        1.0
+                    } else {
+                        let lo = xp_for_level(s.level);
+                        let hi = xp_for_level(s.level + 1);
+                        (s.xp - lo) as f32 / (hi - lo).max(1) as f32
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(progress)
+                            .desired_width(160.0)
+                            .desired_height(12.0),
+                    );
+                    ui.end_row();
+                }
+            });
+        ui.label(RichText::new("WASD: walk · E on a golden plate: train · click a player").small());
+        if self.view.crystals.allowed() {
+            ui.label(
+                RichText::new("Admin · C: show or hide the databases")
+                    .small()
+                    .color(theme::GOLD),
+            );
+        }
     }
 
     /// Draws the realm chat in the space that is left.

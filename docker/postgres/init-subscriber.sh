@@ -8,7 +8,7 @@
 #   REPLICATION_PASSWORD        password of the `replicator` role on the publisher
 #   SUBSCRIPTION_NAME           e.g. profile_sub_eu; also the name of the logical slot on the publisher
 # Files: /sql/global_profile.sql (subscriber schema).
-# Output: a database that receives account_profile, friendship and leaderboard_entry from
+# Output: a database that receives account_profile, friendship, leaderboard_entry and presence from
 #         publication profile_pub through asynchronous logical replication.
 set -euo pipefail
 

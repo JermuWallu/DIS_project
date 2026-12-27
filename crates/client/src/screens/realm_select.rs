@@ -2,14 +2,15 @@
 //!
 //! - Region cards: picking a region switches to that region's game server.
 //! - Realm table and characters: read from the selected realm's primary database.
-//! - Friends and leaderboard: read from the region's replica of the global database.
+//! - Friends with their status ([`Friends`]) and leaderboard: read from the region's replica of the global database.
 //!
 //! Every panel shows a badge with the database node its data came from.
 
-use common::api::{CharacterInfo, FriendInfo, Leaderboard, RealmStatus, RegionInfo, Sourced};
+use common::api::{CharacterInfo, Leaderboard, RealmStatus, RegionInfo, Sourced};
 use eframe::egui::{self, RichText};
 
 use crate::api::Api;
+use crate::friends::Friends;
 use crate::task::{Task, take};
 use crate::theme;
 
@@ -20,7 +21,6 @@ pub struct RealmSelectScreen {
     realms: Vec<RealmStatus>,
     realm: Option<String>,
     characters: Option<Sourced<Vec<CharacterInfo>>>,
-    friends: Option<Sourced<Vec<FriendInfo>>>,
     leaderboard: Option<Sourced<Leaderboard>>,
     selected_character: Option<i64>,
     new_name: String,
@@ -28,7 +28,6 @@ pub struct RealmSelectScreen {
     t_regions: Option<Task<Vec<RegionInfo>>>,
     t_realms: Option<Task<Vec<RealmStatus>>>,
     t_chars: Option<Task<Sourced<Vec<CharacterInfo>>>>,
-    t_friends: Option<Task<Sourced<Vec<FriendInfo>>>>,
     t_board: Option<Task<Sourced<Leaderboard>>>,
     t_create: Option<Task<Sourced<CharacterInfo>>>,
 }
@@ -65,7 +64,6 @@ impl RealmSelectScreen {
             realms: Vec::new(),
             realm: None,
             characters: None,
-            friends: None,
             leaderboard: None,
             selected_character: None,
             new_name: String::new(),
@@ -73,7 +71,6 @@ impl RealmSelectScreen {
             t_regions: Some(Task::spawn(ctx, move || a.regions())),
             t_realms: None,
             t_chars: None,
-            t_friends: None,
             t_board: None,
             t_create: None,
         }
@@ -86,15 +83,13 @@ impl RealmSelectScreen {
         self.regions.get(self.region).map(|r| api.game_url(r))
     }
 
-    /// Starts loading realms, friends and leaderboard for the selected region.
+    /// Starts loading realms and leaderboard for the selected region.
     ///
     /// **Inputs:** `ctx`, `api`. **Output:** none.
     fn load_region(&mut self, ctx: &egui::Context, api: &Api) {
         let Some(game) = self.game(api) else { return };
         let (a, g) = (api.clone(), game.clone());
         self.t_realms = Some(Task::spawn(ctx, move || a.realms(&g)));
-        let (a, g) = (api.clone(), game.clone());
-        self.t_friends = Some(Task::spawn(ctx, move || a.friends(&g)));
         let (a, g) = (api.clone(), game);
         self.t_board = Some(Task::spawn(ctx, move || a.leaderboard(&g, 10)));
     }
@@ -150,12 +145,6 @@ impl RealmSelectScreen {
                 Err(e) => self.message = Some((true, e)),
             }
         }
-        if let Some(r) = take(&mut self.t_friends) {
-            match r {
-                Ok(f) => self.friends = Some(f),
-                Err(e) => self.message = Some((true, e)),
-            }
-        }
         if let Some(r) = take(&mut self.t_board) {
             match r {
                 Ok(b) => self.leaderboard = Some(b),
@@ -179,10 +168,13 @@ impl RealmSelectScreen {
 
     /// Draws the screen.
     ///
-    /// **Inputs:** `ui`, `api`. **Output:** [`RealmOutcome`].
-    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api) -> RealmOutcome {
+    /// **Inputs:** `ui`, `api`; `friends` – of the player. **Output:** [`RealmOutcome`].
+    pub fn show(&mut self, ui: &mut egui::Ui, api: &Api, friends: &mut Friends) -> RealmOutcome {
         let ctx = ui.ctx().clone();
         self.poll(&ctx, api);
+        if let Some(game) = self.game(api) {
+            friends.use_server(&game);
+        }
         let mut outcome = RealmOutcome::Stay;
 
         ui.horizontal(|ui| {
@@ -338,32 +330,8 @@ impl RealmSelectScreen {
 
         ui.columns(2, |cols| {
             theme::card(&mut cols[0], |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(theme::section("👥 Friends"));
-                    if let Some(f) = &self.friends {
-                        theme::db_badge(ui, &f.source);
-                    }
-                });
-                if let Some(f) = &self.friends {
-                    egui::Grid::new("friends").striped(true).show(ui, |ui| {
-                        for fr in &f.data {
-                            ui.label(RichText::new(&fr.nickname).strong());
-                            let region = self
-                                .regions
-                                .get(self.region)
-                                .map(|r| r.id.to_uppercase())
-                                .unwrap_or_default();
-                            let realms = if fr.realms.is_empty() {
-                                "—".to_string()
-                            } else {
-                                format!("{region} · {}", fr.realms.join(", "))
-                            };
-                            ui.label(realms);
-                            ui.label(&fr.status);
-                            ui.end_row();
-                        }
-                    });
-                }
+                friends.heading(ui);
+                friends.show(ui, api);
             });
             theme::card(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {

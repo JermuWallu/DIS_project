@@ -143,6 +143,19 @@ pub struct FriendInfo {
     pub status: String,
     /// Realms of this region where the friend has characters (read from each realm DB).
     pub realms: Vec<String>,
+    /// Signed in now, in any region.
+    pub online: bool,
+    /// The town the friend is in, if any.
+    pub place: Option<FriendPlace>,
+}
+
+/// Where a friend is playing now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FriendPlace {
+    /// Name of the realm.
+    pub realm: String,
+    /// Name of the friend's character there.
+    pub character: String,
 }
 
 /// One row of the global leaderboard.
