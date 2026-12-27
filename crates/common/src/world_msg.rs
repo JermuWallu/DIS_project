@@ -1,13 +1,15 @@
 //! Messages of the 2D world, sent as JSON over one WebSocket per player
 //! (`GET /realms/{realm}/world`, SPEC Decision 10).
 //!
-//! Clients send only *inputs*. Positions and every other result come from the server, which
-//! collects inputs and answers once per tick.
+//! Clients send only *inputs*. Every result comes from the server, which collects inputs and
+//! answers once per tick. Where everybody is travels apart from these messages, in small packets
+//! (see [`crate::packet`]).
 
 use serde::{Deserialize, Serialize};
 
 use crate::api::{CharacterInfo, CharacterOwner, ChatMessage, ClusterGroup, PublicCharacter};
 use crate::map::Dir;
+use crate::packet::Update;
 
 /// Length of one tick in milliseconds: a player walks at most one tile per tick.
 pub const TICK_MS: u64 = 200;
@@ -30,13 +32,22 @@ pub enum ClientMsg {
     Trade { to: i64, amount: i64 },
     /// Look at another player in the realm.
     Inspect { character_id: i64 },
+    /// The newest update that has arrived; the next ones hold what has changed since then.
+    Confirm { tick: u64 },
 }
 
-/// One player as everybody in the realm sees it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PlayerView {
+/// The name of a player in the realm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    #[serde(rename = "id")]
     pub character_id: i64,
     pub name: String,
+}
+
+/// One player as the others see it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerView {
+    pub character_id: i64,
     pub x: i32,
     pub y: i32,
     pub dir: Dir,
@@ -93,8 +104,17 @@ pub enum ServerMsg {
         /// Database node the character was read from.
         source: String,
     },
-    /// Everybody in the realm; sent after each tick in which something changed.
-    Players { tick: u64, players: Vec<PlayerView> },
+    /// Who has come and who has left; on entering, everybody who is here.
+    People {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        here: Vec<Person>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<i64>,
+    },
+    /// Where people are. Never sent as text: it travels as a packet, and the connection puts it
+    /// between the other messages.
+    #[serde(skip)]
+    Players(Update),
     /// Everything that stands in the town; sent on entering and whenever an admin has changed it.
     Entities { entities: Vec<EntityView> },
     /// A training session has been committed.

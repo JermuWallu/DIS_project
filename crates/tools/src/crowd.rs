@@ -298,8 +298,11 @@ impl Walker {
     /// **Output:** `false` when the server has ended the session.
     fn hear(&mut self, msg: ServerMsg, send: &dyn Fn(ClientMsg)) -> bool {
         match msg {
-            ServerMsg::Players { players, .. } => {
-                self.me = players.into_iter().find(|p| p.character_id == self.id);
+            ServerMsg::Players(update) => {
+                let me = update.players.into_iter();
+                if let Some(me) = me.rev().find(|p| p.character_id == self.id) {
+                    self.me = Some(me);
+                }
                 self.go_on(send);
             }
             ServerMsg::Chat { message } if message.character_id != self.id => {
@@ -313,7 +316,7 @@ impl Walker {
                 self.plan = Plan::Rest(Instant::now());
             }
             // A new connection starts with no key held.
-            ServerMsg::Welcome { .. } => (self.held, self.pressed) = (None, None),
+            ServerMsg::Welcome { .. } => (self.me, self.held, self.pressed) = (None, None, None),
             ServerMsg::Closed { reason } => {
                 tracing::warn!(character = self.id, %reason, "had to leave");
                 return false;
@@ -416,6 +419,7 @@ impl Walker {
 
 #[cfg(test)]
 mod tests {
+    use common::packet::Update;
     use common::world_msg::EntityView;
 
     use super::*;
@@ -437,6 +441,21 @@ mod tests {
         }
     }
 
+    /// News of player 7. **Inputs:** `x`, `y` – where they stand. **Output:** the message.
+    fn standing_at(x: i32, y: i32) -> ServerMsg {
+        ServerMsg::Players(Update {
+            tick: 1,
+            players: vec![PlayerView {
+                character_id: 7,
+                x,
+                y,
+                dir: Dir::Down,
+                training: None,
+            }],
+            gone: vec![],
+        })
+    }
+
     /// Players of the crowd go around entities: with something on three sides they leave by the
     /// fourth, wherever they are going.
     #[test]
@@ -454,17 +473,7 @@ mod tests {
                 level: 5,
             })
             .collect();
-        let here = || ServerMsg::Players {
-            tick: 1,
-            players: vec![PlayerView {
-                character_id: 7,
-                name: "Walker".into(),
-                x,
-                y,
-                dir: Dir::Down,
-                training: None,
-            }],
-        };
+        let here = || standing_at(x, y);
         let mut walks = 0;
         for seed in 0..20 {
             let mut walker = Walker::new(7, true, seed);
@@ -497,15 +506,7 @@ mod tests {
         let send = |msg| sent.borrow_mut().push(msg);
         walker.go_on(&send);
         assert!(sent.borrow().is_empty(), "not in the town yet");
-        let players = vec![PlayerView {
-            character_id: 7,
-            name: "Walker".into(),
-            x,
-            y,
-            dir: Dir::Down,
-            training: None,
-        }];
-        walker.hear(ServerMsg::Players { tick: 1, players }, &send);
+        walker.hear(standing_at(x, y), &send);
         for _ in 0..3 {
             walker.go_on(&send);
         }

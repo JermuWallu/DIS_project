@@ -185,11 +185,11 @@ Details: `tasks/plan.md`, Phase 7.
     - show the snapshots, then delete the old ones and keep fewer
     - later, when nothing depends on Docker running: move Docker's files out of the snapshots
   - Result on 27 Dec: 3.4 GB free before, 27 GB after. The leftovers took far more room than Docker showed. A second build with changed code now costs 45 MB, and the cleanup returns it
-- [ ] **Task 34: Small packets: only changes since the confirmed tick, names once (M)** **Verify:** unit tests for packets and tick rules; client tests for adding, moving and removing; `game-server/tests/tick_world.rs`, `chat.rs`, `play.rs`; `tools/tests/crowd.rs` **Depends on:** none (33 comes first because you asked for it)
-  - [ ] a newcomer gets all names and all players at once; after that only who changed, came or left. A second window and a reconnect get the full picture again
-  - [ ] standing still costs nothing once the last change is confirmed
-  - [ ] 1,000 random ticks with 30 % of all packets lost, late or doubled: afterwards every client's picture equals the server's
-  - [ ] damaged or foreign packets are refused without a crash
+- [x] **Task 34: Small packets: only changes since the confirmed tick, names once (M)** **Verify:** unit tests for packets and tick rules; client tests for adding, moving and removing; `game-server/tests/tick_world.rs`, `chat.rs`, `play.rs`; `tools/tests/crowd.rs` **Depends on:** none (33 comes first because you asked for it)
+  - [x] a newcomer gets all names and all players at once; after that only who changed, came or left. A second window and a reconnect get the full picture again
+  - [x] standing still costs nothing once the last change is confirmed
+  - [x] 1,000 random ticks with 30 % of all packets lost, late or doubled: afterwards every client's picture equals the server's
+  - [x] damaged or foreign packets are refused without a crash
 - [ ] **Task 35: The positions travel over UDP (M)** **Verify:** tests with real sockets: normal, wrong key, blocked, and a relay that drops 30 %; crowd test; the kernel's packet counters beside `traffic` **Depends on:** 34
   - [ ] after entering, positions arrive over UDP, and the WebSocket carries only what must arrive
   - [ ] a wrong key gets no answer and changes nothing; a packet can't move or impersonate anybody

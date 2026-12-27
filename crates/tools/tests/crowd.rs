@@ -90,8 +90,8 @@ async fn a_crowd_pays_whoever_asks() {
     let end = Instant::now() + Duration::from_secs(40);
     while here.len() < COUNT + 1 {
         assert!(Instant::now() < end, "only {} players came", here.len());
-        if let Some(ServerMsg::Players { players, .. }) = conn.recv(Duration::from_millis(200)) {
-            here = players.iter().map(|p| p.character_id).collect();
+        if let Some(ServerMsg::People { here: came, .. }) = conn.recv(Duration::from_millis(200)) {
+            here.extend(came.iter().map(|p| p.character_id));
         }
     }
     let ids: Vec<i64> = here.into_iter().collect();
@@ -123,7 +123,7 @@ async fn a_crowd_pays_whoever_asks() {
                 assert!(givers.insert(from), "{from} paid twice");
                 got += amount;
             }
-            Some(ServerMsg::Players { tick, .. }) => ticks.push((tick, Instant::now())),
+            Some(ServerMsg::Players(u)) => ticks.push((u.tick, Instant::now())),
             _ => {}
         }
     }
@@ -138,8 +138,8 @@ async fn a_crowd_pays_whoever_asks() {
     // The rush doesn't slow the world down.
     let end = Instant::now() + Duration::from_secs(2);
     while Instant::now() < end {
-        if let Some(ServerMsg::Players { tick, .. }) = conn.recv(Duration::from_millis(200)) {
-            ticks.push((tick, Instant::now()));
+        if let Some(ServerMsg::Players(u)) = conn.recv(Duration::from_millis(200)) {
+            ticks.push((u.tick, Instant::now()));
         }
     }
     let ((t0, at0), (t1, at1)) = (ticks[0], ticks[ticks.len() - 1]);
@@ -154,14 +154,13 @@ async fn a_crowd_pays_whoever_asks() {
     });
     let report = report.await.unwrap().unwrap();
     assert_eq!(report.players, COUNT + 2);
-    let lists = report.kinds["players"];
+    let lists = report.kinds["positions"];
     assert!(
         lists.messages <= 3 * 1000 / TICK_MS as usize + 1,
         "{report}"
     );
-    // Some walk and some stand, so a part of what is sent is already known.
-    assert!((1..report.entries).contains(&report.changed), "{report}");
-    assert!((1..lists.bytes).contains(&report.changed_bytes), "{report}");
+    // About 5 bytes for each player who moves, nothing for the others.
+    assert!(lists.bytes < 6 * (COUNT + 4) * lists.messages, "{report}");
 
     stop.store(true, Ordering::Relaxed);
     assert_eq!(running.join().unwrap().unwrap(), COUNT);

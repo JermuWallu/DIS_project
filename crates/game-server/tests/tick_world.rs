@@ -38,21 +38,19 @@ async fn players_see_each_other_only_within_their_realm() {
     bob.wait_player(a, |p| p.x <= spawn.0 - 3 && p.dir == Dir::Left);
     alice.send(ClientMsg::Walk { dir: None });
 
-    // Carol gets updates of her own world, and Alice and Bob are never in them. Character ids
-    // are per realm database, so compare names.
+    // Carol gets updates of her own world, and never hears of Alice and Bob. Character ids are per
+    // realm database, so compare names.
     carol.send(ClientMsg::Walk { dir: Some(Dir::Up) });
     carol.wait_player(c, |p| p.y < spawn.1);
-    let names: Vec<String> = carol
-        .drain_players(Duration::from_millis(600))
-        .into_iter()
-        .map(|p| p.name)
-        .collect();
+    carol.drain_players(Duration::from_millis(600));
+    let names = carol.names();
     let (_, mine) = h
         .get("/realms/silverpine/characters", &h.last_token(a))
         .await;
     let alice_name = mine["data"][0]["name"].as_str().unwrap().to_string();
-    assert!(!names.is_empty());
-    assert!(!names.contains(&alice_name), "{names:?}");
+    assert!(names.contains_key(&c), "herself");
+    assert!(!names.values().any(|n| *n == alice_name), "{names:?}");
+    assert_eq!(bob.names()[&a], alice_name);
 }
 
 /// A bad token, somebody else's character and an unknown character are refused with a reason.
@@ -287,13 +285,13 @@ async fn only_admins_get_the_database_state() {
         .unwrap();
     // The role is checked again every 5 s; replication to the region takes a moment too.
     tokio::time::sleep(Duration::from_secs(7)).await;
-    while admin.conn.try_recv().is_some() {}
+    admin.skip();
     others.push(admin);
     let end = Instant::now() + Duration::from_secs(2);
     let mut updates = 0;
     while Instant::now() < end {
         for o in &others {
-            match o.conn.recv(Duration::from_millis(10)) {
+            match o.recv(Duration::from_millis(10)) {
                 Some(m @ (ServerMsg::Cluster { .. } | ServerMsg::Save { .. })) => {
                     panic!("not for this player: {m:?}")
                 }
@@ -363,7 +361,7 @@ async fn entities_stand_in_the_town() {
     assert!(deleted.elapsed() < Duration::from_secs(1), "{deleted:?}");
     player.wait_player(id, |p| p.x > 30);
 
-    while let Some(m) = elsewhere.conn.try_recv() {
+    while let Some(m) = elsewhere.recv(Duration::ZERO) {
         if let ServerMsg::Entities { entities } = m {
             assert!(entities.iter().all(|e| e.name != name), "not in this realm");
         }
@@ -392,7 +390,7 @@ async fn npcs_talk_to_one_player() {
     let alice_in = h.enter("silverpine", &alice, a);
     let bob_in = h.enter("silverpine", &bob, b);
     alice_in.wait_entities(|all| all.iter().any(|e| e.entity_id == npc));
-    let me = alice_in.wait_player(a, |_| true);
+    alice_in.wait_player(a, |_| true);
     bob_in.wait_player(a, |_| true);
     alice_in.send(ClientMsg::Walk {
         dir: Some(Dir::Right),
@@ -408,12 +406,15 @@ async fn npcs_talk_to_one_player() {
         unreachable!()
     };
     assert_eq!((entity_id, name.as_str()), (npc, "Elder Test"));
-    let hello = format!("Hello, {}! I'm Elder Test. Welcome to Silverpine.", me.name);
+    let hello = format!(
+        "Hello, {}! I'm Elder Test. Welcome to Silverpine.",
+        alice_in.names()[&a]
+    );
     assert_eq!(text, hello);
 
     let end = Instant::now() + Duration::from_secs(1);
     while Instant::now() < end {
-        if let Some(m) = bob_in.conn.recv(Duration::from_millis(50)) {
+        if let Some(m) = bob_in.recv(Duration::from_millis(50)) {
             let heard = matches!(m, ServerMsg::NpcSays { .. } | ServerMsg::Chat { .. });
             assert!(!heard, "{m:?}");
         }

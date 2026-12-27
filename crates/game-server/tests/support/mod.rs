@@ -5,6 +5,7 @@
 //! seeded demo data and can run in parallel.
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +15,7 @@ use common::api::{CharacterInfo, ChatMessage, ClusterGroup};
 use common::auth::{Claims, JwtKeys, Role};
 use common::db::connect;
 use common::map::town;
+use common::packet::Picture;
 use common::topology::Topology;
 use common::world_client::WorldConn;
 use common::world_msg::{ClientMsg, EntityView, PlayerView, SaveState, ServerMsg};
@@ -190,6 +192,8 @@ impl Harness {
         self.tokens.lock().unwrap().insert(id, token.to_string());
         Player {
             conn: WorldConn::open(&self.base, realm, token, id, || {}),
+            town: RefCell::default(),
+            names: RefCell::default(),
         }
     }
 
@@ -237,10 +241,48 @@ const PATIENCE: Duration = Duration::from_secs(15);
 
 /// A player connected to the 2D world.
 pub struct Player {
-    pub conn: WorldConn,
+    conn: WorldConn,
+    /// Where everybody is, from the updates received so far.
+    town: RefCell<Picture>,
+    /// Everybody's name, by character.
+    names: RefCell<HashMap<i64, String>>,
 }
 
 impl Player {
+    /// The next message; what it says about players is remembered.
+    ///
+    /// **Inputs:** `time` – how long to wait. **Output:** the message, if one came.
+    pub fn recv(&self, time: Duration) -> Option<ServerMsg> {
+        let msg = self.conn.recv(time);
+        match &msg {
+            Some(ServerMsg::Players(update)) => {
+                self.town.borrow_mut().apply(update);
+            }
+            Some(ServerMsg::People { here, left }) => {
+                let mut names = self.names.borrow_mut();
+                names.retain(|id, _| !left.contains(id));
+                names.extend(here.iter().map(|p| (p.character_id, p.name.clone())));
+            }
+            // A new connection starts from the beginning.
+            Some(ServerMsg::Welcome { .. }) => {
+                self.town.take();
+                self.names.take();
+            }
+            _ => {}
+        }
+        msg
+    }
+
+    /// Throws away everything that has arrived. **Inputs:** none. **Output:** none.
+    pub fn skip(&self) {
+        while self.recv(Duration::ZERO).is_some() {}
+    }
+
+    /// The names of everybody in the realm. **Inputs:** none. **Output:** the names, by character.
+    pub fn names(&self) -> HashMap<i64, String> {
+        self.names.borrow().clone()
+    }
+
     /// Sends an input. **Inputs:** `msg`. **Output:** none.
     pub fn send(&self, msg: ClientMsg) {
         self.conn.send(msg);
@@ -253,7 +295,7 @@ impl Player {
         let end = Instant::now() + PATIENCE;
         let mut last = None;
         while Instant::now() < end {
-            if let Some(m) = self.conn.recv(Duration::from_millis(100)) {
+            if let Some(m) = self.recv(Duration::from_millis(100)) {
                 if want(&m) {
                     return m;
                 }
@@ -263,29 +305,32 @@ impl Player {
         panic!("message did not arrive; last was {last:?}");
     }
 
-    /// Waits until a player is seen in a certain state.
+    /// Waits until a player is seen in a certain state, or returns at once if they already are.
     ///
     /// **Inputs:** `id` – character; `want` – predicate. **Output:** the player as seen.
     pub fn wait_player(&self, id: i64, want: impl Fn(&PlayerView) -> bool) -> PlayerView {
-        let find = |m: &ServerMsg| match m {
-            ServerMsg::Players { players, .. } => players
-                .iter()
-                .find(|p| p.character_id == id && want(p))
-                .cloned(),
-            _ => None,
-        };
-        find(&self.wait(|m| find(m).is_some())).unwrap()
+        let end = Instant::now() + PATIENCE;
+        loop {
+            match self.seen(id) {
+                Some(p) if want(&p) => return p,
+                last => assert!(Instant::now() < end, "last seen: {last:?}"),
+            }
+            self.recv(Duration::from_millis(100));
+        }
     }
 
-    /// Collects every player seen for a while. **Inputs:** `time`. **Output:** the views, in order.
+    /// Where a player was seen last. **Inputs:** `id`. **Output:** the player, if they are there.
+    pub fn seen(&self, id: i64) -> Option<PlayerView> {
+        self.town.borrow().players.get(&id).cloned()
+    }
+
+    /// Collects every change seen for a while. **Inputs:** `time`. **Output:** the views, in order.
     pub fn drain_players(&self, time: Duration) -> Vec<PlayerView> {
         let end = Instant::now() + time;
         let mut out = Vec::new();
         while Instant::now() < end {
-            if let Some(ServerMsg::Players { players, .. }) =
-                self.conn.recv(Duration::from_millis(50))
-            {
-                out.extend(players);
+            if let Some(ServerMsg::Players(update)) = self.recv(Duration::from_millis(50)) {
+                out.extend(update.players);
             }
         }
         out

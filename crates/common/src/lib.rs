@@ -10,8 +10,9 @@
 //! - [`error`]: `AppError`, the HTTP error type of every service
 //! - [`api`]: JSON request/response bodies shared with the client
 //! - [`map`]: the 2D town's tiles
-//! - [`world_msg`]: WebSocket messages of the 2D world
-//! - [`world_client`]: the player's side of that WebSocket
+//! - [`packet`]: the packets with everybody's positions
+//! - [`world_msg`]: the other messages of the 2D world
+//! - [`world_client`]: the player's side of the connection
 
 pub mod api;
 pub mod auth;
@@ -20,6 +21,7 @@ pub mod error;
 pub mod extract;
 pub mod game;
 pub mod map;
+pub mod packet;
 pub mod password;
 pub mod static_data;
 pub mod topology;

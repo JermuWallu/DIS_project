@@ -4,13 +4,19 @@
 //! everybody at most one tile and returns what has to be sent or saved. It does no I/O: the loop
 //! in [`crate::socket`] calls it every [`common::world_msg::TICK_MS`] and carries out the effects,
 //! so a slow database never holds up the game and the rules can be tested tick by tick.
+//!
+//! **Who is told what:** for every player the world remembers what they were last told about each
+//! of the others, and since which tick that is so. They are sent everything newer than the tick
+//! they have confirmed, again in every tick until they confirm it, and then nothing. So any packet
+//! may get lost.
 
 use std::collections::{BTreeMap, HashMap};
 
 use common::api::ChatMessage;
 use common::map::{Dir, Map};
+use common::packet::Update;
 use common::static_data::npc_role;
-use common::world_msg::{EntityView, PlayerView, TICK_MS};
+use common::world_msg::{EntityView, Person, PlayerView, TICK_MS};
 
 /// Positions are saved every 10 s (and when a player leaves).
 const SAVE_EVERY: u64 = 10_000 / TICK_MS;
@@ -64,13 +70,21 @@ pub enum Input {
     ChatStored(i64, Result<ChatMessage, String>),
     /// Everything that stands in the town now, read from the database.
     Entities(Vec<Entity>),
+    /// The newest update a player has received.
+    Confirmed(i64, u64),
 }
 
 /// Something the loop has to do after a tick.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
-    /// Send everybody the state of the realm.
-    Players(Vec<PlayerView>),
+    /// Tell somebody where people are. It may get lost.
+    Update { to: i64, update: Update },
+    /// Tell somebody who has come and who has left; everybody if `to` is `None`.
+    People {
+        to: Option<i64>,
+        here: Vec<Person>,
+        left: Vec<i64>,
+    },
     /// Tell somebody what stands in the town; everybody if `to` is `None`.
     Entities {
         to: Option<i64>,
@@ -99,10 +113,24 @@ pub enum Effect {
     Refuse(i64, String),
 }
 
+/// What a player was last told about another one (or about themselves).
+#[derive(Debug)]
+struct Told {
+    /// `None`: that they are gone.
+    view: Option<PlayerView>,
+    /// The tick since which this is so.
+    since: u64,
+}
+
 /// A player in the world.
 #[derive(Debug)]
 struct Player {
     view: PlayerView,
+    name: String,
+    /// What this player was told, by character.
+    told: BTreeMap<i64, Told>,
+    /// The newest update they have confirmed.
+    confirmed: u64,
     /// Walking key held down.
     held: Option<Dir>,
     /// Key pressed since the last tick, so that a short tap still walks one tile.
@@ -163,10 +191,7 @@ impl World {
             changed |= step(&self.map, p);
             effects.extend(train(self.ticks, p));
         }
-        if changed {
-            let views = self.players.values().map(|p| p.view.clone()).collect();
-            effects.push(Effect::Players(views));
-        }
+        self.tell(changed, &mut effects);
         if self.ticks.is_multiple_of(SAVE_EVERY) {
             let moved: Vec<_> = self.players.values_mut().filter_map(to_save).collect();
             if !moved.is_empty() {
@@ -176,6 +201,27 @@ impl World {
         effects
     }
 
+    /// Tells every player what is new since the tick they have confirmed.
+    ///
+    /// **Inputs:** `changed` – something has changed in this tick; `effects` – extended with one
+    /// update for each player who doesn't know everything yet. **Output:** none.
+    fn tell(&mut self, changed: bool, effects: &mut Vec<Effect>) {
+        let now = self.ticks;
+        let views: Vec<PlayerView> = if changed {
+            self.players.values().map(|p| p.view.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        for (id, p) in &mut self.players {
+            if changed {
+                p.look_around(&views, now);
+            }
+            if let Some(update) = p.news(now) {
+                effects.push(Effect::Update { to: *id, update });
+            }
+        }
+    }
+
     /// Applies one input.
     ///
     /// **Inputs:** `input`; `effects` – extended with what it causes.
@@ -183,9 +229,28 @@ impl World {
     fn apply(&mut self, input: Input, effects: &mut Vec<Effect>) -> bool {
         match input {
             Input::Enter(new) => {
-                effects.push(self.announce(Some(new.character_id)));
-                self.enter(new);
+                let id = new.character_id;
+                effects.push(self.announce(Some(id)));
+                // Without the newcomer, whose name comes with the announcement to everybody.
+                effects.push(self.introduce(id));
+                let person = Person {
+                    character_id: id,
+                    name: new.name.clone(),
+                };
+                if self.enter(new) {
+                    effects.push(Effect::People {
+                        to: None,
+                        here: vec![person],
+                        left: Vec::new(),
+                    });
+                }
                 true
+            }
+            Input::Confirmed(id, tick) => {
+                if let Some(p) = self.players.get_mut(&id) {
+                    p.confirmed = p.confirmed.max(tick.min(self.ticks));
+                }
+                false
             }
             Input::Entities(all) => {
                 if all != self.entities {
@@ -200,6 +265,11 @@ impl World {
                 Some(mut p) => {
                     self.left_at.insert(id, (p.view.x, p.view.y));
                     effects.extend(to_save(&mut p).map(|at| Effect::Save(vec![at])));
+                    effects.push(Effect::People {
+                        to: None,
+                        here: Vec::new(),
+                        left: vec![id],
+                    });
                     true
                 }
                 None => false,
@@ -286,14 +356,31 @@ impl World {
         }
     }
 
-    /// Adds a player at the last known position, or at the spawn if there is none (or the tile is
-    /// taken now, or the map has changed). A player who is already here stays where they are.
+    /// The names of everybody, for somebody who has just entered.
     ///
-    /// **Inputs:** `new`. **Output:** none.
-    fn enter(&mut self, new: NewPlayer) {
+    /// **Inputs:** `to`. **Output:** the effect.
+    fn introduce(&self, to: i64) -> Effect {
+        let here = self.players.iter().map(|(id, p)| Person {
+            character_id: *id,
+            name: p.name.clone(),
+        });
+        Effect::People {
+            to: Some(to),
+            here: here.collect(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Adds a player at the last known position, or at the spawn if there is none (or the tile is
+    /// taken now, or the map has changed). A player who is already here stays where they are, but
+    /// the new window knows nothing yet.
+    ///
+    /// **Inputs:** `new`. **Output:** `true` if the player wasn't here.
+    fn enter(&mut self, new: NewPlayer) -> bool {
         if let Some(p) = self.players.get_mut(&new.character_id) {
             (p.held, p.tapped) = (None, None);
-            return;
+            (p.told, p.confirmed) = (BTreeMap::new(), 0);
+            return false;
         }
         let (x, y) = self
             .left_at
@@ -304,12 +391,14 @@ impl World {
         let player = Player {
             view: PlayerView {
                 character_id: new.character_id,
-                name: new.name,
                 x,
                 y,
                 dir: Dir::Down,
                 training: None,
             },
+            name: new.name,
+            told: BTreeMap::new(),
+            confirmed: 0,
             held: None,
             tapped: None,
             unsaved: false,
@@ -318,6 +407,52 @@ impl World {
             heard: None,
         };
         self.players.insert(new.character_id, player);
+        true
+    }
+}
+
+impl Player {
+    /// Notes what is different from what this player was last told.
+    ///
+    /// **Inputs:** `views` – everybody they can see, themselves included; `now` – this tick.
+    /// **Output:** none.
+    fn look_around(&mut self, views: &[PlayerView], now: u64) {
+        for v in views {
+            let known = self.told.get(&v.character_id);
+            if known.is_none_or(|t| t.view.as_ref() != Some(v)) {
+                let told = Told {
+                    view: Some(v.clone()),
+                    since: now,
+                };
+                self.told.insert(v.character_id, told);
+            }
+        }
+        for (id, told) in &mut self.told {
+            if told.view.is_some() && !views.iter().any(|v| v.character_id == *id) {
+                (told.view, told.since) = (None, now);
+            }
+        }
+    }
+
+    /// Everything the player hasn't confirmed yet.
+    ///
+    /// **Inputs:** `now` – this tick. **Output:** the update, `None` if they know everything.
+    fn news(&mut self, now: u64) -> Option<Update> {
+        let confirmed = self.confirmed;
+        // Those who are gone are forgotten once the player knows it.
+        self.told
+            .retain(|_, t| t.view.is_some() || t.since > confirmed);
+        let mut update = Update {
+            tick: now,
+            ..Update::default()
+        };
+        for (id, t) in self.told.iter().filter(|(_, t)| t.since > confirmed) {
+            match &t.view {
+                Some(view) => update.players.push(view.clone()),
+                None => update.gone.push(*id),
+            }
+        }
+        (!update.players.is_empty() || !update.gone.is_empty()).then_some(update)
     }
 }
 
@@ -358,7 +493,7 @@ fn answer(entities: &[Entity], realm: &str, now: u64, p: &mut Player) -> Option<
     let line = role.choose(pick, last);
     p.heard = Some((id, line));
     let text = role.lines[line]
-        .replace("{player}", &p.view.name)
+        .replace("{player}", &p.name)
         .replace("{npc}", &npc.view.name)
         .replace("{realm}", realm);
     Some(Effect::Say {
@@ -394,14 +529,44 @@ fn to_save(p: &mut Player) -> Option<(i64, i32, i32)> {
 #[cfg(test)]
 mod tests {
     use common::map::town;
+    use common::packet::Picture;
 
     use super::*;
 
-    /// A world with one player at a position. **Inputs:** `id`, `at`. **Output:** the world.
+    /// A world with one player at a position, who has confirmed everything.
+    ///
+    /// **Inputs:** `id`, `at`. **Output:** the world.
     fn world_with(id: i64, at: (i32, i32)) -> World {
         let mut w = World::new(town(), "Silverpine");
         w.tick(vec![enter(id, Some(at))]);
+        confirm(&mut w);
         w
+    }
+
+    /// Lets every player confirm the current tick. **Inputs:** `w`. **Output:** none.
+    fn confirm(w: &mut World) {
+        for p in w.players.values_mut() {
+            p.confirmed = w.ticks;
+        }
+    }
+
+    /// A tick whose updates all arrive.
+    ///
+    /// **Inputs:** `w`, `inputs`. **Output:** the effects without the updates.
+    fn tick(w: &mut World, inputs: Vec<Input>) -> Vec<Effect> {
+        let effects = w.tick(inputs);
+        confirm(w);
+        let rest = effects.into_iter();
+        rest.filter(|e| !matches!(e, Effect::Update { .. }))
+            .collect()
+    }
+
+    /// The update for a player. **Inputs:** `effects`, `id`. **Output:** the update, if any.
+    fn update_for(effects: &[Effect], id: i64) -> Option<&Update> {
+        effects.iter().find_map(|e| match e {
+            Effect::Update { to, update } if *to == id => Some(update),
+            _ => None,
+        })
     }
 
     /// An `Enter` input. **Inputs:** `id`, `saved`. **Output:** the input.
@@ -462,11 +627,194 @@ mod tests {
         let mut w = world_with(1, (1, 3));
         let effects = w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
         assert_eq!(at(&w, 1), (1, 3));
-        let Effect::Players(views) = &effects[0] else {
-            panic!("{effects:?}")
-        };
-        assert_eq!(views[0].dir, Dir::Left, "turned towards the tree");
+        let update = update_for(&effects, 1).unwrap();
+        assert_eq!(update.players[0].dir, Dir::Left, "turned towards the tree");
+        confirm(&mut w);
         assert!(w.tick(vec![]).is_empty(), "nothing new to tell anyone");
+    }
+
+    /// A newcomer hears about everybody, the others only about the newcomer. Afterwards only those
+    /// who change are sent, until it is confirmed; then nothing.
+    #[test]
+    fn players_are_told_only_what_is_new() {
+        let (x, y) = town().spawn;
+        let mut w = world_with(1, (x, y));
+        w.tick(vec![enter(2, Some((x + 2, y)))]);
+        confirm(&mut w);
+        let effects = w.tick(vec![enter(3, None)]);
+        let ids = |effects: &[Effect], to| -> Vec<i64> {
+            let update = update_for(effects, to).map(|u| u.players.clone());
+            let players = update.unwrap_or_default();
+            players.iter().map(|p| p.character_id).collect()
+        };
+        assert_eq!(ids(&effects, 3), [1, 2, 3], "everybody");
+        assert_eq!(ids(&effects, 1), [3], "only the newcomer");
+        confirm(&mut w);
+        assert!(w.tick(vec![]).is_empty(), "standing still costs nothing");
+
+        let step = vec![Input::Walk(2, Some(Dir::Up)), Input::Walk(2, None)];
+        assert_eq!(ids(&w.tick(step), 1), [2]);
+        let again = w.tick(vec![Input::Confirmed(1, w.ticks())]);
+        assert_eq!(ids(&again, 1), [] as [i64; 0], "confirmed");
+        assert_eq!(ids(&again, 3), [2], "not confirmed: sent again");
+
+        let mut effects = w.tick(vec![Input::Leave(2)]);
+        assert_eq!(update_for(&effects, 1).unwrap().gone, [2]);
+        effects.retain(|e| matches!(e, Effect::People { .. }));
+        let left = Effect::People {
+            to: None,
+            here: vec![],
+            left: vec![2],
+        };
+        assert_eq!(effects, [left]);
+        confirm(&mut w);
+        assert!(w.tick(vec![]).is_empty());
+        assert!(!w.players[&1].told.contains_key(&2), "forgotten");
+    }
+
+    /// Changes that cancel each other out within a tick aren't sent.
+    #[test]
+    fn nothing_new_is_nothing_sent() {
+        let mut w = world_with(1, town().training_tile(5).unwrap());
+        let twice = vec![Input::Interact(1), Input::Interact(1)];
+        assert!(w.tick(twice).is_empty());
+    }
+
+    /// Names are sent once: all of them to a newcomer, and the newcomer's to the others. A second
+    /// window of the same player gets the full picture again, and the others hear nothing.
+    #[test]
+    fn names_are_told_once() {
+        let person = |id: i64| Person {
+            character_id: id,
+            name: format!("P{id}"),
+        };
+        let mut w = world_with(1, town().spawn);
+        let people = |effects: Vec<Effect>| -> Vec<Effect> {
+            let effects = effects.into_iter();
+            effects
+                .filter(|e| matches!(e, Effect::People { .. }))
+                .collect()
+        };
+        let all = |here| Effect::People {
+            to: Some(2),
+            here,
+            left: vec![],
+        };
+        let new = Effect::People {
+            to: None,
+            here: vec![person(2)],
+            left: vec![],
+        };
+        assert_eq!(
+            people(w.tick(vec![enter(2, None)])),
+            [all(vec![person(1)]), new]
+        );
+        confirm(&mut w);
+        let again = w.tick(vec![enter(2, None)]);
+        assert_eq!(update_for(&again, 2).unwrap().players.len(), 2);
+        assert_eq!(update_for(&again, 1), None);
+        assert_eq!(people(again), [all(vec![person(1), person(2)])]);
+    }
+
+    /// A client can't confirm the future and then miss what happens until then.
+    #[test]
+    fn confirming_the_future_does_nothing() {
+        let mut w = world_with(1, town().spawn);
+        w.tick(vec![Input::Confirmed(1, u64::MAX)]);
+        let effects = w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
+        assert!(update_for(&effects, 1).is_some());
+    }
+
+    /// A line that loses, delays and doubles packets, with a client at its end.
+    struct Line {
+        /// Packets under way to the client, with the tick in which they arrive.
+        down: Vec<(u64, Vec<u8>)>,
+        /// Confirmations under way to the server.
+        up: Vec<(u64, u64)>,
+        client: Picture,
+    }
+
+    /// 1,000 ticks in which eight players come, go, walk and train at random, over lines that lose
+    /// 30 % of all packets in both directions and deliver others late or twice. Once the lines work
+    /// again, every client sees exactly what the server has, and then there is silence.
+    #[test]
+    fn lost_packets_leave_no_trace() {
+        for seed in 0..20 {
+            let mut noise = seed + 1;
+            let mut roll = |sides: u64| {
+                noise = u64::wrapping_mul(noise, 0x5851_F42D_4C95_7F2D).wrapping_add(11);
+                (noise >> 33) % sides
+            };
+            let mut w = World::new(town(), "Silverpine");
+            let mut lines: BTreeMap<i64, Line> = BTreeMap::new();
+            let mut lost = 0;
+            for t in 1..=1_020 {
+                let good = t > 1_000;
+                let mut inputs = Vec::new();
+                if !good {
+                    let id = roll(8) as i64 + 1;
+                    match roll(30) {
+                        0 => {
+                            inputs.push(Input::Leave(id));
+                            lines.remove(&id);
+                        }
+                        1..=4 => {
+                            // Also from another window: the new client starts from nothing.
+                            inputs.push(enter(id, None));
+                            let line = Line {
+                                down: vec![],
+                                up: vec![],
+                                client: Picture::default(),
+                            };
+                            lines.insert(id, line);
+                        }
+                        5 => inputs.push(Input::Interact(id)),
+                        6..=12 => inputs.push(Input::Walk(id, None)),
+                        n => inputs.push(Input::Walk(id, Some(Dir::ALL[n as usize % 4]))),
+                    }
+                } else if t == 1_001 {
+                    inputs.extend((1..=8).map(|id| Input::Walk(id, None)));
+                }
+                for (id, line) in &mut lines {
+                    let here = line.up.extract_if(.., |(at, _)| *at <= t);
+                    inputs.extend(here.map(|(_, tick)| Input::Confirmed(*id, tick)));
+                }
+                for effect in w.tick(inputs) {
+                    let Effect::Update { to, update } = effect else {
+                        continue;
+                    };
+                    assert!(t < 1_010, "still talking: {update:?}");
+                    let line = lines.get_mut(&to).unwrap();
+                    for _ in 0..1 + usize::from(roll(5) == 0) {
+                        if !good && roll(10) < 3 {
+                            lost += 1;
+                        } else {
+                            let late = if good { 0 } else { roll(4) };
+                            line.down.push((t + late, update.encode()));
+                        }
+                    }
+                }
+                for line in lines.values_mut() {
+                    let here: Vec<_> = line.down.extract_if(.., |(at, _)| *at <= t).collect();
+                    for (_, packet) in here {
+                        line.client.apply(&Update::decode(&packet).unwrap());
+                        if good || roll(10) >= 3 {
+                            line.up.push((t + 1, line.client.tick));
+                        }
+                    }
+                }
+            }
+            assert!(lost > 500, "only {lost} lost");
+            assert!(lines.len() > 3, "{} players", lines.len());
+            let server: BTreeMap<i64, PlayerView> = w
+                .players
+                .iter()
+                .map(|(id, p)| (*id, p.view.clone()))
+                .collect();
+            for (id, line) in &lines {
+                assert_eq!(line.client.players, server, "seed {seed}, player {id}");
+            }
+        }
     }
 
     /// A wolf. **Inputs:** `id`, `at`. **Output:** the entity.
@@ -633,7 +981,7 @@ mod tests {
         w.tick(vec![Input::Walk(1, Some(Dir::Left)), Input::Walk(1, None)]);
         let mut saves = Vec::new();
         for _ in 0..2 * SAVE_EVERY {
-            saves.extend(w.tick(vec![]));
+            saves.extend(tick(&mut w, vec![]));
         }
         let saved = Effect::Save(vec![(1, x - 1, y)]);
         assert_eq!(saves, [saved], "once, not again while standing still");
@@ -750,14 +1098,14 @@ mod tests {
     #[test]
     fn trades_need_two_players_and_a_sensible_amount() {
         let mut w = world_with(1, town().spawn);
-        w.tick(vec![enter(2, None)]);
+        tick(&mut w, vec![enter(2, None)]);
         let trade = |to, amount| Input::Trade {
             from: 1,
             to,
             amount,
         };
         assert_eq!(
-            w.tick(vec![trade(2, 50)]),
+            tick(&mut w, vec![trade(2, 50)]),
             [Effect::Trade {
                 from: 1,
                 to: 2,
@@ -765,12 +1113,15 @@ mod tests {
             }]
         );
         for bad in [trade(1, 5), trade(3, 5), trade(2, 0), trade(2, -5)] {
-            let effects = w.tick(vec![bad.clone()]);
+            let effects = tick(&mut w, vec![bad.clone()]);
             assert!(matches!(&effects[..], [Effect::Refuse(1, _)]), "{bad:?}");
         }
         let inspect = |id| Input::Inspect { by: 1, id };
-        assert_eq!(w.tick(vec![inspect(2)]), [Effect::Inspect { by: 1, id: 2 }]);
-        let effects = w.tick(vec![inspect(3)]);
+        assert_eq!(
+            tick(&mut w, vec![inspect(2)]),
+            [Effect::Inspect { by: 1, id: 2 }]
+        );
+        let effects = tick(&mut w, vec![inspect(3)]);
         assert!(matches!(&effects[..], [Effect::Refuse(1, _)]));
     }
 }

@@ -8,8 +8,9 @@ use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use common::map::{Dir, Tile, town};
+use common::packet::Update;
 use common::static_data::skill;
-use common::world_msg::{EntityView, PlayerView, SaveKind, SaveState, TICK_MS};
+use common::world_msg::{EntityView, Person, PlayerView, SaveKind, SaveState, TICK_MS};
 use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::crystals::{CRYSTAL_KEY, Crystals};
@@ -216,6 +217,9 @@ impl Standing<'_> {
 /// The town on screen.
 pub struct WorldView {
     me: i64,
+    /// Everybody in the realm, by character.
+    names: HashMap<i64, String>,
+    /// Those the server says something about.
     avatars: BTreeMap<i64, Avatar>,
     tiles: TileSet,
     sheets: HashMap<i64, CharacterSheet>,
@@ -242,6 +246,7 @@ impl WorldView {
     pub fn new(ctx: &egui::Context, me: i64) -> WorldView {
         WorldView {
             me,
+            names: HashMap::new(),
             avatars: BTreeMap::new(),
             tiles: TileSet::new(ctx),
             sheets: HashMap::new(),
@@ -257,14 +262,36 @@ impl WorldView {
         }
     }
 
-    /// Takes over the players the server sent.
+    /// Forgets all players: a new connection tells everything from the beginning.
     ///
-    /// **Inputs:** `players` – everybody in the realm; `now`. **Output:** none.
-    pub fn update(&mut self, players: Vec<PlayerView>, now: Instant) {
-        let mut old = std::mem::take(&mut self.avatars);
-        for view in players {
+    /// **Inputs:** `self`. **Output:** none.
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.avatars.clear();
+    }
+
+    /// Takes over who has come and who has left.
+    ///
+    /// **Inputs:** `here`, `left` – from the server. **Output:** none.
+    pub fn meet(&mut self, here: Vec<Person>, left: Vec<i64>) {
+        for id in left {
+            self.names.remove(&id);
+        }
+        let here = here.into_iter().map(|p| (p.character_id, p.name));
+        self.names.extend(here);
+        self.sheets.retain(|id, _| self.names.contains_key(id));
+    }
+
+    /// Takes over where people are.
+    ///
+    /// **Inputs:** `update` – what has changed; `now`. **Output:** none.
+    pub fn update(&mut self, update: Update, now: Instant) {
+        for id in update.gone {
+            self.avatars.remove(&id);
+        }
+        for view in update.players {
             let to = pos2(view.x as f32, view.y as f32);
-            let avatar = match old.remove(&view.character_id) {
+            let avatar = match self.avatars.remove(&view.character_id) {
                 Some(a) if (a.view.x, a.view.y) == (view.x, view.y) => Avatar { view, ..a },
                 Some(a) => {
                     let at = a.at(now);
@@ -286,7 +313,6 @@ impl WorldView {
             };
             self.avatars.insert(avatar.view.character_id, avatar);
         }
-        self.sheets.retain(|id, _| self.avatars.contains_key(id));
     }
 
     /// Takes over what stands in the town.
@@ -336,14 +362,15 @@ impl WorldView {
 
     /// A player's name. **Inputs:** `id`. **Output:** the name, or "someone" who has left.
     pub fn name_of(&self, id: i64) -> String {
-        self.avatars
+        self.names
             .get(&id)
-            .map_or("someone".into(), |a| a.view.name.clone())
+            .cloned()
+            .unwrap_or_else(|| "someone".into())
     }
 
     /// Whether a player is in the realm. **Inputs:** `id`. **Output:** `true` if so.
     pub fn is_here(&self, id: i64) -> bool {
-        self.avatars.contains_key(&id)
+        self.names.contains_key(&id)
     }
 
     /// Where the marked player is on the screen. **Inputs:** `self`. **Output:** the space from the
@@ -352,9 +379,9 @@ impl WorldView {
         self.marked
     }
 
-    /// How many players are here. **Inputs:** `self`. **Output:** the count.
+    /// How many players are in the realm. **Inputs:** `self`. **Output:** the count.
     pub fn population(&self) -> usize {
-        self.avatars.len()
+        self.names.len()
     }
 
     /// Draws the town in all the space of `ui`.
@@ -465,6 +492,10 @@ impl WorldView {
         }
         self.marked = None;
         for (at, a) in &order {
+            // The name can come a moment after the player.
+            let Some(name) = self.names.get(&a.view.character_id) else {
+                continue;
+            };
             let colour = if a.view.character_id == self.me {
                 theme::GOLD
             } else {
@@ -472,7 +503,7 @@ impl WorldView {
             };
             let place = square(at.x, at.y);
             let top = place.center_top() - vec2(0.0, tile * 0.3);
-            let tag = label(&painter, top, &a.view.name, 13.0, colour);
+            let tag = label(&painter, top, name, 13.0, colour);
             if selected == Some(a.view.character_id) {
                 self.marked = Some(place.with_min_y(tag.min.y));
             }
@@ -657,7 +688,6 @@ mod tests {
     fn view(x: i32, y: i32) -> PlayerView {
         PlayerView {
             character_id: 1,
-            name: "Aria".into(),
             x,
             y,
             dir: Dir::Right,
@@ -738,24 +768,58 @@ mod tests {
         assert_eq!(k.update(&[], &[Dir::Up]), [Some(Dir::Up)]);
     }
 
-    /// Players glide from tile to tile, and jump when they are suddenly somewhere else.
+    /// An update. **Inputs:** `players`, `gone`. **Output:** the update.
+    fn news(players: Vec<PlayerView>, gone: Vec<i64>) -> Update {
+        Update {
+            tick: 1,
+            players,
+            gone,
+        }
+    }
+
+    /// Players glide from tile to tile, and jump when they are suddenly somewhere else. Those an
+    /// update doesn't mention stay as they are.
     #[test]
     fn players_glide_between_tiles() {
         let ctx = egui::Context::default();
         let mut w = WorldView::new(&ctx, 1);
         let t0 = Instant::now();
-        w.update(vec![view(5, 5)], t0);
+        w.update(news(vec![view(5, 5)], vec![]), t0);
         assert_eq!(w.avatars[&1].at(t0), pos2(5.0, 5.0));
-        w.update(vec![view(6, 5)], t0);
+        w.update(news(vec![view(6, 5)], vec![]), t0);
         assert_eq!(w.avatars[&1].at(t0), pos2(5.0, 5.0));
+        // The same again, because the confirmation got lost, doesn't start the step again.
+        w.update(news(vec![view(6, 5)], vec![]), t0 + STEP / 4);
         assert!((w.avatars[&1].at(t0 + STEP / 2).x - 5.5).abs() < 0.01);
         assert_ne!(w.avatars[&1].phase(t0 + STEP / 4), 0, "legs move");
         assert_eq!(w.avatars[&1].at(t0 + STEP), pos2(6.0, 5.0));
         assert_eq!(w.avatars[&1].phase(t0 + STEP), 0, "standing again");
-        w.update(vec![view(20, 5)], t0 + STEP);
+        w.update(news(vec![view(20, 5)], vec![]), t0 + STEP);
         assert_eq!(w.avatars[&1].at(t0 + STEP), pos2(20.0, 5.0));
-        w.update(vec![], t0 + STEP);
-        assert_eq!(w.population(), 0);
+        w.update(news(vec![], vec![7]), t0 + STEP);
+        assert!(w.avatars.contains_key(&1), "not mentioned, still there");
+        w.update(news(vec![], vec![1]), t0 + STEP);
+        assert!(w.avatars.is_empty());
+    }
+
+    /// Names, the number of players and who is here come from the list of names, also for players
+    /// who are not on the screen. After a reconnect everything is told again.
+    #[test]
+    fn names_are_kept_apart_from_positions() {
+        let person = |character_id, name: &str| Person {
+            character_id,
+            name: name.into(),
+        };
+        let mut w = WorldView::new(&egui::Context::default(), 1);
+        w.meet(vec![person(1, "Aria"), person(2, "Kelvorn")], vec![]);
+        w.update(news(vec![view(5, 5)], vec![]), Instant::now());
+        assert_eq!((w.population(), w.name_of(2).as_str()), (2, "Kelvorn"));
+        assert!(w.is_here(2));
+        w.meet(vec![person(3, "Luna")], vec![2]);
+        assert_eq!((w.population(), w.name_of(2).as_str()), (2, "someone"));
+        assert!(!w.is_here(2));
+        w.clear();
+        assert_eq!((w.population(), w.avatars.len()), (0, 0));
     }
 
     /// The camera follows the player and stops at the edges of the map.

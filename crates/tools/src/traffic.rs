@@ -1,15 +1,15 @@
 //! Measures what the game server sends to one player (SPEC Decision 12).
 //!
-//! It joins a realm like any other client, stands still and counts what arrives. A size is the
-//! length of a message's JSON text; the few bytes that WebSocket, TCP and IP add aren't counted.
+//! It joins a realm like any other client, stands still and counts what arrives. The bytes that
+//! WebSocket, TCP and IP add aren't counted.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{Duration, Instant};
 
 use anyhow::bail;
 use common::world_client::WorldConn;
-use common::world_msg::{PlayerView, ServerMsg};
+use common::world_msg::ServerMsg;
 use reqwest::blocking::Client;
 
 use crate::crowd::{game_server, log_in};
@@ -33,27 +33,27 @@ pub struct Report {
     pub kinds: BTreeMap<String, Count>,
     /// Time over which `kinds` was counted.
     pub time: Duration,
-    /// Players in the town at the end.
+    /// Players in the realm at the end.
     pub players: usize,
-    /// Player entries in all `players` messages together…
-    pub entries: usize,
-    /// …and how many of them were new or different from the message before.
-    pub changed: usize,
-    /// Size the `players` messages would have with only those entries.
-    pub changed_bytes: usize,
-    /// The last `players` message, by character.
-    last: HashMap<i64, PlayerView>,
+    /// The first update has come.
+    entered: bool,
 }
 
 /// Length of a message as it is sent. **Inputs:** `msg`. **Output:** bytes.
 fn size(msg: &ServerMsg) -> usize {
-    serde_json::to_string(msg)
-        .expect("server messages are valid JSON")
-        .len()
+    match msg {
+        ServerMsg::Players(update) => update.encode().len(),
+        msg => serde_json::to_string(msg)
+            .expect("server messages are valid JSON")
+            .len(),
+    }
 }
 
-/// The name of a message's type. **Inputs:** `msg`. **Output:** e.g. `players`.
+/// The name of a message's type. **Inputs:** `msg`. **Output:** e.g. `positions`.
 fn kind(msg: &ServerMsg) -> String {
+    if let ServerMsg::Players(_) = msg {
+        return "positions".into();
+    }
     let json = serde_json::to_value(msg).expect("server messages are valid JSON");
     json["type"].as_str().unwrap_or("?").to_string()
 }
@@ -64,43 +64,18 @@ fn people(n: usize) -> String {
 }
 
 impl Report {
-    /// Counts one message. Everything before the first list of players belongs to entering.
+    /// Counts one message. Everything up to the first update belongs to entering.
     ///
     /// **Inputs:** `msg`. **Output:** none.
     pub fn add(&mut self, msg: &ServerMsg) {
-        let ServerMsg::Players { tick, players } = msg else {
-            if self.last.is_empty() {
-                self.entering += size(msg);
-            } else {
-                self.count(msg);
-            }
-            return;
-        };
-        if self.last.is_empty() {
-            self.entering += size(msg);
-        } else {
-            self.count(msg);
-            let changed: Vec<PlayerView> = players
-                .iter()
-                .filter(|p| self.last.get(&p.character_id) != Some(p))
-                .cloned()
-                .collect();
-            self.entries += players.len();
-            self.changed += changed.len();
-            self.changed_bytes += size(&ServerMsg::Players {
-                tick: *tick,
-                players: changed,
-            });
+        if let ServerMsg::People { here, left } = msg {
+            self.players = (self.players + here.len()).saturating_sub(left.len());
         }
-        self.players = players.len();
-        self.last = players
-            .iter()
-            .map(|p| (p.character_id, p.clone()))
-            .collect();
-    }
-
-    /// Adds a message to its kind. **Inputs:** `msg`. **Output:** none.
-    fn count(&mut self, msg: &ServerMsg) {
+        if !self.entered {
+            self.entering += size(msg);
+            self.entered = matches!(msg, ServerMsg::Players(_));
+            return;
+        }
         let count = self.kinds.entry(kind(msg)).or_default();
         count.messages += 1;
         count.bytes += size(msg);
@@ -146,21 +121,8 @@ impl fmt::Display for Report {
                 self.per_second(c.bytes)
             )?;
         }
-        let rate = self.rate();
-        writeln!(f, "{:<12}{:>36.0}\n", "total", rate)?;
-        writeln!(f, "on entering, once: {:.1} kB", self.entering as f64 / 1e3)?;
-        writeln!(
-            f,
-            "to all {}: about {:.0} kB/s",
-            people(self.players),
-            rate * self.players as f64 / 1e3
-        )?;
-        write!(
-            f,
-            "player entries that had changed: {:.0} %; sending only those: {:.1} kB/s to each",
-            100.0 * self.changed as f64 / self.entries.max(1) as f64,
-            self.per_second(self.changed_bytes) / 1e3
-        )
+        writeln!(f, "{:<12}{:>36.0}\n", "total", self.rate())?;
+        write!(f, "on entering, once: {:.1} kB", self.entering as f64 / 1e3)
     }
 }
 
@@ -197,7 +159,7 @@ pub fn watch(
             bail!("the server ended the session: {reason}");
         }
         report.add(&msg);
-        if entered.is_none() && matches!(msg, ServerMsg::Players { .. }) {
+        if entered.is_none() && matches!(msg, ServerMsg::Players(_)) {
             entered = Some(Instant::now());
         }
     }
@@ -208,82 +170,81 @@ pub fn watch(
 #[cfg(test)]
 mod tests {
     use common::map::Dir;
+    use common::packet::Update;
+    use common::world_msg::{Person, PlayerView};
 
     use super::*;
 
-    /// A player in the town. **Inputs:** `id`, `x`. **Output:** the entry.
-    fn at(id: i64, x: i32) -> PlayerView {
-        PlayerView {
+    /// An update about one player. **Inputs:** `x` – where they are. **Output:** the message.
+    fn step(x: i32) -> ServerMsg {
+        ServerMsg::Players(Update {
+            tick: 7,
+            players: vec![PlayerView {
+                character_id: 1,
+                x,
+                y: 5,
+                dir: Dir::Down,
+                training: None,
+            }],
+            gone: vec![],
+        })
+    }
+
+    /// Somebody comes and others leave. **Inputs:** `id`, `left`. **Output:** the message.
+    fn people(id: i64, left: Vec<i64>) -> ServerMsg {
+        let here = vec![Person {
             character_id: id,
             name: format!("P{id}"),
-            x,
-            y: 5,
-            dir: Dir::Down,
-            training: None,
-        }
+        }];
+        ServerMsg::People { here, left }
     }
 
-    /// A list of players. **Inputs:** `players`. **Output:** the message.
-    fn list(players: Vec<PlayerView>) -> ServerMsg {
-        ServerMsg::Players { tick: 7, players }
-    }
-
-    /// What arrives up to the first list of players is the price of entering; the rest is counted
-    /// by type, with the exact size of its JSON.
+    /// What arrives up to the first update is the price of entering; the rest is counted by type,
+    /// with the exact size it has on the wire.
     #[test]
     fn counts_bytes_by_type() {
-        let entities = ServerMsg::Entities { entities: vec![] };
         let notice = ServerMsg::Notice { text: "hi".into() };
-        let (first, second) = (list(vec![at(1, 5)]), list(vec![at(1, 6)]));
+        let names = people(1, vec![]);
         let mut r = Report::default();
-        for msg in [&entities, &first, &second, &notice, &notice] {
+        for msg in [&names, &step(5), &step(6), &step(7), &notice] {
             r.add(msg);
         }
-        assert_eq!(r.entering, size(&entities) + size(&first));
-        let notices = Count {
+        assert_eq!(r.entering, size(&names) + size(&step(5)));
+        assert_eq!(r.players, 1);
+        // Tick, count, id, x, y, direction, count of those gone.
+        let steps = Count {
             messages: 2,
-            bytes: 2 * r#"{"type":"notice","text":"hi"}"#.len(),
+            bytes: 2 * 7,
         };
-        assert_eq!(r.kinds["notice"], notices);
-        assert_eq!(r.kinds["players"].messages, 1);
-        assert_eq!(r.kinds.len(), 2);
+        assert_eq!(r.kinds["positions"], steps);
+        let text = r#"{"type":"notice","text":"hi"}"#.len();
+        assert_eq!(r.kinds["notice"].bytes, text);
         r.time = Duration::from_secs(2);
-        assert_eq!(r.rate(), (size(&second) + notices.bytes) as f64 / 2.0);
+        assert_eq!(r.rate(), (14 + text) as f64 / 2.0);
     }
 
-    /// Only entries that differ from the message before count as changed, and somebody new does.
-    #[test]
-    fn tells_changed_players_from_the_others() {
-        let mut r = Report::default();
-        r.add(&list(vec![at(1, 5), at(2, 5)]));
-        assert_eq!((r.entries, r.changed), (0, 0), "nothing to compare with");
-        r.add(&list(vec![at(1, 6), at(2, 5)]));
-        assert_eq!((r.entries, r.changed), (2, 1));
-        assert_eq!(r.changed_bytes, size(&list(vec![at(1, 6)])));
-        r.add(&list(vec![at(1, 6), at(2, 5), at(3, 9)]));
-        assert_eq!((r.entries, r.changed, r.players), (5, 2, 3));
-    }
-
-    /// The table adds up and has the rate for the whole town.
+    /// The table adds up and knows how many people are in the town.
     #[test]
     fn prints_a_table() {
         let mut r = Report {
             time: Duration::from_secs(1),
             ..Report::default()
         };
-        for x in 0..6 {
-            r.add(&list(vec![at(1, x), at(2, 5)]));
+        for id in 1..=3 {
+            r.add(&people(id, vec![]));
         }
-        let (each, text) = (size(&list(vec![at(1, 0), at(2, 5)])), r.to_string());
+        for x in 0..6 {
+            r.add(&step(x));
+        }
+        r.add(&people(4, vec![1, 2]));
+        let text = r.to_string();
         assert!(text.starts_with("2 players in the town, 1 s"), "{text}");
         let row: Vec<&str> = text
             .lines()
-            .find(|l| l.starts_with("players"))
+            .find(|l| l.starts_with("positions"))
             .unwrap()
             .split_whitespace()
             .collect();
-        let (each, rate) = (each.to_string(), (5 * each).to_string());
-        assert_eq!(row, ["players", "5.0", each.as_str(), rate.as_str()]);
-        assert!(text.contains("had changed: 50 %"), "{text}");
+        assert_eq!(row, ["positions", "5.0", "7", "35"]);
     }
 }

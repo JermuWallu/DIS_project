@@ -348,13 +348,15 @@ impl PlayScreen {
                 character, source, ..
             } => {
                 self.keys.reset();
+                self.view.clear();
                 // The server sends it again if this is (still) an admin.
                 self.view.crystals.update(None);
                 self.catch_up_chat(ctx, api);
                 self.world.character = *character;
                 self.source = source;
             }
-            ServerMsg::Players { players, .. } => self.view.update(players, Instant::now()),
+            ServerMsg::People { here, left } => self.view.meet(here, left),
+            ServerMsg::Players(update) => self.view.update(update, Instant::now()),
             ServerMsg::Entities { entities } => self.view.set_entities(ctx, entities),
             ServerMsg::Trained {
                 skill_id,

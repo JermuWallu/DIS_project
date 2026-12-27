@@ -76,13 +76,13 @@ async fn a_stopped_standby_causes_no_failover() {
         trainees.push(h.start_training("silverpine", &token, id, 7).await);
     }
 
-    while admin.conn.try_recv().is_some() {}
+    admin.skip();
     standby("stop");
     let stopped = Instant::now();
     let mut waiting = HashMap::new();
     let mut seen_down = false;
     while stopped.elapsed() < Duration::from_secs(10) {
-        match admin.conn.recv(Duration::from_millis(100)) {
+        match admin.recv(Duration::from_millis(100)) {
             Some(ServerMsg::Save { id, state, .. }) => match state {
                 SaveState::Started => {
                     waiting.insert(id, Instant::now());
@@ -115,8 +115,7 @@ async fn a_stopped_standby_causes_no_failover() {
     let end = Instant::now() + Duration::from_secs(30);
     while !waiting.is_empty() {
         assert!(Instant::now() < end, "{} saves never ended", waiting.len());
-        if let Some(ServerMsg::Save { id, state, .. }) = admin.conn.recv(Duration::from_millis(100))
-        {
+        if let Some(ServerMsg::Save { id, state, .. }) = admin.recv(Duration::from_millis(100)) {
             match state {
                 SaveState::Committed { nodes, .. } => {
                     assert_eq!(nodes, ["silverpine-primary", "silverpine-standby"]);
@@ -379,7 +378,7 @@ async fn failover_keeps_the_realm_playable() {
         // They trained all along, also while the realm was rebuilt: nothing that anybody was
         // shown as done is missing.
         for (id, player, shown) in &mut crowd {
-            while let Some(msg) = player.conn.try_recv() {
+            while let Some(msg) = player.recv(Duration::ZERO) {
                 *shown += i64::from(matches!(msg, ServerMsg::Trained { .. }));
             }
             let stored: i64 = sqlx::query_scalar(

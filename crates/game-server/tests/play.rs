@@ -89,7 +89,7 @@ async fn training_rules() {
     player.wait_player(id, |_| true);
     player.send(ClientMsg::Interact);
     player.wait(|m| matches!(m, ServerMsg::Notice { .. }));
-    let trained = player.conn.recv(Duration::from_millis(2500));
+    let trained = player.recv(Duration::from_millis(2500));
     assert!(trained.is_none(), "{trained:?}");
 
     let db = h.realm_db("silverpine").await;

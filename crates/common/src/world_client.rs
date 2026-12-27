@@ -13,6 +13,7 @@ use std::time::Duration;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error, Message, WebSocket};
 
+use crate::packet::{Picture, Update};
 use crate::world_msg::{ClientMsg, ServerMsg};
 
 /// How long the thread waits for incoming data before it looks for inputs to send.
@@ -140,6 +141,7 @@ fn session(
         return End::Lost;
     }
     online.store(true, Ordering::Relaxed);
+    let mut picture = Picture::default();
     loop {
         loop {
             match inputs.try_recv() {
@@ -167,6 +169,23 @@ fn session(
                     if closed || gone {
                         return End::Finished;
                     }
+                }
+            }
+            Ok(Message::Binary(packet)) => {
+                let Some(update) = Update::decode(&packet) else {
+                    continue;
+                };
+                let news = picture.apply(&update);
+                // Also when it is old: the server may have missed the last confirmation.
+                let confirm = ClientMsg::Confirm { tick: picture.tick };
+                if ws.send(frame(&confirm)).is_err() {
+                    return End::Lost;
+                }
+                if news {
+                    if out.send(ServerMsg::Players(update)).is_err() {
+                        return End::Finished;
+                    }
+                    wake();
                 }
             }
             Ok(_) => {}

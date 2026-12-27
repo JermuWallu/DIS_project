@@ -57,7 +57,7 @@ async fn chat_is_per_realm() {
     assert_eq!(listener.wait_chat(&text), said);
     let end = std::time::Instant::now() + Duration::from_millis(800);
     while std::time::Instant::now() < end {
-        let msg = elsewhere.conn.recv(Duration::from_millis(100));
+        let msg = elsewhere.recv(Duration::from_millis(100));
         assert!(!matches!(msg, Some(ServerMsg::Chat { .. })), "{msg:?}");
     }
 

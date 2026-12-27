@@ -18,13 +18,14 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
 use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
+use common::packet::Update;
 use common::world_msg::{ClientMsg, SaveKind, ServerMsg, TICK_MS};
 use sqlx::PgPool;
 use tokio::sync::{Notify, mpsc};
@@ -65,7 +66,7 @@ const MAX_MESSAGE: usize = 4096;
 /// A message ready to send; `last` ends the session.
 #[derive(Clone)]
 struct Outgoing {
-    text: Utf8Bytes,
+    msg: Message,
     last: bool,
 }
 
@@ -74,11 +75,18 @@ impl Outgoing {
     ///
     /// **Inputs:** `msg`. **Output:** the encoded message.
     fn new(msg: &ServerMsg) -> Outgoing {
+        let text = serde_json::to_string(msg).expect("server messages are valid JSON");
         Outgoing {
-            text: serde_json::to_string(msg)
-                .expect("server messages are valid JSON")
-                .into(),
+            msg: Message::text(text),
             last: matches!(msg, ServerMsg::Closed { .. }),
+        }
+    }
+
+    /// Packs an update. **Inputs:** `update`. **Output:** the packet.
+    fn packet(update: &Update) -> Outgoing {
+        Outgoing {
+            msg: Message::binary(update.encode()),
+            last: false,
         }
     }
 }
@@ -257,23 +265,14 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
         realm.world.admins.store(admins, Ordering::Relaxed);
         for effect in world.tick(inputs) {
             match effect {
-                Effect::Players(players) => {
-                    let msg = Outgoing::new(&ServerMsg::Players {
-                        tick: world.ticks(),
-                        players,
-                    });
-                    // A player who can't keep up loses the connection, not the others their tick.
-                    conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
+                Effect::Update { to, update } => {
+                    send_to(&mut conns, to, Outgoing::packet(&update));
+                }
+                Effect::People { to, here, left } => {
+                    tell(&mut conns, to, &ServerMsg::People { here, left });
                 }
                 Effect::Entities { to, entities } => {
-                    let msg = ServerMsg::Entities { entities };
-                    match to {
-                        Some(id) => tell(&conns, id, &msg),
-                        None => {
-                            let msg = Outgoing::new(&msg);
-                            conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
-                        }
-                    }
+                    tell(&mut conns, to, &ServerMsg::Entities { entities });
                 }
                 Effect::Save(positions) => {
                     let _ = saver.send(positions);
@@ -296,10 +295,7 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
                 Effect::StoreChat(id, body) => {
                     tokio::spawn(run_chat(realm.clone(), id, body));
                 }
-                Effect::Chat(message) => {
-                    let msg = Outgoing::new(&ServerMsg::Chat { message });
-                    conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok());
-                }
+                Effect::Chat(message) => tell(&mut conns, None, &ServerMsg::Chat { message }),
                 Effect::Say {
                     to,
                     entity_id,
@@ -311,9 +307,11 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
                         name,
                         text,
                     };
-                    tell(&conns, to, &msg);
+                    tell(&mut conns, Some(to), &msg);
                 }
-                Effect::Refuse(id, text) => tell(&conns, id, &ServerMsg::Notice { text }),
+                Effect::Refuse(id, text) => {
+                    tell(&mut conns, Some(id), &ServerMsg::Notice { text });
+                }
             }
         }
         slowest = slowest.max(started.elapsed());
@@ -326,21 +324,33 @@ async fn run_world(realm: Arc<RealmHandle>, profiles: PgPool, mut inbox: mpsc::R
     }
 }
 
-/// Sends a message to one player. **Inputs:** `conns`, `id`, `msg`. **Output:** none.
-fn tell(conns: &HashMap<i64, Conn>, id: i64, msg: &ServerMsg) {
-    if let Some(c) = conns.get(&id) {
-        let _ = c.out.try_send(Outgoing::new(msg));
+/// Queues a message for one player. A player who can't keep up loses the connection and enters
+/// again, so nobody ever misses a message without noticing.
+///
+/// **Inputs:** `conns`, `id`, `msg`. **Output:** none.
+fn send_to(conns: &mut HashMap<i64, Conn>, id: i64, msg: Outgoing) {
+    if conns.get(&id).is_some_and(|c| c.out.try_send(msg).is_err()) {
+        conns.remove(&id);
+    }
+}
+
+/// Sends a message to one player or to everybody.
+///
+/// **Inputs:** `conns`; `to` – the player, `None` for everybody; `msg`. **Output:** none.
+fn tell(conns: &mut HashMap<i64, Conn>, to: Option<i64>, msg: &ServerMsg) {
+    let msg = Outgoing::new(msg);
+    match to {
+        Some(id) => send_to(conns, id, msg),
+        None => conns.retain(|_, c| c.out.try_send(msg.clone()).is_ok()),
     }
 }
 
 /// Sends a message to the admins in the town, and to nobody else.
 ///
 /// **Inputs:** `conns`, `msg`. **Output:** none.
-fn tell_admins(conns: &HashMap<i64, Conn>, msg: &ServerMsg) {
+fn tell_admins(conns: &mut HashMap<i64, Conn>, msg: &ServerMsg) {
     let msg = Outgoing::new(msg);
-    for c in conns.values().filter(|c| c.role == Role::Admin) {
-        let _ = c.out.try_send(msg.clone());
-    }
+    conns.retain(|_, c| c.role != Role::Admin || c.out.try_send(msg.clone()).is_ok());
 }
 
 /// What a player is told when a job fails: rule violations as they are, database trouble in
@@ -524,12 +534,13 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
                     by: character_id,
                     id,
                 }),
+                ClientMsg::Confirm { tick } => Some(Input::Confirmed(character_id, tick)),
                 ClientMsg::Join { .. } => None,
             }
         }
         Event::Done { replies, input } => {
             for (id, msg) in replies {
-                tell(conns, id, &msg);
+                tell(conns, Some(id), &msg);
             }
             input
         }
@@ -605,7 +616,7 @@ pub async fn world(
 
 /// Sends one message on a socket. **Inputs:** `ws`, `msg`. **Output:** `false` if it is gone.
 async fn send(ws: &mut WebSocket, msg: Outgoing) -> bool {
-    ws.send(Message::Text(msg.text)).await.is_ok()
+    ws.send(msg.msg).await.is_ok()
 }
 
 /// Reads the join message and checks the token and the character.
