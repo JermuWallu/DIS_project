@@ -32,6 +32,18 @@ CREATE TABLE friendship (
     CHECK (account_id <> friend_id)
 );
 
+-- Friend requests that wait for an answer, or were denied a moment ago (then denied_at is set).
+-- Accepting one deletes it and adds the friendship in both directions. Not published: the game
+-- servers write and read it here, so a denial counts on every realm of every region.
+CREATE TABLE friend_request (
+    from_id   bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
+    to_id     bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
+    asked_at  timestamptz NOT NULL DEFAULT now(),
+    denied_at timestamptz,
+    PRIMARY KEY (from_id, to_id),
+    CHECK (from_id <> to_id)
+);
+
 -- One row per account and region: each regional game server pushes the summed total_xp of the
 -- account's characters on its own realms (Part 1 Table 4, eventual consistency). An account's
 -- global total is the sum over regions; the rank is computed when the leaderboard is read.

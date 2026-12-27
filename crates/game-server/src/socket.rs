@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -28,20 +28,20 @@ use common::auth::Role;
 use common::error::AppError;
 use common::extract::{AuthUser, authenticate};
 use common::map::town;
-use common::world_msg::{ClientMsg, Progress, SaveKind, ServerMsg, TICK_MS};
-use sqlx::PgPool;
+use common::world_msg::{Bond, ClientMsg, Progress, SaveKind, ServerMsg, TICK_MS};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
 use crate::chat::store_chat;
 use crate::failover::realm_group;
+use crate::friends::{are_friends, run_answer, run_ask};
 use crate::moderation::character_owner;
 use crate::play::{Trade, TradeMode, trade_with_retry, train};
 use crate::realms::{load_characters, public_character};
 use crate::saves::Save;
 use crate::state::{AppState, RealmHandle};
 use crate::tick::{Effect, Input, NewPlayer, World};
-use crate::udp::{Route, UdpPort};
+use crate::udp::Route;
 use crate::world::town_entities;
 
 /// How often an open connection's account is checked again.
@@ -98,10 +98,19 @@ impl Outgoing {
     }
 }
 
+/// Whose character is in the town.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Visitor {
+    pub account_id: i64,
+    /// Of the character.
+    pub name: String,
+}
+
 /// One player's connection as the loop sees it.
 pub(crate) struct Conn {
     /// Tells connections of the same character apart.
     id: u64,
+    who: Visitor,
     out: mpsc::Sender<Outgoing>,
     /// Admins may see the databases; staff see whose a character is.
     role: Role,
@@ -164,6 +173,8 @@ pub struct WorldHandle {
     admins: AtomicUsize,
     /// An admin has changed an entity.
     entities: Notify,
+    /// Who is in the town, by character; written by the loop.
+    visitors: RwLock<HashMap<i64, Visitor>>,
 }
 
 impl WorldHandle {
@@ -177,7 +188,24 @@ impl WorldHandle {
             inbox: Mutex::new(Some(inbox)),
             admins: AtomicUsize::new(0),
             entities: Notify::new(),
+            visitors: RwLock::default(),
         }
+    }
+
+    /// Who a character in the town is. **Inputs:** `id`. **Output:** `None` if they aren't here.
+    pub(crate) fn visitor(&self, id: i64) -> Option<Visitor> {
+        self.visitors.read().expect("visitors").get(&id).cloned()
+    }
+
+    /// Notes who is in the town, if that has changed. **Inputs:** `conns`. **Output:** none.
+    fn note_visitors(&self, conns: &HashMap<i64, Conn>) {
+        let known = self.visitors.read().expect("visitors");
+        if known.len() == conns.len() && conns.keys().all(|id| known.contains_key(id)) {
+            return;
+        }
+        drop(known);
+        let now = conns.iter().map(|(id, c)| (*id, c.who.clone())).collect();
+        *self.visitors.write().expect("visitors") = now;
     }
 
     /// Whether an admin is in the town now. **Inputs:** `self`. **Output:** `true` if so.
@@ -212,8 +240,7 @@ pub fn start_worlds(st: &AppState) {
     for realm in st.realms_in_order() {
         if let Some(inbox) = realm.world.inbox.lock().expect("world inbox").take() {
             first = true;
-            let (profiles, udp) = (st.profile_replica.clone(), st.udp.clone());
-            tokio::spawn(run_world(realm.clone(), profiles, udp, inbox));
+            tokio::spawn(run_world(st.clone(), realm.clone(), inbox));
             tokio::spawn(watch_databases(st.clone(), realm.clone()));
             tokio::spawn(watch_entities(realm.clone()));
         }
@@ -277,14 +304,8 @@ async fn watch_databases(st: AppState, realm: Arc<RealmHandle>) {
 
 /// The loop of one realm's world.
 ///
-/// **Inputs:** `realm`; `profiles` – the region's profile replica; `udp` – the server's UDP socket;
-/// `inbox` – events from the connections. **Output:** never returns.
-async fn run_world(
-    realm: Arc<RealmHandle>,
-    profiles: PgPool,
-    udp: Arc<UdpPort>,
-    mut inbox: mpsc::Receiver<Event>,
-) {
+/// **Inputs:** `st`, `realm`; `inbox` – events from the connections. **Output:** never returns.
+async fn run_world(st: AppState, realm: Arc<RealmHandle>, mut inbox: mpsc::Receiver<Event>) {
     let (saver, positions) = mpsc::unbounded_channel();
     tokio::spawn(save_positions(realm.clone(), positions));
     let mut world = World::new(town(), &realm.realm.name);
@@ -301,12 +322,13 @@ async fn run_world(
         }
         let admins = conns.values().filter(|c| c.role == Role::Admin).count();
         realm.world.admins.store(admins, Ordering::Relaxed);
+        realm.world.note_visitors(&conns);
         for effect in world.tick(inputs) {
             match effect {
                 Effect::Update { to, update } => {
                     let packet = update.encode();
                     let route = conns.get_mut(&to).map(|c| &mut c.route);
-                    if route.is_some_and(|r| r.send(&udp, &packet, started)) {
+                    if route.is_some_and(|r| r.send(&st.udp, &packet, started)) {
                         send_to(&mut conns, to, Outgoing::packet(packet));
                     }
                 }
@@ -331,9 +353,23 @@ async fn run_world(
                 Effect::Inspect { by, id } => {
                     // Only staff may know whose character it is.
                     let staff = conns.get(&by).is_some_and(|c| c.role >= Role::Moderator);
-                    let profiles = staff.then(|| profiles.clone());
-                    tokio::spawn(run_inspect(realm.clone(), profiles, by, id));
+                    tokio::spawn(run_inspect(st.clone(), realm.clone(), staff, by, id));
                 }
+                Effect::Ask { from, to, bond } => match bond {
+                    Bond::Friend => {
+                        tokio::spawn(run_ask(st.clone(), realm.clone(), from, to));
+                    }
+                },
+                Effect::Answer {
+                    by,
+                    to,
+                    bond,
+                    accept,
+                } => match bond {
+                    Bond::Friend => {
+                        tokio::spawn(run_answer(st.clone(), realm.clone(), by, to, accept));
+                    }
+                },
                 Effect::StoreChat(id, body) => {
                     tokio::spawn(run_chat(realm.clone(), id, body));
                 }
@@ -404,7 +440,7 @@ fn tell_admins(conns: &mut HashMap<i64, Conn>, msg: &ServerMsg) {
 /// general terms.
 ///
 /// **Inputs:** `e`. **Output:** the text.
-fn explain(e: &AppError) -> String {
+pub(crate) fn explain(e: &AppError) -> String {
     if e.status().is_client_error() {
         return e.to_string();
     }
@@ -481,23 +517,33 @@ async fn run_trade(realm: Arc<RealmHandle>, from: i64, to: i64, amount: i64) {
 
 /// Reads another player's public details, for staff also the account, and sends them.
 ///
-/// **Inputs:** `realm`; `profiles` – the region's profile replica if a staff member asks, else
-/// `None`; `by` – who asks; `id` – whom about. **Output:** none.
-async fn run_inspect(realm: Arc<RealmHandle>, profiles: Option<PgPool>, by: i64, id: i64) {
+/// **Inputs:** `st`, `realm`; `staff` – whether a staff member asks; `by` – who asks; `id` – whom
+/// about. **Output:** none.
+async fn run_inspect(st: AppState, realm: Arc<RealmHandle>, staff: bool, by: i64, id: i64) {
     let primary = realm.primary();
+    let profiles = &st.profile_replica;
     let read = async {
         let character = public_character(&primary.pool, id).await?;
-        let owner = match &profiles {
-            Some(profiles) => Some(character_owner(&primary.pool, profiles, id).await?),
-            None => None,
+        let owner = if staff {
+            Some(character_owner(&primary.pool, profiles, id).await?)
+        } else {
+            None
         };
-        Ok::<_, AppError>((character, owner))
+        let friend = match (realm.world.visitor(by), realm.world.visitor(id)) {
+            // Without the replica the popup still works; asking a friend again is refused later.
+            (Some(a), Some(b)) => are_friends(profiles, a.account_id, b.account_id)
+                .await
+                .unwrap_or(false),
+            _ => false,
+        };
+        Ok::<_, AppError>((character, owner, friend))
     };
     let msg = match read.await {
-        Ok((character, owner)) => ServerMsg::Inspected {
+        Ok((character, owner, friend)) => ServerMsg::Inspected {
             character,
             source: primary.name,
             owner,
+            friend,
         },
         Err(e) => ServerMsg::Notice { text: explain(&e) },
     };
@@ -579,6 +625,17 @@ fn accept(conns: &mut HashMap<i64, Conn>, event: Event) -> Option<Input> {
                 ClientMsg::Inspect { character_id: id } => Some(Input::Inspect {
                     by: character_id,
                     id,
+                }),
+                ClientMsg::Ask { to, bond } => Some(Input::Ask {
+                    from: character_id,
+                    to,
+                    bond,
+                }),
+                ClientMsg::Answer { to, bond, accept } => Some(Input::Answer {
+                    by: character_id,
+                    to,
+                    bond,
+                    accept,
                 }),
                 ClientMsg::Confirm { tick } => Some(Input::Confirmed(character_id, tick)),
                 ClientMsg::Join { .. } => None,
@@ -677,6 +734,7 @@ async fn send(ws: &mut WebSocket, msg: Outgoing) -> bool {
 
 /// Somebody who may enter.
 struct Guest {
+    account_id: i64,
     token: String,
     role: Role,
     player: NewPlayer,
@@ -729,6 +787,7 @@ async fn admit(st: &AppState, realm: &RealmHandle, ws: &mut WebSocket) -> Result
         .pop()
         .ok_or_else(|| AppError::NotFound("character".into()))?;
     Ok(Guest {
+        account_id: user.account_id,
         token,
         role: user.role,
         player,
@@ -758,6 +817,7 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
 async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
     let Guest {
+        account_id,
         token,
         role,
         player,
@@ -787,10 +847,15 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
         source,
         udp: ticket.offer(),
     };
+    let who = Visitor {
+        account_id,
+        name: player.name.clone(),
+    };
     let enter = Event::Enter {
         player,
         conn: Conn {
             id: conn,
+            who,
             out,
             role,
             route: Route::default(),

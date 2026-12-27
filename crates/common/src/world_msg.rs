@@ -33,8 +33,20 @@ pub enum ClientMsg {
     Trade { to: i64, amount: i64 },
     /// Look at another player in the realm.
     Inspect { character_id: i64 },
+    /// Ask another player in the realm for something; a popup appears there.
+    Ask { to: i64, bond: Bond },
+    /// The answer to [`ServerMsg::Asked`]. `to` is the character who asked.
+    Answer { to: i64, bond: Bond, accept: bool },
     /// The newest update that has arrived; the next ones hold what has changed since then.
     Confirm { tick: u64 },
+}
+
+/// What one player can ask another one for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bond {
+    /// To be friends. This is between the two accounts.
+    Friend,
 }
 
 /// The name of a player in the realm.
@@ -189,7 +201,20 @@ pub enum ServerMsg {
         /// Whose character it is. **Moderators and admins only.**
         #[serde(default, skip_serializing_if = "Option::is_none")]
         owner: Option<CharacterOwner>,
+        /// The two players are friends. Left out if they aren't.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        friend: bool,
     },
+    /// Another player asks this one for something, and waits for [`ClientMsg::Answer`] for
+    /// [`crate::game::ANSWER_WITHIN`].
+    Asked {
+        /// The character who asks.
+        from: i64,
+        name: String,
+        bond: Bond,
+    },
+    /// News about this player's friends. What the client knows about them may be old now.
+    Social { bond: Bond, text: String },
     /// Somebody said something; it is stored in the realm database.
     Chat { message: ChatMessage },
     /// An NPC answers this player. Nobody else gets it, and it isn't stored.

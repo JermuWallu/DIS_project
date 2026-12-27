@@ -4,8 +4,9 @@
 //! holds an identical copy (Part 1 Table 3–4). This tool upserts it on each realm primary, in one
 //! transaction per realm, and then compares checksums over all realm primaries.
 //!
-//! Like a game patch, it also brings the tables of older realm databases up to date
-//! ([`SCHEMA_PATCHES`]); nothing is changed when they already are.
+//! Like a game patch, it also brings the tables of older databases up to date: the global one
+//! ([`GLOBAL_PATCHES`]) and the realms' ([`SCHEMA_PATCHES`]). Nothing is changed when they already
+//! are.
 //!
 //! Usage: `cargo run -p tools --bin patch_static`
 //! Output: one log line per realm and a final checksum; exit code 1 if the copies differ.
@@ -19,7 +20,20 @@ use common::topology::Topology;
 use sqlx::PgPool;
 use tracing::info;
 
-/// Schema changes since the first deployment. Each is harmless to repeat, and is also part of
+/// Changes of the global database since the first deployment. Each is harmless to repeat, and is
+/// also part of `sql/global.sql` for new databases.
+const GLOBAL_PATCHES: [&str; 1] = [
+    // Phase 8: friend requests between players in the town.
+    "CREATE TABLE IF NOT EXISTS friend_request (
+         from_id   bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
+         to_id     bigint      NOT NULL REFERENCES account_profile (account_id) ON DELETE CASCADE,
+         asked_at  timestamptz NOT NULL DEFAULT now(),
+         denied_at timestamptz,
+         PRIMARY KEY (from_id, to_id),
+         CHECK (from_id <> to_id))",
+];
+
+/// Schema changes of the realm databases since the first deployment. Each is harmless to repeat, and is also part of
 /// `sql/realm.sql` for new databases.
 const SCHEMA_PATCHES: [&str; 7] = [
     // Phase 5: position in the 2D town.
@@ -42,6 +56,21 @@ const SCHEMA_PATCHES: [&str; 7] = [
              CHECK (npc_role IN ('greeter', 'towner', 'soldier'))",
     "CREATE UNIQUE INDEX IF NOT EXISTS world_entity_place ON world_entity (pos_x, pos_y)",
 ];
+
+/// Applies the schema changes to the global primary, in one transaction.
+///
+/// **Inputs:** `topo` – where it is. **Output:** `Ok(())` once committed (the standby has it too).
+/// **Errors:** the database can't be reached or has no synchronous standby; any database error.
+async fn patch_global(topo: &Topology) -> anyhow::Result<()> {
+    let pool = connect(&topo.global.primary, 1).await?;
+    wait_for_sync_standby(&pool, Duration::from_secs(60)).await?;
+    let mut tx = pool.begin().await?;
+    for sql in GLOBAL_PATCHES {
+        sqlx::query(sql).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
 
 /// Applies the schema changes and upserts all static rows on one realm primary inside a single
 /// transaction.
@@ -129,7 +158,7 @@ async fn patch_realm(pool: &PgPool, topo: &Topology) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Entry point: patches every realm, then verifies that all copies are identical.
+/// Entry point: patches the global database and every realm, then verifies that all copies are identical.
 ///
 /// **Inputs:** `topology.toml` and the DB environment (see `common::topology`).
 /// **Output:** exit code 0 when every realm has the same static data.
@@ -137,6 +166,8 @@ async fn patch_realm(pool: &PgPool, topo: &Topology) -> anyhow::Result<()> {
 async fn main() -> anyhow::Result<()> {
     tools::init_logging();
     let topo = Topology::load_default()?;
+    patch_global(&topo).await.context("patch global")?;
+    info!("global database up to date");
 
     let mut sums = Vec::new();
     for (_, realm) in topo.realms() {

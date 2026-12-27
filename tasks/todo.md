@@ -223,11 +223,11 @@ Details: `tasks/plan.md`, Phase 7.
 
 Details: `tasks/plan.md`, Phase 8.
 
-- [ ] **Task 40: Add a friend in the town (M)** **Verify:** tick-rule tests; `game-server/tests/friends.rs` with two connected players, including two answers at the same moment; client tests for the button and the popup **Depends on:** none
-  - [ ] clicking a player and "Add friend" opens the popup there; accepting makes both friends, in both directions, in one transaction
-  - [ ] after a denial, asking again is refused for 5 minutes, also after a server restart and on another realm; the one who denied may ask at any time
-  - [ ] refused with a reason: yourself, your own other characters, somebody who is a friend already or has left, an answer to a request that doesn't exist or is too old
-  - [ ] if the global database is down, the player gets a message and the town goes on
+- [x] **Task 40: Add a friend in the town (M)** **Verify:** tick-rule tests; `game-server/tests/friends.rs` with two connected players, including two answers at the same moment; client tests for the button and the popup **Depends on:** none
+  - [x] clicking a player and "Add friend" opens the popup there; accepting makes both friends, in both directions, in one transaction
+  - [x] after a denial, asking again is refused for 5 minutes, also after a server restart and on another realm; the one who denied may ask at any time
+  - [x] refused with a reason: yourself, your own other characters, somebody who is a friend already or has left, an answer to a request that doesn't exist or is too old
+  - [x] if the global database is down, the player gets a message and the town goes on
 - [ ] **Task 41: The friends tab with online status (M)** **Verify:** `game-server/tests/presence.rs` across both regions; an update test that starts from the old tables; `test_schema.sh` and `test_topology.sh` with the new tables **Depends on:** 40
   - [ ] the tab and the realm selection show online or offline, and realm and character for friends in a town, also when the friend plays in the other region
   - [ ] entering and leaving a town shows within 15 seconds; closing the client within 30

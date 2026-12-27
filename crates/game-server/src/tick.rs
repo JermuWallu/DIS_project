@@ -17,7 +17,7 @@ use common::api::ChatMessage;
 use common::map::{Dir, Map, Sight};
 use common::packet::Update;
 use common::static_data::npc_role;
-use common::world_msg::{EntityView, Person, PlayerView, TICK_MS};
+use common::world_msg::{Bond, EntityView, Person, PlayerView, TICK_MS};
 
 /// Positions are saved every 10 s (and when a player leaves).
 const SAVE_EVERY: u64 = 10_000 / TICK_MS;
@@ -69,6 +69,19 @@ pub enum Input {
         by: i64,
         id: i64,
     },
+    /// Ask another player for something.
+    Ask {
+        from: i64,
+        to: i64,
+        bond: Bond,
+    },
+    /// The answer of `by` to a request of `to`.
+    Answer {
+        by: i64,
+        to: i64,
+        bond: Bond,
+        accept: bool,
+    },
     /// The database's answer to [`Effect::StoreChat`].
     ChatStored(i64, Result<ChatMessage, String>),
     /// Everything that stands in the town now, read from the database.
@@ -103,6 +116,16 @@ pub enum Effect {
     Trade { from: i64, to: i64, amount: i64 },
     /// Read what `by` may know about a player and send it.
     Inspect { by: i64, id: i64 },
+    /// Store a request of one player to another and show it there.
+    Ask { from: i64, to: i64, bond: Bond },
+    /// Store the answer of `by` to a request of `to` and tell both. The database knows whether there
+    /// is such a request.
+    Answer {
+        by: i64,
+        to: i64,
+        bond: Bond,
+        accept: bool,
+    },
     /// Let an NPC say something to one player.
     Say {
         to: i64,
@@ -338,6 +361,31 @@ impl World {
                     Effect::Inspect { by, id }
                 } else {
                     Effect::Refuse(by, "that player has left".into())
+                });
+                false
+            }
+            Input::Ask { from, to, bond } => {
+                effects.push(if from == to {
+                    Effect::Refuse(from, "that is your own character".into())
+                } else if !self.players.contains_key(&to) {
+                    Effect::Refuse(from, "that player has left".into())
+                } else {
+                    Effect::Ask { from, to, bond }
+                });
+                false
+            }
+            // Also when `to` has left meanwhile: they asked, and get the answer.
+            Input::Answer {
+                by,
+                to,
+                bond,
+                accept,
+            } => {
+                effects.push(Effect::Answer {
+                    by,
+                    to,
+                    bond,
+                    accept,
                 });
                 false
             }
@@ -1199,5 +1247,37 @@ mod tests {
         );
         let effects = tick(&mut w, vec![inspect(3)]);
         assert!(matches!(&effects[..], [Effect::Refuse(1, _)]));
+    }
+
+    /// Only somebody else who is in the town can be asked for something. The answer counts even if
+    /// the one who asked has left.
+    #[test]
+    fn only_people_in_the_town_can_be_asked() {
+        let mut w = world_with(1, town().spawn);
+        tick(&mut w, vec![enter(2, None)]);
+        let bond = Bond::Friend;
+        let ask = |to| Input::Ask { from: 1, to, bond };
+        let (from, to) = (1, 2);
+        assert_eq!(tick(&mut w, vec![ask(2)]), [Effect::Ask { from, to, bond }]);
+        for (nobody, why) in [(1, "own character"), (3, "has left")] {
+            match &tick(&mut w, vec![ask(nobody)])[..] {
+                [Effect::Refuse(1, text)] => assert!(text.contains(why), "{text}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        tick(&mut w, vec![Input::Leave(1)]);
+        let answer = Input::Answer {
+            by: 2,
+            to: 1,
+            bond,
+            accept: true,
+        };
+        let effect = Effect::Answer {
+            by: 2,
+            to: 1,
+            bond,
+            accept: true,
+        };
+        assert_eq!(tick(&mut w, vec![answer]), [effect]);
     }
 }

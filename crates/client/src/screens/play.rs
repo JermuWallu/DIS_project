@@ -1,6 +1,7 @@
 //! In-world screen (SPEC S2, Decision 10): the 2D town, with the character sheet and the realm
-//! chat beside it. Clicking another player opens a popup over them: who it is, and trading. Staff
-//! also see the account behind the character there, with a shortcut to its moderator page.
+//! chat beside it. Clicking another player opens a popup over them: who it is, trading, and becoming
+//! friends. Staff also see the account behind the character there, with a shortcut to its moderator
+//! page.
 //!
 //! Everything a player does goes through the world connection as an input; the server answers
 //! after the realm primary has committed it. The badges show which node that was.
@@ -11,11 +12,12 @@ use common::api::{CharacterInfo, CharacterOwner, ChatMessage, PublicCharacter, S
 use common::game::{MAX_LEVEL, xp_for_level};
 use common::static_data::skill;
 use common::world_client::WorldConn;
-use common::world_msg::{ClientMsg, SaveKind, ServerMsg};
+use common::world_msg::{Bond, ClientMsg, SaveKind, ServerMsg};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2, pos2};
 
 use crate::api::Api;
 use crate::entities::NPC_NAME;
+use crate::requests::Requests;
 use crate::screens::moderator::PlayerRef;
 use crate::screens::realm_select::EnterWorld;
 use crate::task::{Task, take};
@@ -44,6 +46,8 @@ struct PlayerCard {
     details: Option<PublicCharacter>,
     /// Whose character it is; the server tells only staff.
     owner: Option<CharacterOwner>,
+    /// They are friends already.
+    friend: bool,
     /// Where the popup is; `None` until its size is known.
     rect: Option<Rect>,
 }
@@ -63,6 +67,8 @@ enum CardAction {
     Close,
     /// Give this much gold.
     Trade(i64),
+    /// Ask the player for something.
+    Ask(Bond),
     /// Open the moderator page of this account.
     Moderate(i64),
 }
@@ -75,6 +81,7 @@ impl PlayerCard {
             amount: "10".into(),
             details: None,
             owner: None,
+            friend: false,
             rect: None,
         }
     }
@@ -178,9 +185,22 @@ impl PlayerCard {
                 });
             }
         });
+        ui.horizontal(|ui| {
+            let ready = self.details.is_some() && !self.friend;
+            let friend = ui
+                .add_enabled(ready, egui::Button::new(ADD_FRIEND))
+                .on_hover_text("They have to accept")
+                .on_disabled_hover_text("You are friends already");
+            if friend.clicked() {
+                action = Some(CardAction::Ask(Bond::Friend));
+            }
+        });
         action
     }
 }
+
+/// The button in the popup for becoming friends.
+const ADD_FRIEND: &str = "👥 Add friend";
 
 /// The shortcut in the popup that staff get.
 const MODERATE: &str = "🛡 Moderator page";
@@ -219,6 +239,8 @@ pub struct PlayScreen {
     source: String,
     message: Option<(bool, String)>,
     card: Option<PlayerCard>,
+    /// What others ask this player.
+    requests: Requests,
     /// When to read the character again after a trade.
     reload_at: Option<Instant>,
     t_reload: Option<Task<Sourced<Vec<CharacterInfo>>>>,
@@ -258,6 +280,7 @@ impl PlayScreen {
             world,
             message: None,
             card: None,
+            requests: Requests::default(),
             reload_at: None,
             t_reload: None,
             chat: Vec::new(),
@@ -396,14 +419,25 @@ impl PlayScreen {
                 self.reload_at = Some(Instant::now() + SETTLE);
             }
             ServerMsg::Inspected {
-                character, owner, ..
+                character,
+                owner,
+                friend,
+                ..
             } => {
                 if let Some(card) = &mut self.card
                     && card.id == character.character_id
                 {
                     card.details = Some(character);
                     card.owner = owner;
+                    card.friend = friend;
                 }
+            }
+            ServerMsg::Asked { from, name, bond } => {
+                self.requests.add(from, name, bond, Instant::now());
+            }
+            ServerMsg::Social { text, .. } => {
+                self.message = Some((false, text));
+                self.inspect();
             }
             ServerMsg::Chat { message } => {
                 self.view.say(message.character_id, &message.body);
@@ -477,11 +511,13 @@ impl PlayScreen {
         let selected = self.card.as_ref().map(|c| c.id);
         if let Some(clicked) = self.view.show(ui, selected) {
             self.card = clicked.map(PlayerCard::new);
-            if let Some(character_id) = clicked {
-                self.conn.send(ClientMsg::Inspect { character_id });
-            }
+            self.inspect();
         }
         let moderate = self.player_card(ui);
+        let town = ui.min_rect();
+        if let Some(answer) = self.requests.show(ui.ctx(), town, Instant::now()) {
+            self.conn.send(answer);
+        }
         let notice = match &self.closed {
             Some(reason) => format!("{reason} (choose Realms to enter again)"),
             None if !self.conn.online() => "Connecting to the realm…".to_string(),
@@ -490,6 +526,15 @@ impl PlayScreen {
         let middle = ui.min_rect().center();
         label(ui.painter(), middle, &notice, 20.0, theme::AMBER);
         moderate
+    }
+
+    /// Asks the server about the player whose popup is open, if one is. **Inputs:** none.
+    /// **Output:** none.
+    fn inspect(&self) {
+        if let Some(card) = &self.card {
+            let character_id = card.id;
+            self.conn.send(ClientMsg::Inspect { character_id });
+        }
     }
 
     /// Draws the popup over the clicked player and does what was clicked in it.
@@ -508,6 +553,7 @@ impl PlayScreen {
                 to: card.id,
                 amount,
             }),
+            CardAction::Ask(bond) => self.conn.send(ClientMsg::Ask { to: card.id, bond }),
             CardAction::Moderate(account_id) => {
                 return Some(PlayerRef {
                     region: self.world.region.clone(),
@@ -724,6 +770,24 @@ mod tests {
         assert!(has(&texts, "AriaStormvale"));
         click(&ctx, &mut draw, MODERATE);
         assert_eq!(clicked, Some(CardAction::Moderate(3)));
+    }
+
+    /// Everybody can be asked to be a friend once the server has described them, except friends.
+    #[test]
+    fn friends_are_asked_in_the_popup() {
+        let ctx = egui::Context::default();
+        let unknown = PlayerCard::new(7);
+        let friend = PlayerCard {
+            friend: true,
+            ..card()
+        };
+        let ask = Some(CardAction::Ask(Bond::Friend));
+        for (mut card, asks) in [(unknown, None), (friend, None), (card(), ask)] {
+            let mut clicked = None;
+            let mut draw = |ui: &mut egui::Ui| clicked = card.show(ui, "Aria", 100).or(clicked);
+            click(&ctx, &mut draw, ADD_FRIEND);
+            assert_eq!(clicked, asks);
+        }
     }
 
     /// NPC lines stand between the chat messages where they were said, also when older or newer

@@ -3,7 +3,7 @@
 //! They are ordinary clients: they log in at the account service with seeded accounts, ask it for
 //! the game server, and play over the same WebSocket as everybody else. They never touch a
 //! database. That makes them a load test, and company for the demo: write "give me money" in the
-//! chat and all of them trade with you at once.
+//! chat and all of them trade with you at once. They accept every friend request.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -315,6 +315,12 @@ impl Walker {
                 // The way may be blocked now; choose a new one.
                 self.plan = Plan::Rest(Instant::now());
             }
+            // Friendly people: they say yes to everybody.
+            ServerMsg::Asked { from, bond, .. } => send(ClientMsg::Answer {
+                to: from,
+                bond,
+                accept: true,
+            }),
             // A new connection starts with no key held.
             ServerMsg::Welcome { .. } => (self.me, self.held, self.pressed) = (None, None, None),
             ServerMsg::Closed { reason } => {

@@ -1,5 +1,13 @@
 //! Game rules shared by the seed tool and the game servers: the XP curve and skill levels.
 
+use std::time::Duration;
+
+/// How long somebody has to answer a friend request or a guild invitation.
+pub const ANSWER_WITHIN: Duration = Duration::from_secs(60);
+
+/// How long the same request can't be made again after it was denied.
+pub const DENIED_FOR: Duration = Duration::from_secs(5 * 60);
+
 /// Highest skill level.
 pub const MAX_LEVEL: i16 = 99;
 

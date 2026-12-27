@@ -49,7 +49,7 @@ tables() {
 }
 
 # --- 1. placement ------------------------------------------------------------------
-GLOBAL_TABLES="account_login,account_profile,audit_log,friendship,leaderboard_entry"
+GLOBAL_TABLES="account_login,account_profile,audit_log,friend_request,friendship,leaderboard_entry"
 PROFILE_TABLES="account_profile,friendship,leaderboard_entry"
 REALM_TABLES="activity_log,audit_log,character,character_skill,chat_message,entity_template,guild,guild_member,realm,region,skill,world_entity"
 

@@ -7,7 +7,7 @@
 //! - [`emails`]: the emails offered on the login screen; [`logo`]: the game's logo and icon
 //! - [`sprites`], [`world_view`]: the 2D town; [`entities`]: the people and monsters in it;
 //!   [`town_map`]: all of it at once, for the world editor;
-//!   [`crystals`], [`sparks`]: its databases, for admins
+//!   [`crystals`], [`sparks`]: its databases, for admins; [`requests`]: what others ask the player
 //! - [`app`]: the eframe application that switches between screens
 
 pub mod api;
@@ -17,6 +17,7 @@ pub mod emails;
 pub mod entities;
 pub mod logo;
 pub mod player_search;
+pub mod requests;
 pub mod screens;
 pub mod sparks;
 pub mod sprites;
