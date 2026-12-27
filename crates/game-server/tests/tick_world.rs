@@ -492,3 +492,20 @@ async fn far_players_are_out_of_sight() {
     }
     assert!(admin.wait_player(*a, |_| true).x < 25);
 }
+
+/// Whoever is sent away hears why, even while they are still sending: here somebody who sends far too
+/// much at once. If the server just hung up, the client would only notice that sending fails, and
+/// come back without having seen the reason.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn the_last_message_arrives_while_sending() {
+    let h = start("eu").await;
+    let (_, token) = h.account(Role::Player).await;
+    let id = h.character("silverpine", &token).await;
+    let player = h.enter("silverpine", &token, id);
+    player.wait_player(id, |_| true);
+    for _ in 0..20_000 {
+        player.send(ClientMsg::Walk { dir: None });
+    }
+    assert!(player.wait_closed().contains("too many inputs"));
+}

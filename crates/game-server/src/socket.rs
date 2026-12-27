@@ -52,6 +52,9 @@ const WATCH_EVERY: Duration = Duration::from_millis(500);
 /// or when another tool has changed them.
 const ENTITIES_EVERY: Duration = Duration::from_secs(5);
 
+/// Time a client has to hang up after the last message.
+const FAREWELL: Duration = Duration::from_secs(2);
+
 /// Time a new connection has to say who it is.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -655,6 +658,19 @@ async fn send(ws: &mut WebSocket, msg: Outgoing) -> bool {
     ws.send(msg.msg).await.is_ok()
 }
 
+/// Sends the last message of a session and lets the client hang up.
+///
+/// Closing at once would be wrong: if the client is just sending something, the system answers that
+/// with a reset, and the client may never see the message.
+///
+/// **Inputs:** `ws`, `msg`. **Output:** none; it takes [`FAREWELL`] at most.
+async fn say_goodbye(ws: &mut WebSocket, msg: Outgoing) {
+    if send(ws, msg).await && ws.send(Message::Close(None)).await.is_ok() {
+        let gone = async { while let Some(Ok(_)) = ws.recv().await {} };
+        let _ = timeout(FAREWELL, gone).await;
+    }
+}
+
 /// Somebody who may enter.
 struct Guest {
     account_id: i64,
@@ -741,7 +757,7 @@ fn refusal(e: &AppError) -> Option<Outgoing> {
 async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
     if realm.gate() != Gate::Open {
-        send(&mut ws, Outgoing::new(&realm_closed(&realm))).await;
+        say_goodbye(&mut ws, Outgoing::new(&realm_closed(&realm))).await;
         return;
     }
     let Guest {
@@ -755,7 +771,7 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
         Ok(ok) => ok,
         Err(e) => {
             if let Some(msg) = refusal(&e) {
-                send(&mut ws, msg).await;
+                say_goodbye(&mut ws, msg).await;
             } else {
                 tracing::warn!(error = %e, "could not let a player enter");
             }
@@ -794,7 +810,7 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
     if events.send(enter).await.is_err() {
         return;
     }
-    if let Some(msg) = play(
+    let last = play(
         &st,
         (&token, role),
         character_id,
@@ -803,11 +819,11 @@ async fn serve(st: AppState, realm: Arc<RealmHandle>, mut ws: WebSocket) {
         &mut ws,
         &mut outbox,
     )
-    .await
-    {
-        send(&mut ws, msg).await;
-    }
+    .await;
     let _ = events.send(Event::Leave { character_id, conn }).await;
+    if let Some(msg) = last {
+        say_goodbye(&mut ws, msg).await;
+    }
 }
 
 /// Passes messages between a player and the world loop.
