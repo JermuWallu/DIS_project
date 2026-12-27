@@ -1,6 +1,6 @@
 # Demo notes (video of at most 10 minutes)
 
-Features in recording order. **Do** is what to click or run, **Point** is what to mention. The times are for the finished video (9 min 10 s): cut or speed up the waiting in 5, 10 and 11.
+Features in recording order. **Do** is what to click or run, **Point** is what to mention. The times are for the finished video (9 min 20 s): cut or speed up the waiting in 5, 10 and 11.
 
 ## Before recording
 
@@ -52,7 +52,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** 30 transactions change the same row at once, and each one counts exactly once
 - **Point:** the popup shows only name, guild and level: Part 1 allows limited info
 
-## 5. Network traffic (~50 s)
+## 5. Network traffic (~60 s)
 
 - **Do:** `cargo run -q -p tools --bin traffic -- silverpine --seconds 10 --account-url http://192.168.1.61:8080`
 - **Do:** show *Network traffic during play* in `README.md`: the first table while the command runs, then *What isn't solved*
@@ -60,7 +60,7 @@ Features in recording order. **Do** is what to click or run, **Point** is what t
 - **Point:** small already: clients send about 30 bytes per key change; one update for all changes, at most 5 a second, and none when nothing changes; map and pictures are in the client
 - **Point:** walking doesn't touch a database; positions are saved every 10 s, XP and gold at once
 - **Point:** with 31 players each one receives about 13 kB/s, and the server sends about 400 kB/s
-- **Point:** not solved: every update lists every player, so twice the players cost four times the traffic; only about a fifth of the entries has changed
+- **Point:** not solved: every update lists every player, so twice the players cost four times the traffic; only about a quarter of the entries has changed (the command shows it)
 - **Point:** next steps: send only changes, then only what is near, then a binary format
 
 ## 6. Deadlock handling (~40 s)

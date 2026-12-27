@@ -177,6 +177,6 @@ Details: `tasks/plan.md`, Phase 6. Nothing new after 15:00.
 ## Record and submit
 - [ ] **Task 12: Docs + demo**
   - [x] `orphan_check` (test: `cargo test -p tools --test orphan_check -- --ignored`); README (setup, logins, architecture, traceability, limitations, library references + credit for adapted code)
-  - [x] `docs/demo_script.md` (planned 9 min 10 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
+  - [x] `docs/demo_script.md` (planned 9 min 20 s with the world editor and the network traffic; every terminal command except `traffic` tried on the VMs on 26 Dec)
   - [ ] you rehearse and record the video (≤ 10 min)
 - [ ] **Checkpoint D:** repo access for the lecturer decided; submitted on Moodle
