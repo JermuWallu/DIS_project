@@ -11,15 +11,57 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use common::auth::JwtKeys;
+use common::auth::{JwtKeys, Role};
 use common::db::connect_lazy;
 use common::error::AppError;
 use common::extract::AuthState;
+use common::map::Sight;
 use common::topology::{Realm, Region, Topology};
 use sqlx::PgPool;
 
 use crate::socket::WorldHandle;
 use crate::udp::UdpPort;
+
+/// How far the players of each role see others in the town.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sights {
+    pub player: Sight,
+    pub moderator: Sight,
+    /// Unlimited unless set otherwise: admins watch every save start at its player.
+    pub admin: Sight,
+}
+
+impl Sights {
+    /// Reads `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN`: tiles beyond the largest view, or
+    /// `all`. A value that makes no sense is reported, and the default is used.
+    ///
+    /// **Inputs:** `read` – looks a variable up. **Output:** the settings.
+    fn read(read: impl Fn(&str) -> Option<String>) -> Sights {
+        let sight = |var: &str, default: Sight| {
+            let Some(text) = read(var) else {
+                return default;
+            };
+            Sight::parse(&text).unwrap_or_else(|| {
+                tracing::warn!(%var, value = %text, ?default, "neither tiles nor `all`; using the default");
+                default
+            })
+        };
+        Sights {
+            player: sight("SIGHT_PLAYER", Sight::Beyond(1)),
+            moderator: sight("SIGHT_MODERATOR", Sight::Beyond(1)),
+            admin: sight("SIGHT_ADMIN", Sight::All),
+        }
+    }
+
+    /// The sight of a role. **Inputs:** `role`. **Output:** the sight.
+    pub fn of(&self, role: Role) -> Sight {
+        match role {
+            Role::Player => self.player,
+            Role::Moderator => self.moderator,
+            Role::Admin => self.admin,
+        }
+    }
+}
 
 /// Server options (from the environment in production, set directly in tests).
 #[derive(Debug, Clone)]
@@ -30,6 +72,7 @@ pub struct Options {
     pub leaderboard_interval: Duration,
     /// How often the failover monitor checks each realm primary.
     pub health_interval: Duration,
+    pub sights: Sights,
     /// Where to listen for UDP packets. The server uses its HTTP address (`main.rs`); the default is
     /// any free port on this machine, for tests.
     pub udp_listen: String,
@@ -38,7 +81,8 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// Defaults, overridable with `LEADERBOARD_INTERVAL` and `HEALTH_INTERVAL` (seconds).
+    /// Defaults, overridable with `LEADERBOARD_INTERVAL` and `HEALTH_INTERVAL` (seconds), and with
+    /// the variables of [`Sights`].
     ///
     /// **Inputs:** environment. **Output:** the options.
     fn default() -> Options {
@@ -52,6 +96,7 @@ impl Default for Options {
             background_jobs: true,
             leaderboard_interval: Duration::from_secs(secs("LEADERBOARD_INTERVAL", 60)),
             health_interval: Duration::from_secs(secs("HEALTH_INTERVAL", 2)),
+            sights: Sights::read(|var| std::env::var(var).ok()),
             udp_listen: "127.0.0.1:0".into(),
             udp_public_port: None,
         }
@@ -259,5 +304,31 @@ impl AuthState for AppState {
     /// that haven't replicated yet. **Inputs:** `self`. **Output:** the pools in order.
     fn profile_pools(&self) -> Vec<PgPool> {
         vec![self.profile_replica.clone(), self.global.clone()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Players and moderators see one tile beyond the window, admins everything, unless told
+    /// otherwise. Nonsense doesn't change that.
+    #[test]
+    fn sight_per_role() {
+        let usual = Sights::read(|_| None);
+        assert_eq!(usual.of(Role::Player), Sight::Beyond(1));
+        assert_eq!(usual.of(Role::Moderator), Sight::Beyond(1));
+        assert_eq!(usual.of(Role::Admin), Sight::All);
+        let set = |var: &str| match var {
+            "SIGHT_PLAYER" => Some("5".to_string()),
+            "SIGHT_MODERATOR" => Some("all".to_string()),
+            _ => Some("everything".to_string()),
+        };
+        let set = Sights::read(set);
+        assert_eq!(set.of(Role::Player), Sight::Beyond(5));
+        assert_eq!(set.of(Role::Moderator), Sight::All);
+        assert_eq!(set.of(Role::Admin), Sight::All, "the default");
+        let short = Sights::read(|_| Some("2".into()));
+        assert_eq!(short.of(Role::Admin), Sight::Beyond(2), "admins too");
     }
 }

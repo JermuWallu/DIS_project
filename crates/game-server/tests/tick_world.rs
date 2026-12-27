@@ -430,3 +430,65 @@ async fn npcs_talk_to_one_player() {
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 }
+
+/// Two players at opposite ends of the town don't hear where the other one is, but they know who is
+/// here, can chat and trade, and meet when one walks over. An admin sees both all the time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the running stack"]
+async fn far_players_are_out_of_sight() {
+    let h = start("eu").await;
+    // The path that crosses the whole town, where nobody stands in the way.
+    let db = h.realm_db("ironhollow").await;
+    let taken: Vec<i32> = sqlx::query_scalar("SELECT DISTINCT pos_y FROM world_entity")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    let y = (0..town().height)
+        .filter(|y| !taken.contains(y))
+        .find(|y| (3..37).all(|x| town().walkable(x, *y)))
+        .unwrap();
+    let mut entered = Vec::new();
+    for (role, x) in [(Role::Player, 3), (Role::Player, 36), (Role::Admin, 3)] {
+        let (_, token) = h.account(role).await;
+        let id = h.character("ironhollow", &token).await;
+        h.place("ironhollow", id, (x, y)).await;
+        let player = h.enter("ironhollow", &token, id);
+        player.wait_player(id, |p| p.x == x);
+        entered.push((player, id));
+    }
+    let [(alice, a), (bob, b), (admin, _)] = &entered[..] else {
+        unreachable!()
+    };
+    admin.wait_player(*b, |_| true);
+    admin.wait_player(*a, |_| true);
+    for (me, other) in [(alice, b), (bob, a)] {
+        me.drain_players(Duration::from_millis(500));
+        assert_eq!(me.seen(*other), None, "out of sight");
+        assert!(me.names().contains_key(other), "but in the realm");
+    }
+
+    let hello = format!("hello from {a}");
+    alice.say(&hello);
+    assert_eq!(bob.wait_chat(&hello).character_id, *a);
+    sqlx::query("UPDATE character SET gold = 50 WHERE character_id = $1")
+        .bind(a)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(alice.trade(*b, 20), Ok(30));
+
+    alice.send(ClientMsg::Walk {
+        dir: Some(Dir::Right),
+    });
+    bob.wait_player(*a, |p| p.x >= 15);
+    alice.wait_player(*b, |p| p.x == 36);
+    alice.send(ClientMsg::Walk {
+        dir: Some(Dir::Left),
+    });
+    let end = Instant::now() + Duration::from_secs(10);
+    while bob.seen(*a).is_some() {
+        assert!(Instant::now() < end, "still there: {:?}", bob.seen(*a));
+        bob.drain_players(Duration::from_millis(100));
+    }
+    assert!(admin.wait_player(*a, |_| true).x < 25);
+}

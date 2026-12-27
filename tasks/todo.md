@@ -197,11 +197,11 @@ Details: `tasks/plan.md`, Phase 7.
   - [x] with 30 % loss on real sockets, everybody ends up where the server has them, and trades are exact
   - [x] `--udp-loss` for the client and `traffic`; the side panel shows what was lost, and shows nothing without the setting
   - [x] it works through Docker's published port, with 30 crowd players and a tick every 200 ms
-- [ ] **Task 36: Only what is near, configurable (M, low priority)** **Verify:** tick-rule tests for each setting; a test for reading the settings, also wrong ones; a test that compares camera and area; one test with two connected players at opposite ends of the town **Depends on:** 34
-  - [ ] players see each other when one walks into the other's area, and are removed when they walk out of it
-  - [ ] for every tile and many window sizes, everything the camera can show lies inside the area
-  - [ ] `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` take a number of tiles or `all`; by default players and moderators get 1 and admins `all`
-  - [ ] trades, chat, names and the number of players work across the whole town with every setting
+- [x] **Task 36: Only what is near, configurable (M, low priority)** **Verify:** tick-rule tests for each setting; a test for reading the settings, also wrong ones; a test that compares camera and area; one test with two connected players at opposite ends of the town **Depends on:** 34
+  - [x] players see each other when one walks into the other's area, and are removed when they walk out of it
+  - [x] for every tile and many window sizes, everything the camera can show lies inside the area
+  - [x] `SIGHT_PLAYER`, `SIGHT_MODERATOR` and `SIGHT_ADMIN` take a number of tiles or `all`; by default players and moderators get 1 and admins `all`
+  - [x] trades, chat, names and the number of players work across the whole town with every setting
 - [ ] **Task 37: Measure again, and update the docs (S)** **Verify:** the same measurement as today, 60 s for each size **Depends on:** 35, 36
   - [ ] the game server logs the bytes it sends; its total and `traffic` fit together
   - [ ] README: the chapter starts with **the tick system**, then what travels over UDP and what over TCP and why, how a loss heals, before and after for 1, 11, 31 and 61 players, what still isn't solved (in a crowded place traffic still grows with the square of the players; the packets carry a key but aren't encrypted, like the rest of the prototype), and the next steps with the future plans

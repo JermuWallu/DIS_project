@@ -8,12 +8,13 @@
 //! **Who is told what:** for every player the world remembers what they were last told about each
 //! of the others, and since which tick that is so. They are sent everything newer than the tick
 //! they have confirmed, again in every tick until they confirm it, and then nothing. So any packet
-//! may get lost.
+//! may get lost. Somebody who is out of sight ([`Map::sees`]) is gone for them; only the names are
+//! told to the whole realm.
 
 use std::collections::{BTreeMap, HashMap};
 
 use common::api::ChatMessage;
-use common::map::{Dir, Map};
+use common::map::{Dir, Map, Sight};
 use common::packet::Update;
 use common::static_data::npc_role;
 use common::world_msg::{EntityView, Person, PlayerView, TICK_MS};
@@ -31,6 +32,8 @@ pub struct NewPlayer {
     pub name: String,
     /// Position saved in the realm database, if any.
     pub saved: Option<(i32, i32)>,
+    /// How far they see others.
+    pub sight: Sight,
 }
 
 /// Something that stands in the town, as stored in the realm database.
@@ -127,6 +130,7 @@ struct Told {
 struct Player {
     view: PlayerView,
     name: String,
+    sight: Sight,
     /// What this player was told, by character.
     told: BTreeMap<i64, Told>,
     /// The newest update they have confirmed.
@@ -207,14 +211,15 @@ impl World {
     /// update for each player who doesn't know everything yet. **Output:** none.
     fn tell(&mut self, changed: bool, effects: &mut Vec<Effect>) {
         let now = self.ticks;
-        let views: Vec<PlayerView> = if changed {
-            self.players.values().map(|p| p.view.clone()).collect()
+        let views: BTreeMap<i64, PlayerView> = if changed {
+            let players = self.players.iter();
+            players.map(|(id, p)| (*id, p.view.clone())).collect()
         } else {
-            Vec::new()
+            BTreeMap::new()
         };
         for (id, p) in &mut self.players {
             if changed {
-                p.look_around(&views, now);
+                p.look_around(&self.map, &views, now);
             }
             if let Some(update) = p.news(now) {
                 effects.push(Effect::Update { to: *id, update });
@@ -379,7 +384,7 @@ impl World {
     fn enter(&mut self, new: NewPlayer) -> bool {
         if let Some(p) = self.players.get_mut(&new.character_id) {
             (p.held, p.tapped) = (None, None);
-            (p.told, p.confirmed) = (BTreeMap::new(), 0);
+            (p.told, p.confirmed, p.sight) = (BTreeMap::new(), 0, new.sight);
             return false;
         }
         let (x, y) = self
@@ -397,6 +402,7 @@ impl World {
                 training: None,
             },
             name: new.name,
+            sight: new.sight,
             told: BTreeMap::new(),
             confirmed: 0,
             held: None,
@@ -414,10 +420,12 @@ impl World {
 impl Player {
     /// Notes what is different from what this player was last told.
     ///
-    /// **Inputs:** `views` – everybody they can see, themselves included; `now` – this tick.
+    /// **Inputs:** `map`; `views` – everybody in the town, themselves included; `now` – this tick.
     /// **Output:** none.
-    fn look_around(&mut self, views: &[PlayerView], now: u64) {
-        for v in views {
+    fn look_around(&mut self, map: &Map, views: &BTreeMap<i64, PlayerView>, now: u64) {
+        let (eye, sight) = ((self.view.x, self.view.y), self.sight);
+        let sees = |v: &PlayerView| map.sees(eye, (v.x, v.y), sight);
+        for v in views.values().filter(|v| sees(v)) {
             let known = self.told.get(&v.character_id);
             if known.is_none_or(|t| t.view.as_ref() != Some(v)) {
                 let told = Told {
@@ -428,7 +436,7 @@ impl Player {
             }
         }
         for (id, told) in &mut self.told {
-            if told.view.is_some() && !views.iter().any(|v| v.character_id == *id) {
+            if told.view.is_some() && !views.get(id).is_some_and(sees) {
                 (told.view, told.since) = (None, now);
             }
         }
@@ -575,6 +583,7 @@ mod tests {
             character_id: id,
             name: format!("P{id}"),
             saved,
+            sight: Sight::All,
         })
     }
 
@@ -672,6 +681,65 @@ mod tests {
         assert!(!w.players[&1].told.contains_key(&2), "forgotten");
     }
 
+    /// Who walks into sight is told to the player, and who walks out of it is gone. The names stay:
+    /// the realm is the same. Somebody who sees everything hears of both all the time.
+    #[test]
+    fn out_of_sight_is_gone() {
+        // Two rows of path cross the whole town.
+        let y = (0..town().height)
+            .find(|y| (3..37).all(|x| town().walkable(x, *y)))
+            .unwrap();
+        let mut w = World::new(town(), "Silverpine");
+        let near = |id, x| {
+            let Input::Enter(new) = enter(id, Some((x, y))) else {
+                unreachable!()
+            };
+            Input::Enter(NewPlayer {
+                sight: Sight::Beyond(1),
+                ..new
+            })
+        };
+        let effects = w.tick(vec![near(1, 3), near(2, 36), enter(3, Some((36, y)))]);
+        let seen = |effects: &[Effect], by| -> Vec<i64> {
+            let update = update_for(effects, by).unwrap();
+            update.players.iter().map(|p| p.character_id).collect()
+        };
+        assert_eq!(seen(&effects, 1), [1], "too far away");
+        assert_eq!(seen(&effects, 2), [2, 3]);
+        assert_eq!(seen(&effects, 3), [1, 2, 3], "sees everything");
+        confirm(&mut w);
+
+        // Player 1 walks to the right. The edge of the map holds the window of player 2.
+        let mut met = Vec::new();
+        let mut inputs = vec![Input::Walk(1, Some(Dir::Right))];
+        while at(&w, 1).0 < 30 {
+            let effects = w.tick(std::mem::take(&mut inputs));
+            confirm(&mut w);
+            for by in [1, 2] {
+                let other = 3 - by;
+                let update = update_for(&effects, by);
+                if update.is_some_and(|u| u.players.iter().any(|p| p.character_id == other))
+                    && !met.iter().any(|(b, _)| *b == by)
+                {
+                    met.push((by, at(&w, 1).0));
+                }
+            }
+        }
+        assert_eq!(met, [(2, 15), (1, 23)], "who saw the other where");
+
+        w.tick(vec![Input::Walk(1, Some(Dir::Left))]);
+        let mut lost = None;
+        while lost.is_none() {
+            let effects = w.tick(vec![]);
+            confirm(&mut w);
+            assert!(!effects.iter().any(|e| matches!(e, Effect::People { .. })));
+            let gone = |by, who| update_for(&effects, by).is_some_and(|u| u.gone == [who]);
+            assert!(!gone(3, 1), "never for those who see everything");
+            lost = gone(2, 1).then(|| at(&w, 1).0);
+        }
+        assert_eq!(lost, Some(14));
+    }
+
     /// Changes that cancel each other out within a tick aren't sent.
     #[test]
     fn nothing_new_is_nothing_sent() {
@@ -760,7 +828,12 @@ mod tests {
                         }
                         1..=4 => {
                             // Also from another window: the new client starts from nothing.
-                            inputs.push(enter(id, None));
+                            let Input::Enter(new) = enter(id, None) else {
+                                unreachable!()
+                            };
+                            // Every other one sees only what is near.
+                            let sight = [Sight::Beyond(1), Sight::All][id as usize % 2];
+                            inputs.push(Input::Enter(NewPlayer { sight, ..new }));
                             let line = Line {
                                 down: vec![],
                                 up: vec![],
@@ -806,12 +879,15 @@ mod tests {
             }
             assert!(lost > 500, "only {lost} lost");
             assert!(lines.len() > 3, "{} players", lines.len());
-            let server: BTreeMap<i64, PlayerView> = w
-                .players
-                .iter()
-                .map(|(id, p)| (*id, p.view.clone()))
-                .collect();
             for (id, line) in &lines {
+                let me = &w.players[id];
+                let eye = (me.view.x, me.view.y);
+                let server: BTreeMap<i64, PlayerView> = w
+                    .players
+                    .iter()
+                    .filter(|(_, p)| w.map.sees(eye, (p.view.x, p.view.y), me.sight))
+                    .map(|(id, p)| (*id, p.view.clone()))
+                    .collect();
                 assert_eq!(line.client.players, server, "seed {seed}, player {id}");
             }
         }

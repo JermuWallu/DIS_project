@@ -131,6 +131,33 @@ fn tile_of(c: char) -> Tile {
     }
 }
 
+/// The largest part of the town a client shows, in tiles across and down. It zooms in rather than
+/// show more, because the server doesn't say what happens further away.
+pub const VIEW: (i32, i32) = (24, 17);
+
+/// How far a player sees others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sight {
+    /// This many tiles beyond the edges of the largest view, at least 1: while somebody walks, their
+    /// window is up to a tile behind.
+    Beyond(i32),
+    /// The whole town.
+    All,
+}
+
+impl Sight {
+    /// Reads a setting.
+    ///
+    /// **Inputs:** `text` – a number of tiles, at least 1, or `all`. **Output:** the sight, `None` if
+    /// it is neither.
+    pub fn parse(text: &str) -> Option<Sight> {
+        match text.trim() {
+            "all" => Some(Sight::All),
+            n => n.parse().ok().filter(|n| *n >= 1).map(Sight::Beyond),
+        }
+    }
+}
+
 /// A parsed map.
 #[derive(Debug, Clone)]
 pub struct Map {
@@ -193,6 +220,23 @@ impl Map {
     /// **Inputs:** `at` – the tiles they stand on. **Output:** none.
     pub fn set_obstacles(&mut self, at: impl IntoIterator<Item = (i32, i32)>) {
         self.obstacles = at.into_iter().collect();
+    }
+
+    /// Whether somebody sees what is at another position. What they see is a window around them that
+    /// stops at the edges of the map, like the client's camera.
+    ///
+    /// **Inputs:** `eye` – where they stand; `at`; `sight`. **Output:** `true` if so.
+    pub fn sees(&self, eye: (i32, i32), at: (i32, i32), sight: Sight) -> bool {
+        let Sight::Beyond(margin) = sight else {
+            return true;
+        };
+        let axis = |eye: i32, at: i32, view: i32, size: i32| {
+            // In half tiles: the window is centred on the middle of the player's tile.
+            let first = (2 * eye + 1 - view).clamp(0, (2 * (size - view)).max(0));
+            let (from, to) = (first.div_euclid(2), (first + 2 * view + 1).div_euclid(2));
+            (from.saturating_sub(margin)..to.saturating_add(margin)).contains(&at)
+        };
+        axis(eye.0, at.0, VIEW.0, self.width) && axis(eye.1, at.1, VIEW.1, self.height)
     }
 
     /// Whether an admin may put something at a position: on open ground, but not on a training tile
@@ -305,5 +349,36 @@ mod tests {
             .count();
         assert_eq!(tiles, SKILLS.len());
         assert_eq!(m.training_tile(99), None);
+    }
+
+    /// The window follows the player and stops at the edges of the map; the margin comes on top.
+    #[test]
+    fn sight_ends_beyond_the_window() {
+        let m = town();
+        let across = |x: i32, sight| -> (i32, i32) {
+            let seen: Vec<i32> = (0..m.width)
+                .filter(|at| m.sees((x, 14), (*at, 14), sight))
+                .collect();
+            assert_eq!(seen.len() as i32, seen[seen.len() - 1] - seen[0] + 1);
+            (seen[0], seen[seen.len() - 1])
+        };
+        assert_eq!(across(1, Sight::Beyond(1)), (0, 24), "left edge");
+        assert_eq!(across(20, Sight::Beyond(1)), (7, 33), "12 each way, and 1");
+        assert_eq!(across(20, Sight::Beyond(3)), (5, 35));
+        assert_eq!(across(38, Sight::Beyond(1)), (15, 39), "right edge");
+        assert_eq!(across(1, Sight::Beyond(i32::MAX)), (0, 39));
+        assert_eq!(across(1, Sight::All), (0, 39));
+        assert!(m.sees((20, 14), (20, 5), Sight::Beyond(1)));
+        assert!(!m.sees((20, 14), (20, 4), Sight::Beyond(1)));
+    }
+
+    /// Settings are a number of tiles from 1, or `all`.
+    #[test]
+    fn sight_settings() {
+        assert_eq!(Sight::parse("all"), Some(Sight::All));
+        assert_eq!(Sight::parse(" 4 "), Some(Sight::Beyond(4)));
+        for wrong in ["", "0", "-3", "far", "1.5", "ALL OF IT"] {
+            assert_eq!(Sight::parse(wrong), None, "{wrong}");
+        }
     }
 }

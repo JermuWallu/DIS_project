@@ -704,6 +704,7 @@ async fn admit(st: &AppState, realm: &RealmHandle, ws: &mut WebSocket) -> Result
         character_id,
         name,
         saved: x.zip(y),
+        sight: st.opts.sights.of(user.role),
     };
     let character = load_characters(&primary.pool, false, character_id)
         .await?

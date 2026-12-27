@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
-use common::map::{Dir, Tile, town};
+use common::map::{Dir, Tile, VIEW, town};
 use common::packet::Update;
 use common::static_data::skill;
 use common::world_msg::{EntityView, Person, PlayerView, SaveKind, SaveState, TICK_MS};
@@ -396,8 +396,7 @@ impl WorldView {
         let painter = ui.painter_at(area);
         painter.rect_filled(area, 0.0, Color32::BLACK);
         let map = town();
-        // Whole multiples of 16 keep the pixels square; about 19 tiles fit across.
-        let tile = (16.0 * (area.width() / 19.0 / 16.0).round()).max(32.0);
+        let tile = tile_size(area.size());
         let eye = self
             .avatars
             .get(&self.me)
@@ -552,6 +551,19 @@ impl WorldView {
     }
 }
 
+/// How large a tile is drawn: whole multiples of 16 keep the pixels square, and about 19 tiles fit
+/// across. Never so small that more than [`VIEW`] would be shown.
+///
+/// **Inputs:** `area` – size of the space in points. **Output:** the size in points.
+fn tile_size(area: Vec2) -> f32 {
+    let least = |space: f32, tiles: i32| (space / tiles as f32 / 16.0).ceil();
+    let steps = (area.x / 19.0 / 16.0).round();
+    16.0 * steps
+        .max(least(area.x, VIEW.0))
+        .max(least(area.y, VIEW.1))
+        .max(2.0)
+}
+
 /// Draws the ground of the town.
 ///
 /// **Inputs:** `painter`, `tiles`; `square` – turns a tile into its space on the screen; `xs`, `ys` –
@@ -683,6 +695,8 @@ pub fn label(
 
 #[cfg(test)]
 mod tests {
+    use common::map::Sight;
+
     use super::*;
 
     /// A player view. **Inputs:** `x`, `y`. **Output:** character 1 there.
@@ -821,6 +835,59 @@ mod tests {
         assert!(!w.is_here(2));
         w.clear();
         assert_eq!((w.population(), w.avatars.len()), (0, 0));
+    }
+
+    /// Wherever a player stands and however large the window is, the server tells them about
+    /// everybody the window can show, also while the camera is still on its way from the tile before.
+    #[test]
+    fn the_window_never_shows_more_than_the_server_tells() {
+        let map = town();
+        let size = vec2(map.width as f32, map.height as f32);
+        for w in (300..4000).step_by(130) {
+            for h in (200..2400).step_by(110) {
+                let area = vec2(w as f32, h as f32);
+                let view = area / tile_size(area);
+                assert!(view.x <= VIEW.0 as f32 && view.y <= VIEW.1 as f32, "{view}");
+                for x in 0..map.width {
+                    for y in 0..map.height {
+                        for behind in [
+                            Vec2::ZERO,
+                            vec2(-0.99, 0.0),
+                            vec2(0.99, 0.0),
+                            vec2(0.0, -0.99),
+                            vec2(0.0, 0.99),
+                        ] {
+                            let corner = camera(pos2(x as f32, y as f32) + behind, view, size);
+                            let far = corner + view;
+                            let last = |v: f32, max: i32| (v.ceil() as i32 - 1).min(max - 1);
+                            for at in [
+                                (corner.x.floor() as i32, corner.y.floor() as i32),
+                                (last(far.x, map.width), last(far.y, map.height)),
+                            ] {
+                                let at = (at.0.max(0), at.1.max(0));
+                                assert!(
+                                    map.sees((x, y), at, Sight::Beyond(1)),
+                                    "{area} at {x},{y}{behind}: {at:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Windows of ordinary shape look as before; only tall ones zoom in.
+    #[test]
+    fn tiles_keep_their_size_in_ordinary_windows() {
+        for (w, h, tile) in [
+            (900.0, 740.0, 48.0),
+            (1060.0, 770.0, 48.0),
+            (1540.0, 1040.0, 80.0),
+        ] {
+            assert_eq!(tile_size(vec2(w, h)), tile, "{w} x {h}");
+        }
+        assert_eq!(tile_size(vec2(700.0, 1300.0)), 80.0);
     }
 
     /// The camera follows the player and stops at the edges of the map.
